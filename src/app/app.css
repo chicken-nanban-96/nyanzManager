@@ -11,3 +11,13 @@
 body[data-font=small]{font-size:14px}body[data-font=large]{font-size:19px}body[data-body-font=small] :is(.rich-view,.record-body p,textarea){font-size:14px}body[data-body-font=large] :is(.rich-view,.record-body p,textarea){font-size:19px}body[data-density=compact] .section{padding:9px;margin:8px 0}body[data-density=comfortable] .section{padding:19px;margin:16px 0}body[data-thumbnail=small] .catcard .avatar{width:48px;height:48px}body[data-thumbnail=large] .catcard .avatar{width:76px;height:76px}.home-setting{display:grid;grid-template-columns:minmax(0,1fr) 90px;align-items:center;gap:8px;border-bottom:1px solid var(--line)}
 
 .history-value{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;background:var(--bg);padding:8px;border-radius:8px}.section details{padding:8px 0;border-bottom:1px solid var(--line)}.section summary{cursor:pointer;min-height:32px}
+
+.stripes .color-0,.swatch.color-0{background:#6b8975}.avatar.color-0{border:3px solid #6b8975}
+.stripes .color-1,.swatch.color-1{background:#ba865c}.avatar.color-1{border:3px solid #ba865c}
+.stripes .color-2,.swatch.color-2{background:#8794b2}.avatar.color-2{border:3px solid #8794b2}
+.stripes .color-3,.swatch.color-3{background:#b66d79}.avatar.color-3{border:3px solid #b66d79}
+.stripes .color-4,.swatch.color-4{background:#977eb4}.avatar.color-4{border:3px solid #977eb4}
+.stripes .color-5,.swatch.color-5{background:#498e99}.avatar.color-5{border:3px solid #498e99}
+.stripes .color-6,.swatch.color-6{background:#b49a43}.avatar.color-6{border:3px solid #b49a43}
+.stripes .color-7,.swatch.color-7{background:#6b6b6b}.avatar.color-7{border:3px solid #6b6b6b}
+.avatar.shape-round{border-radius:50%}.avatar.shape-square{border-radius:0}.avatar.shape-rounded{border-radius:17px}.palette{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px}.palette-option{display:flex;align-items:center;gap:6px;min-height:44px}.swatch{width:24px;height:24px;border-radius:6px;border:1px solid var(--line)}

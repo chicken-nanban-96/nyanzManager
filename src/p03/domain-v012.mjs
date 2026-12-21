@@ -61,6 +61,16 @@ function createP03({now=()=>new Date().toISOString(),uuid=()=>crypto.randomUUID(
   if(fault){fault=false;return fail("SIMULATED_WRITE_FAILURE")}
   state=next;return clone(result);
  }
+ function catAppearance(req){
+  if(!exact(req,["operationId","id","revision","color","photoShape","rank"])||typeof req.operationId!=="string"||!/^[A-Za-z0-9_-]{1,100}$/.test(req.operationId)||!["#6b8975","#ba865c","#8794b2","#b66d79","#977eb4","#498e99","#b49a43","#6b6b6b"].includes(req.color)||!["round","square","rounded"].includes(req.photoShape)||!Number.isSafeInteger(req.rank)||req.rank<0)return fail("VALIDATION_ERROR");
+  const signature=JSON.stringify({actor,appearance:req}),prior=Object.hasOwn(state.operations,req.operationId)?state.operations[req.operationId]:null;
+  if(prior)return prior.signature===signature?clone(prior.result):fail("OPERATION_MISMATCH");
+  const next=clone(state),old=active(next,"cat",req.id),peer=next.shards.cat.find(r=>alive(r)&&r.rank===req.rank);
+  if(!old||old.revision!==req.revision||!peer)return fail("STALE_REVISION");
+  const at=now(),change=(r,fields)=>{const item={...r,...fields,revision:r.revision+1,updatedAt:at,updatedBy:actor};next.history.push({recordId:r.id,type:"cat",before:clone(r),after:clone(item),at,actor});next.shards.cat=next.shards.cat.map(x=>x.id===r.id?item:x);return item};
+  if(peer.id!==old.id)change(peer,{rank:old.rank});const item=change(old,{color:req.color,photoShape:req.photoShape,rank:req.rank});next.generation++;
+  const result={ok:true,code:"OK",item};Object.defineProperty(next.operations,req.operationId,{value:{signature,result},enumerable:true,writable:true,configurable:true});if(fault){fault=false;return fail("SIMULATED_WRITE_FAILURE")}state=next;return clone(result)
+ }
  function trashChange(req,restore=false){
   if(!exact(req,["operationId","id","revision"])||!/^[A-Za-z0-9_-]{1,100}$/.test(req.operationId)||typeof req.id!=="string"||!Number.isSafeInteger(req.revision))return fail("VALIDATION_ERROR");
   const signature=JSON.stringify({actor,trash:restore,req}),prior=Object.hasOwn(state.operations,req.operationId)?state.operations[req.operationId]:null;
@@ -75,7 +85,7 @@ function createP03({now=()=>new Date().toISOString(),uuid=()=>crypto.randomUUID(
  const visits=(ids=[],q="")=>list("visit").filter(v=>(!ids.length||v.cats.some(c=>ids.includes(c.catId)))&&norm(q).trim().split(/\s+/).filter(Boolean).every(w=>norm([v.date.value,v.hospitalNameSnapshot,v.doctor?.nameSnapshot,text(v.commonBody),...v.cats.flatMap(c=>[get(state,"cat",c.catId)?.name,text(c.body)])].join(" ")).includes(w))).sort((a,b)=>b.date.value.localeCompare(a.date.value)||b.updatedAt.localeCompare(a.updatedAt)||b.id.localeCompare(a.id));
  const latest=id=>{for(const v of visits([id])){const c=v.cats.find(c=>c.catId===id);if(c.weightGrams!==null)return {date:v.date.value,weightGrams:c.weightGrams}}return null};
  const weight=s=>{s=norm(s).trim();if(!s)return null;if(!/^\d+(\.\d{1,3})?$/.test(s))throw Error("体重は小数第3位まで");const g=Math.round(Number(s)*1000);if(!Number.isSafeInteger(g)||g<=0)throw Error("体重は正の数値");return g};
- return {mode:"SYNTHETIC_MEMORY_ONLY",save,trashChange,list,visits,latest,text,weight,partial,snapshot:()=>clone(state),failNext:()=>{fault=true}};
+ return {mode:"SYNTHETIC_MEMORY_ONLY",save,catAppearance,trashChange,list,visits,latest,text,weight,partial,snapshot:()=>clone(state),failNext:()=>{fault=true}};
 }
 function fixture(api){
  const add=(type,payload,n)=>{const r=api.save({operationId:"seed-"+n,type,id:null,revision:0,payload});if(!r.ok)throw Error(r.code);return r.item};
