@@ -1,6 +1,6 @@
 import {richCodec} from "./rich.mjs?v=0.1.16";
 import {createP03,fixture as seedP03} from "../p03/domain-v012.mjs?v=0.1.21";
-import {createMedical,seedMedical} from "../p04/medical.mjs?v=0.1.15";
+import {createMedical,seedMedical} from "../p04/medical.mjs?v=0.1.24";
 import {createNotes} from "../p05/notes.mjs?v=0.1.23";
 import {createNotifications,calendarIcs} from "../p08/notifications.mjs";
 function createAppData({createP03,seedP03,createMedical,seedMedical,createNotes,createNotifications,calendarIcs,uuid,now=()=>new Date().toISOString()}){
@@ -20,7 +20,15 @@ function createAppData({createP03,seedP03,createMedical,seedMedical,createNotes,
  add("tag",{name:"日常",color:"#6b8975"});
  add("note",{title:"日々の記録（架空）",scope:{mode:"all",catIds:[]},hospitalId:null,folderId:f.id,tagIds:[],body:"自由に記録を残せます。\nこれは架空のサンプルです。"});
  function save(type,payload,old=null,operationId=uuid()){
- if(old&&["visit","concern"].includes(type)){const nextIds=type==="visit"?payload.cats?.map(x=>x.catId):payload.scope?.mode==="all"?catIds:payload.scope?.catIds;if(Array.isArray(nextIds)){for(const rel of relations(old).filter(x=>x.kind==="visit_concern")){const ref=type==="visit"?rel.to:rel.from,other=get(ref.type,ref.id);if(other&&!ids(other).some(id=>nextIds.includes(id)))return {ok:false,code:"LINKED_CAT_MISMATCH"}}}}
+ if(old&&["visit","concern","examination","appointment","examinationPlan"].includes(type)){
+  const nextIds=type==="visit"?payload.cats?.map(x=>x.catId):["examination","examinationPlan"].includes(type)?[payload.catId]:payload.scope?.mode==="all"?catIds:payload.scope?.catIds;
+  if(Array.isArray(nextIds))for(const rel of relations(old)){
+   const ref=rel.from.id===old.id?rel.to:rel.from,other=get(ref.type,ref.id);if(!other)continue;
+   if(!ids(other).some(id=>nextIds.includes(id)))return {ok:false,code:"LINKED_CAT_MISMATCH"};
+   if(payload.hospitalId&&other.hospitalId&&payload.hospitalId!==other.hospitalId)return {ok:false,code:"LINKED_HOSPITAL_MISMATCH"};
+   if(rel.kind==="plan_examination"&&payload.examinationTypeId!==other.examinationTypeId)return {ok:false,code:"LINKED_EXAM_MISMATCH"};
+  }
+ }
  const req={type,id:old?.id??null,revision:old?.revision??0,operationId,payload};
  const r=core.includes(type)?domain.save(req):med.includes(type)?medical.save(A,req):note.includes(type)?notes.save(A,req):{ok:false,code:"NOT_IMPLEMENTED"};
  if(r.ok){sync();syncRefs();return {ok:true,item:r.item??r.data}}return r}
@@ -60,6 +68,8 @@ function createAppData({createP03,seedP03,createMedical,seedMedical,createNotes,
  function catAppearance(r,fields){if(!r||r.type!=="cat")return {ok:false,code:"INVALID_CAT"};const z=domain.catAppearance({id:r.id,revision:r.revision,operationId:uuid(),...fields});if(z.ok){sync();syncRefs()}return z}
  const relationKinds={appointment_visit:["appointment","visit"],visit_examination:["visit","examination"],visit_concern:["visit","concern"],plan_appointment:["examinationPlan","appointment"],plan_examination:["examinationPlan","examination"]};
  function relations(r){return medical.list("relation").filter(x=>(x.from.type===r.type&&x.from.id===r.id)||(x.to.type===r.type&&x.to.id===r.id))}
+ function planStatus(r){const links=relations(r);return links.some(x=>x.kind==="plan_examination")?"実施済み":links.some(x=>x.kind==="plan_appointment")?"予約登録済み":"未実施"}
+ function createFromPlan(planId,planRevision,type,payload,operationId=uuid()){const z=medical.createFromPlan(A,{operationId,planId,planRevision,type,payload});if(z.ok){syncRefs();return {ok:true,item:z.data}}return z}
  function visitFromAppointment(sourceId,sourceRevision,payload,operationId=uuid()){
   const a=get("appointment",sourceId);if(!a||a.revision!==sourceRevision)return {ok:false,code:"STALE_REVISION"};
   if(typeof operationId!=="string"||!/^[A-Za-z0-9_-]{1,90}$/.test(operationId))return {ok:false,code:"VALIDATION_ERROR"};
@@ -91,6 +101,6 @@ function createAppData({createP03,seedP03,createMedical,seedMedical,createNotes,
  function mark(r,kind){const s=settings(),enabled=kind==="pin"?!s.notePins.some(x=>x.noteId===r.id):!s.favorites.some(x=>x.target.type===r.type&&x.target.id===r.id);return notes.mark(A,{operationId:uuid(),revision:s.revision,kind,target:{type:r.type,id:r.id},enabled})}
  function updateSettings(patch){return notes.changeSettings(A,{operationId:uuid(),revision:settings().revision,patch})}
  notifications.generate([{kind:"other_update",occurrenceId:"fixture-update",at:Date.parse(now()),recipients:[A,B],actor:B,target:{type:"note",id:list("note")[0].id}}]);
- return {mode:"SYNTHETIC_ONLY",list,get,save,catAppearance,relationKinds,relations,link,unlink,visitFromAppointment,concernParts,concernExcerpt,historyFor,folderImpact,tagImpact,removeFolder,mergeTags,partialPlans,exportCalendar,notificationPreview,allRecords,catMaterials,archiveHistory,trash,trashTypes,trashChange,remaining:id=>medical.remaining(id),benefitUses:id=>medical.list("benefitUse").filter(x=>x.membershipId===id),appendConcern:(r,body,occurredAt,operationId)=>medical.appendConcern(A,{id:r.id,revision:r.revision,body,occurredAt,operationId}),editConcernEntry:(r,entryId,body,occurredAt,operationId)=>medical.editConcernEntry(A,{id:r.id,revision:r.revision,entryId,body,occurredAt,operationId}),useBenefits:(r,benefitIds,usedDate,memo,operationId)=>medical.useBenefits(A,{membershipId:r.id,benefitIds,usedDate,memo,operationId}),names,visible,ids,date,title,text,body,matches,medicalList,search,calendar,settings,mark,updateSettings,latest:id=>domain.latest(id),notifications,actor:A,otherActor:B,noteQuery:params=>notes.query(A,params)};
+ return {mode:"SYNTHETIC_ONLY",list,get,save,catAppearance,relationKinds,relations,link,unlink,planStatus,createFromPlan,visitFromAppointment,concernParts,concernExcerpt,historyFor,folderImpact,tagImpact,removeFolder,mergeTags,partialPlans,exportCalendar,notificationPreview,allRecords,catMaterials,archiveHistory,trash,trashTypes,trashChange,remaining:id=>medical.remaining(id),benefitUses:id=>medical.list("benefitUse").filter(x=>x.membershipId===id),appendConcern:(r,body,occurredAt,operationId)=>medical.appendConcern(A,{id:r.id,revision:r.revision,body,occurredAt,operationId}),editConcernEntry:(r,entryId,body,occurredAt,operationId)=>medical.editConcernEntry(A,{id:r.id,revision:r.revision,entryId,body,occurredAt,operationId}),useBenefits:(r,benefitIds,usedDate,memo,operationId)=>medical.useBenefits(A,{membershipId:r.id,benefitIds,usedDate,memo,operationId}),names,visible,ids,date,title,text,body,matches,medicalList,search,calendar,settings,mark,updateSettings,latest:id=>domain.latest(id),notifications,actor:A,otherActor:B,noteQuery:params=>notes.query(A,params)};
 }
 export function createDemoData({uuid=()=>crypto.randomUUID(),now}={}){return createAppData({createP03,seedP03,createMedical,seedMedical,createNotes,createNotifications,calendarIcs,uuid,now})}

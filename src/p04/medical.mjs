@@ -135,6 +135,20 @@ function createMedical({uuid=()=>crypto.randomUUID(),now=()=>new Date().toISOStr
    const item=record("relation",{kind:req.kind,from:{type:req.from.type,id:a.id},to:{type:req.to.type,id:b.id}},null,actor,at);put(s,"relation",item,null,actor,at);return ok(item)
   })
  }
+ function createFromPlan(actor,req){
+  if(!exact(req,["operationId","planId","planRevision","type","payload"])||!["appointment","examination"].includes(req.type)||typeof req.planId!=="string"||!Number.isSafeInteger(req.planRevision))return no("VALIDATION_ERROR");
+  return apply(actor,req.operationId,{createFromPlan:req},(s,at)=>{
+   const plan=find(s,"examinationPlan",req.planId);if(!plan||plan.revision!==req.planRevision)return no("STALE_REVISION");
+   const t=req.type,kind=t==="appointment"?"plan_appointment":"plan_examination";
+   if(s.records.relation.some(x=>!x.deletedAt&&x.kind===kind&&x.from.id===plan.id))return no("UNLINK_FIRST");
+   const f=fields(s,t,req.payload,null);if(!f)return no("VALIDATION_ERROR");
+   if(!(t==="appointment"?scopeIds(f.scope).includes(plan.catId):f.catId===plan.catId))return no("CAT_MISMATCH");
+   if(plan.hospitalId&&f.hospitalId!==plan.hospitalId)return no("HOSPITAL_MISMATCH");
+   if(t==="examination"&&f.examinationTypeId!==plan.examinationTypeId)return no("EXAMINATION_TYPE_MISMATCH");
+   const item=record(t,f,null,actor,at),rel=record("relation",{kind,from:{type:"examinationPlan",id:plan.id},to:{type:t,id:item.id}},null,actor,at);
+   put(s,t,item,null,actor,at);put(s,"relation",rel,null,actor,at);return ok(item);
+  })
+ }
  function unlink(actor,req){if(!exact(req,["operationId","id","revision"]))return no("VALIDATION_ERROR");return apply(actor,req.operationId,{unlink:req},(s,at)=>{const r=find(s,"relation",req.id);if(!r||r.revision!==req.revision)return no("STALE_REVISION");const item={...r,revision:r.revision+1,deletedAt:at,deletedBy:actor,updatedAt:at,updatedBy:actor};put(s,"relation",item,r,actor,at);return ok(item)})}
  function trashChange(actor,req,restore=false){
   if(!exact(req,["operationId","type","id","revision"])||!["examination","concern","appointment","examinationPlan","calendarEvent"].includes(req.type)||typeof req.id!=="string"||!Number.isSafeInteger(req.revision))return no("VALIDATION_ERROR");
@@ -153,7 +167,7 @@ function createMedical({uuid=()=>crypto.randomUUID(),now=()=>new Date().toISOStr
   return rows.filter(x=>x.date.startsWith(month)&&(!selected.length||x.catIds.some(id=>selected.includes(id)))).sort((a,b)=>(a.date+(a.time||"")).localeCompare(b.date+(b.time||"")));
  }
  function search(t,q){return list(t).filter(x=>norm(q).trim().split(/\s+/).filter(Boolean).every(w=>norm([x.name,x.title,x.typeNameSnapshot,x.hospitalNameSnapshot,x.purposeText,x.courseName,text(x.body),text(x.memo),...(x.entries||[]).map(e=>text(e.body))].join(" ")).includes(w)))}
- return {mode:"SYNTHETIC_ONLY",save,link,unlink,trashChange,appendConcern,editConcernEntry,useBenefits,list,remaining,calendar,search,text,statuses,snapshot:()=>clone(state),failNext:()=>{fault=true}};
+ return {mode:"SYNTHETIC_ONLY",save,link,unlink,createFromPlan,trashChange,appendConcern,editConcernEntry,useBenefits,list,remaining,calendar,search,text,statuses,snapshot:()=>clone(state),failNext:()=>{fault=true}};
 }
 const fixtureCats=[{id:"cat-a",name:"ソラ",color:"#6b8975"},{id:"cat-b",name:"スミ",color:"#8794b2"},{id:"cat-c",name:"ムギ",color:"#ba865c"}];
 const fixtureHospitals=[{id:"hospital-a",name:"サンプル動物病院",primaryDoctorName:"サンプル先生"},{id:"hospital-b",name:"架空クリニック",primaryDoctorName:null}];
