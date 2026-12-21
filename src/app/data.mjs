@@ -1,4 +1,4 @@
-import {richCodec} from "./rich.mjs?v=0.1.15";
+import {richCodec} from "./rich.mjs?v=0.1.16";
 import {createP03,fixture as seedP03} from "../p03/domain-v012.mjs";
 import {createMedical,seedMedical} from "../p04/medical.mjs?v=0.1.15";
 import {createNotes} from "../p05/notes.mjs";
@@ -30,8 +30,9 @@ function createAppData({createP03,seedP03,createMedical,seedMedical,createNotes,
  const title=r=>r.type==="visit"?`${date(r)}　${r.hospitalNameSnapshot}`:r.title||r.name||r.courseName||r.purposeText||r.purposes?.map(p=>p.nameSnapshot).join("・")||r.typeNameSnapshot||r.hospitalNameSnapshot||names[r.type];
  const text=r=>typeof r==="string"?r:domain.text(r);
  const body=r=>[text(r.body??r.memo??r.commonBody),...(r.cats??[]).map(c=>text(c.body)),...(r.entries??[]).map(c=>text(c.body))].filter(Boolean).join("\n");
+ const attachmentTexts=r=>[...(r.attachments||[]),...(r.lineAttachments||[]),...(r.commonAttachments||[]),...(r.cats||[]).flatMap(c=>c.attachments||[]),...(r.entries||[]).flatMap(e=>e.attachments||[])].flatMap(a=>[a.displayName,a.description]);
  const normalize=s=>String(s??"").normalize("NFKC").toLowerCase();
- function matches(r,selected=[],query=""){return (!selected.length||ids(r).some(x=>selected.includes(x)))&&normalize(query).trim().split(/\s+/).filter(Boolean).every(w=>normalize([title(r),date(r),body(r),r.breed,r.coat,text(r.medicalHistory),text(r.allergies),r.address,r.hours,r.closedDays,r.statusReason,r.lineSent?"LINE済み":"",r.hospitalNameSnapshot,r.typeNameSnapshot,...ids(r).map(id=>get("cat",id)?.name)].join(" ")).includes(w))}
+ function matches(r,selected=[],query=""){return (!selected.length||ids(r).some(x=>selected.includes(x)))&&normalize(query).trim().split(/\s+/).filter(Boolean).every(w=>normalize([title(r),date(r),body(r),r.breed,r.coat,text(r.medicalHistory),text(r.allergies),r.address,r.hours,r.closedDays,r.statusReason,r.lineSent?"LINE済み":"",...attachmentTexts(r),r.hospitalNameSnapshot,r.typeNameSnapshot,...ids(r).map(id=>get("cat",id)?.name)].join(" ")).includes(w))}
  function search(selected=[],q=""){return visible.flatMap(t=>list(t)).filter(r=>matches(r,selected,q)).sort((a,b)=>date(b).localeCompare(date(a)))}
  function calendar(month,selected=[]){return [...medical.calendar(month,selected),...list("visit").filter(r=>date(r).startsWith(month)&&matches(r,selected)).map(r=>({id:r.id,type:"visit",date:date(r),time:null,title:"診察",catIds:ids(r)}))].sort((a,b)=>(a.date+(a.time||"")).localeCompare(b.date+(b.time||"")))}
  const trashTypes=["visit","examination","concern","appointment","examinationPlan","calendarEvent","note"];

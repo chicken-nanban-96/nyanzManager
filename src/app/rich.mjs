@@ -17,7 +17,7 @@ function packetFromRows(rows,uuid){
  const attachments=[],content=[];
  for(const p of rows){const nodes=[];for(const n of p.nodes){
  if(n.kind==="text"){if(n.text)nodes.push({type:"text",text:n.text,...(n.marks.length?{marks:n.marks.map(type=>({type}))}:{})})}
- else {const id=n.id||uuid();attachments.push({id,attachmentId:n.attachmentId,placement:"inline",displayMode:n.displayMode||"card",previewSize:n.previewSize||"medium",displayName:n.displayName||fixtureName(n.attachmentId)});nodes.push({type:"attachment",attrs:{useId:id}})}
+ else {const id=n.id||uuid();attachments.push({id,attachmentId:n.attachmentId,placement:"inline",displayMode:n.displayMode||"card",previewSize:n.previewSize||"medium",displayName:n.displayName||fixtureName(n.attachmentId),...(n.description?{description:n.description}:{})});nodes.push({type:"attachment",attrs:{useId:id}})}
  }content.push({type:"paragraph",content:nodes})}
  const packet={value:{editorSchemaVersion:1,doc:{type:"doc",content}},attachments};
  if(!validate(packet))throw Error("本文または資料の入力内容を確認してください");
