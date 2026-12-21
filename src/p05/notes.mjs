@@ -78,7 +78,7 @@ function createNotes({uuid=()=>crypto.randomUUID(),now=()=>new Date().toISOStrin
   return apply(actor,req.operationId,req,(s,at)=>{
    const from=active(s,"tag",req.sourceId),to=active(s,"tag",req.targetId);if(!from||!to)return no("NOT_FOUND");if(from.revision!==req.sourceRevision||to.revision!==req.targetRevision)return no("STALE_REVISION");
    for(const n of [...s.records.note].filter(x=>!x.deletedAt&&x.tagIds.includes(from.id)))update(s,"note",n,{tagIds:[...new Set(n.tagIds.map(id=>id===from.id?to.id:id))]},actor,at);
-   update(s,"tag",from,{deletedAt:at,deletedBy:actor},actor,at);return ok({id:to.id});
+   for(const p of Object.values(s.settings)){for(const q of p.savedSearches||[])q.filters.tagIds=[...new Set(q.filters.tagIds.map(id=>id===from.id?to.id:id))];p.revision++}update(s,"tag",from,{deletedAt:at,deletedBy:actor},actor,at);return ok({id:to.id});
   });
  }
  function duplicate(actor,req){
@@ -129,18 +129,22 @@ function createNotes({uuid=()=>crypto.randomUUID(),now=()=>new Date().toISOStrin
    next.revision++;s.settings[actor]=next;return ok(next);
   });
  }
+ function moveRecord(actor,req){
+ if(!exact(req,["operationId","revision","type","id","direction"])||!["folder","note","tag","template"].includes(req.type)||![-1,1].includes(req.direction))return no("VALIDATION_ERROR");
+ return apply(actor,req.operationId,req,(s,at)=>{const r=active(s,req.type,req.id);if(!r)return no("NOT_FOUND");if(r.revision!==req.revision)return no("STALE_REVISION");const a=s.records[req.type].filter(x=>!x.deletedAt&&(req.type!=="folder"||x.parentId===r.parentId)).sort((a,b)=>a.rank-b.rank||a.id.localeCompare(b.id)),i=a.findIndex(x=>x.id===r.id),j=i+req.direction;if(j<0||j>=a.length)return no("VALIDATION_ERROR");[a[i],a[j]]=[a[j],a[i]];a.forEach((x,k)=>{if(x.rank!==k)update(s,req.type,x,{rank:k},actor,at)});return ok({id:r.id})})}
+ function removeTag(actor,req){if(!exact(req,["operationId","id","revision"]))return no("VALIDATION_ERROR");return apply(actor,req.operationId,req,(s,at)=>{const r=active(s,"tag",req.id);if(!r)return no("NOT_FOUND");if(r.revision!==req.revision)return no("STALE_REVISION");if(s.records.note.some(n=>n.deletedAt&&n.tagIds.includes(r.id)))return no("DEPENDENCY_EXISTS");for(const n of s.records.note.filter(x=>!x.deletedAt&&x.tagIds.includes(r.id)))update(s,"note",n,{tagIds:n.tagIds.filter(id=>id!==r.id)},actor,at);for(const p of Object.values(s.settings)){for(const q of p.savedSearches||[])q.filters.tagIds=q.filters.tagIds.filter(id=>id!==r.id);p.revision++}update(s,"tag",r,{deletedAt:at,deletedBy:actor},actor,at);return ok({id:r.id})})}
  function moveFavorite(actor,req){if(!exact(req,["operationId","revision","target","direction"])||![-1,1].includes(req.direction))return no("VALIDATION_ERROR");return apply(actor,req.operationId,req,s=>{const p=s.settings[actor];if(req.revision!==p.revision)return no("STALE_REVISION");if(!refs(s,req.target))return no("NOT_FOUND");const a=p.favorites,i=a.findIndex(x=>same(x.target,req.target)),j=i+req.direction;if(i<0||j<0||j>=a.length)return no("VALIDATION_ERROR");[a[i],a[j]]=[a[j],a[i]];a.forEach((x,k)=>x.rank=k);p.revision++;return ok(p)})}
- function query(actor,{keywords="",folderId,tagIds=[],catFilter=[],tagMode="all"}={}){
+ function query(actor,{keywords="",folderId,tagIds=[],catFilter=[],tagMode="all",sort="recent"}={}){
   if(!validActor(actor))return no("UNAUTHENTICATED");
-  if(!str(keywords,1000)||!unique(tagIds)||!unique(catFilter)||tagIds.some(x=>!active(state,"tag",x))||catFilter.some(x=>!catIds.includes(x))||!["all","any"].includes(tagMode)||!(folderId===undefined||folderId===null||active(state,"folder",folderId)))return no("VALIDATION_ERROR");
+  if(!str(keywords,1000)||!unique(tagIds)||!unique(catFilter)||tagIds.some(x=>!active(state,"tag",x))||catFilter.some(x=>!catIds.includes(x))||!["all","any"].includes(tagMode)||!["recent","manual"].includes(sort)||!(folderId===undefined||folderId===null||active(state,"folder",folderId)))return no("VALIDATION_ERROR");
   const pins=state.settings[actor].notePins.map(x=>x.noteId);
   const rows=state.records.note.filter(n=>!n.deletedAt&&(folderId===undefined||n.folderId===folderId)&&(!tagIds.length||(tagMode==="all"?tagIds.every(x=>n.tagIds.includes(x)):tagIds.some(x=>n.tagIds.includes(x))))&&(!catFilter.length||n.scope.mode==="all"||n.scope.mode==="selected"&&catFilter.some(x=>n.scope.catIds.includes(x)))&&norm(keywords).trim().split(/\s+/).filter(Boolean).every(w=>norm([n.title,text(n.body),...n.tagIds.map(id=>active(state,"tag",id)?.name||"")].join(" ")).includes(w)));
-  return ok(clone(rows.sort((a,b)=>Number(pins.includes(b.id))-Number(pins.includes(a.id))||(pins.includes(a.id)&&pins.includes(b.id)?pins.indexOf(a.id)-pins.indexOf(b.id):0)||b.updatedAt.localeCompare(a.updatedAt)||a.rank-b.rank)));
+  return ok(clone(rows.sort((a,b)=>Number(pins.includes(b.id))-Number(pins.includes(a.id))||(pins.includes(a.id)&&pins.includes(b.id)?pins.indexOf(a.id)-pins.indexOf(b.id):0)||(sort==="manual"?a.rank-b.rank:b.updatedAt.localeCompare(a.updatedAt))||a.rank-b.rank)));
  }
  function rememberSearch(actor,req){
   if(!exact(req,["operationId","revision","keywords"])||!str(req.keywords,1000)||!req.keywords.trim())return no("VALIDATION_ERROR");
   return apply(actor,req.operationId,req,(s,at)=>{const x=s.settings[actor];if(x.revision!==req.revision)return no("STALE_REVISION");x.searchHistory=[{keywords:req.keywords,filters:{},usedAt:at},...x.searchHistory.filter(y=>norm(y.keywords)!==norm(req.keywords))].slice(0,30);x.revision++;return ok(x)});
  }
- return {mode:"SYNTHETIC_ONLY",save,trashChange,list,removeFolder,mergeTags,duplicate,settings,changeSettings,mark,moveFavorite,query,rememberSearch,text,snapshot:()=>clone(state),failNext:()=>{fault=true}};
+ return {mode:"SYNTHETIC_ONLY",save,trashChange,list,removeFolder,mergeTags,duplicate,settings,changeSettings,mark,moveFavorite,moveRecord,removeTag,query,rememberSearch,text,snapshot:()=>clone(state),failNext:()=>{fault=true}};
 }
 export {createNotes};
