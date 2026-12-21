@@ -1,0 +1,40 @@
+import {createP03,fixture as seedP03} from "../p03/domain-v012.mjs";
+import {createMedical,seedMedical} from "../p04/medical.mjs";
+import {createNotes} from "../p05/notes.mjs";
+import {createNotifications} from "../p08/notifications.mjs";
+function createAppData({createP03,seedP03,createMedical,seedMedical,createNotes,createNotifications,uuid,now=()=>new Date().toISOString()}){
+ const A="fixture-admin",B="fixture-member";let seedIds=["cat-a","cat-b","cat-c","hospital-a","visit-a","visit-b"];const next=()=>seedIds.shift()||uuid();
+ const domain=createP03({uuid:next,now,actor:A});seedP03(domain);
+ const cats=[],hospitals=[],catIds=[],hospitalIds=[],sharedRefs=[];
+ function sync(){cats.splice(0,cats.length,...domain.list("cat"));hospitals.splice(0,hospitals.length,...domain.list("hospital"));catIds.splice(0,catIds.length,...cats.map(x=>x.id));hospitalIds.splice(0,hospitalIds.length,...hospitals.map(x=>x.id))}
+ sync();const medical=createMedical({uuid,now,cats,hospitals});seedMedical(medical);
+ const notes=createNotes({uuid,now,catIds,hospitalIds,sharedRefs}),notifications=createNotifications({now:()=>Date.parse(now())});
+ const core=["cat","hospital","visit"],med=["examination","concern","appointment","membership","examinationPlan","calendarEvent","medicine","examinationType","appointmentPurpose"],note=["note","folder","tag","template"],visible=["cat","visit","examination","concern","appointment","membership","examinationPlan","calendarEvent","note","medicine","hospital"];
+ function list(t){return core.includes(t)?domain.list(t):med.includes(t)?medical.list(t):note.includes(t)?notes.list(A,t).data:[]}
+ function get(t,id){return list(t).find(x=>x.id===id)}
+ function syncRefs(){sharedRefs.splice(0,sharedRefs.length,...visible.filter(t=>t!=="note").flatMap(t=>list(t).map(x=>({type:t,id:x.id}))))}
+ syncRefs();
+ const add=(t,p)=>save(t,p);
+ const f=add("folder",{name:"サンプルフォルダ",parentId:null}).item;
+ add("tag",{name:"日常",color:"#6b8975"});
+ add("note",{title:"日々の記録（架空）",scope:{mode:"all",catIds:[]},hospitalId:null,folderId:f.id,tagIds:[],body:"自由に記録を残せます。\nこれは架空のサンプルです。"});
+ function save(type,payload,old=null,operationId=uuid()){const req={type,id:old?.id??null,revision:old?.revision??0,operationId,payload};
+ const r=core.includes(type)?domain.save(req):med.includes(type)?medical.save(A,req):note.includes(type)?notes.save(A,req):{ok:false,code:"NOT_IMPLEMENTED"};
+ if(r.ok){sync();syncRefs();return {ok:true,item:r.item??r.data}}return r}
+ const names={cat:"猫",hospital:"病院",visit:"診察記録",examination:"検査記録",concern:"気になること",appointment:"通院予約",membership:"健康診断・会員",examinationPlan:"検査予定",calendarEvent:"自由予定",note:"自由メモ",medicine:"お薬",folder:"フォルダ",tag:"タグ",template:"テンプレート",examinationType:"検査種類",appointmentPurpose:"予約目的"};
+ const ids=r=>r.type==="cat"?[r.id]:r.cats?r.cats.map(c=>c.catId):r.catId?[r.catId]:r.scope?.mode==="all"?[...catIds]:r.scope?.catIds??[];
+ const date=r=>r.date?.value??r.scheduled?.date??r.eventDate??r.plannedDate?.value??r.expiryDate?.value??r.updatedAt?.slice(0,10)??"";
+ const title=r=>r.type==="visit"?`${date(r)}　${r.hospitalNameSnapshot}`:r.title||r.name||r.courseName||r.purposeText||r.purposes?.map(p=>p.nameSnapshot).join("・")||r.typeNameSnapshot||r.hospitalNameSnapshot||names[r.type];
+ const text=r=>typeof r==="string"?r:domain.text(r);
+ const body=r=>[text(r.body??r.memo??r.commonBody),...(r.cats??[]).map(c=>text(c.body)),...(r.entries??[]).map(c=>text(c.body))].filter(Boolean).join("\n");
+ const normalize=s=>String(s??"").normalize("NFKC").toLowerCase();
+ function matches(r,selected=[],query=""){return (!selected.length||ids(r).some(x=>selected.includes(x)))&&normalize(query).trim().split(/\s+/).filter(Boolean).every(w=>normalize([title(r),date(r),body(r),r.hospitalNameSnapshot,r.typeNameSnapshot,...ids(r).map(id=>get("cat",id)?.name)].join(" ")).includes(w))}
+ function search(selected=[],q=""){return visible.flatMap(t=>list(t)).filter(r=>matches(r,selected,q)).sort((a,b)=>date(b).localeCompare(date(a)))}
+ function calendar(month,selected=[]){return [...medical.calendar(month,selected),...list("visit").filter(r=>date(r).startsWith(month)&&matches(r,selected)).map(r=>({id:r.id,type:"visit",date:date(r),time:null,title:"診察",catIds:ids(r)}))].sort((a,b)=>(a.date+(a.time||"")).localeCompare(b.date+(b.time||"")))}
+ function settings(){return notes.settings(A).data}
+ function mark(r,kind){const s=settings(),enabled=kind==="pin"?!s.notePins.some(x=>x.noteId===r.id):!s.favorites.some(x=>x.target.type===r.type&&x.target.id===r.id);return notes.mark(A,{operationId:uuid(),revision:s.revision,kind,target:{type:r.type,id:r.id},enabled})}
+ function updateSettings(patch){return notes.changeSettings(A,{operationId:uuid(),revision:settings().revision,patch})}
+ notifications.generate([{kind:"other_update",occurrenceId:"fixture-update",at:Date.parse(now()),recipients:[A,B],actor:B,target:{type:"note",id:list("note")[0].id}}]);
+ return {mode:"SYNTHETIC_ONLY",list,get,save,names,visible,ids,date,title,text,body,matches,search,calendar,settings,mark,updateSettings,latest:id=>domain.latest(id),notifications,actor:A,otherActor:B,noteQuery:params=>notes.query(A,params)};
+}
+export function createDemoData({uuid=()=>crypto.randomUUID(),now}={}){return createAppData({createP03,seedP03,createMedical,seedMedical,createNotes,createNotifications,uuid,now})}
