@@ -1,0 +1,25 @@
+import {validateRich,fromText,plainText} from "../p06/editor.mjs";
+const fixtures=Object.freeze({"sample-photo":"サンプル画像","sample-pdf":"サンプルPDF","sample-video":"サンプル動画"});
+const marks=["bold","italic","underline","strike"];
+const copy=x=>JSON.parse(JSON.stringify(x));
+const fixtureName=id=>Object.hasOwn(fixtures,id)?fixtures[id]:null;
+function validate(v){return !!v&&typeof v==="object"&&!Array.isArray(v)&&Object.keys(v).length===2&&Array.isArray(v.attachments)&&v.attachments.every(a=>fixtureName(a.attachmentId))&&validateRich(v.value,v.attachments)}
+const richCodec={validate,plain:plainText};
+function editableDoc(value,attachments=[]){
+ const doc=typeof value==="string"?fromText(value):value??fromText("");
+ const packet={value:doc,attachments};if(!validate(packet))throw Error("未対応の本文形式");
+ // This first editor supports paragraph/text/attachment nodes and the four basic marks only.
+ if(doc.doc.content.some(p=>p.type!=="paragraph"||p.attrs||p.content.some(n=>!["text","attachment"].includes(n.type)||n.marks?.some(m=>!marks.includes(m.type)))))throw Error("この本文は現在の編集機能では編集できません");
+ return copy(packet)
+}
+function packetFromRows(rows,uuid){
+ const attachments=[],content=[];
+ for(const p of rows){const nodes=[];for(const n of p.nodes){
+ if(n.kind==="text"){if(n.text)nodes.push({type:"text",text:n.text,...(n.marks.length?{marks:n.marks.map(type=>({type}))}:{})})}
+ else {const id=n.id||uuid();attachments.push({id,attachmentId:n.attachmentId,placement:"inline",displayMode:n.displayMode||"card",previewSize:n.previewSize||"medium",displayName:n.displayName||fixtureName(n.attachmentId)});nodes.push({type:"attachment",attrs:{useId:id}})}
+ }content.push({type:"paragraph",content:nodes})}
+ const packet={value:{editorSchemaVersion:1,doc:{type:"doc",content}},attachments};
+ if(!validate(packet))throw Error("本文または資料の入力内容を確認してください");
+ return packet
+}
+export {fixtures,fixtureName,marks,richCodec,editableDoc,packetFromRows};

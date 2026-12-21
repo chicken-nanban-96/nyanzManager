@@ -1,6 +1,6 @@
 // P04 synthetic medical model; isolated from P03 storage and real authentication.
 // All actor IDs, cats, hospitals and records are fixtures. No persistence/network.
-function createMedical({uuid=()=>crypto.randomUUID(),now=()=>new Date().toISOString(),cats=[],hospitals=[]}={}){
+function createMedical({uuid=()=>crypto.randomUUID(),now=()=>new Date().toISOString(),cats=[],hospitals=[],richCodec=null}={}){
  const clone=x=>JSON.parse(JSON.stringify(x)),ok=data=>({ok:true,code:"OK",data}),no=code=>({ok:false,code});
  const types=["medicine","examinationType","appointmentPurpose","examination","concern","appointment","membership","examinationPlan","calendarEvent","benefitUse","relation"];
  const statuses=["unconfirmed","confirmed","in_progress","observing","resolved","unneeded"];
@@ -11,8 +11,12 @@ function createMedical({uuid=()=>crypto.randomUUID(),now=()=>new Date().toISOStr
  const time=x=>typeof x==="string"&&/^([01]\d|2[0-3]):[0-5]\d$/.test(x);
  const partial=p=>exact(p,["value","precision","estimated"])&&typeof p.estimated==="boolean"&&(p.precision==="day"?date(p.value):p.precision==="month"?date(p.value+"-01"):p.precision==="year"?typeof p.value==="string"&&/^\d{4}$/.test(p.value)&&p.value!=="0000":p.precision==="unknown"&&p.value===null);
  const day=value=>({value,precision:"day",estimated:false});
- const rich=s=>({editorSchemaVersion:1,doc:{type:"doc",content:s.split("\n").map(t=>({type:"paragraph",content:t?[{type:"text",text:t}]:[]}))}});
- const text=r=>r?.doc?.content?.map(p=>(p.content||[]).map(x=>x.text||"").join("")).join("\n")||"";
+ const richInput=v=>!!richCodec&&richCodec.validate(v);
+ const bodyOK=v=>typeof v==="string"&&v.length<=50000||richInput(v);
+ const bodyText=v=>typeof v==="string"?v:richCodec?.plain(v.value)??"";
+ const uses=v=>richInput(v)?clone(v.attachments):[];
+ const rich=s=>richInput(s)?clone(s.value):({editorSchemaVersion:1,doc:{type:"doc",content:s.split("\n").map(t=>({type:"paragraph",content:t?[{type:"text",text:t}]:[]}))}});
+ const text=r=>r?.doc&&richCodec?richCodec.plain(r):r?.doc?.content?.map(p=>(p.content||[]).map(x=>x.text||"").join("")).join("\n")||"";
  const unique=a=>Array.isArray(a)&&new Set(a).size===a.length;
  const scope=(p,none=false)=>exact(p,["mode","catIds"])&&unique(p.catIds)&&p.catIds.every(knownCat)&&(p.mode==="selected"?p.catIds.length>0:p.catIds.length===0&&(p.mode==="all"||none&&p.mode==="none"));
  const scopeIds=p=>p.mode==="all"?cats.map(c=>c.id):p.catIds;
@@ -28,31 +32,31 @@ function createMedical({uuid=()=>crypto.randomUUID(),now=()=>new Date().toISOStr
    return {name:p.name.trim(),memo:rich(p.memo),rank:old?.rank??s.records[t].length,attachments:[]};
   }
   if(t==="examination"){
-   if(!exact(p,["catId","date","hospitalId","examinationTypeId","title","body"])||!knownCat(p.catId)||!date(p.date)||!str(p.title,200)||!str(p.body))return null;
+   if(!exact(p,["catId","date","hospitalId","examinationTypeId","title","body"])||!knownCat(p.catId)||!date(p.date)||!str(p.title,200)||!bodyOK(p.body))return null;
    const h=knownHospital(p.hospitalId),e=find(s,"examinationType",p.examinationTypeId);if(!h||!e)return null;
-   return {catId:p.catId,date:day(p.date),hospitalId:h.id,hospitalNameSnapshot:hospitalSnapshot(h,old),examinationTypeId:e.id,typeNameSnapshot:old?.examinationTypeId===e.id?old.typeNameSnapshot:e.name,title:p.title,body:rich(p.body),attachments:[]};
+   return {catId:p.catId,date:day(p.date),hospitalId:h.id,hospitalNameSnapshot:hospitalSnapshot(h,old),examinationTypeId:e.id,typeNameSnapshot:old?.examinationTypeId===e.id?old.typeNameSnapshot:e.name,title:p.title,body:rich(p.body),attachments:uses(p.body)};
   }
   if(t==="concern"){
-   if(!exact(p,["scope","title","body","status","statusReason","lineSent"])||!scope(p.scope)||!required(p.title)||!str(p.body)||!statuses.includes(p.status)||!str(p.statusReason)||typeof p.lineSent!=="boolean")return null;
-   return {scope:clone(p.scope),title:p.title.trim(),body:rich(p.body),status:p.status,statusReason:p.statusReason,lineSent:p.lineSent,entries:old?.entries||[],attachments:[],lineAttachments:[]};
+   if(!exact(p,["scope","title","body","status","statusReason","lineSent"])||!scope(p.scope)||!required(p.title)||!bodyOK(p.body)||!statuses.includes(p.status)||!str(p.statusReason)||typeof p.lineSent!=="boolean")return null;
+   return {scope:clone(p.scope),title:p.title.trim(),body:rich(p.body),status:p.status,statusReason:p.statusReason,lineSent:p.lineSent,entries:old?.entries||[],attachments:uses(p.body),lineAttachments:[]};
   }
   if(t==="appointment"){
-   if(!exact(p,["scope","hospitalId","date","time","doctor","purposeIds","purposeText","body"])||!scope(p.scope)||!date(p.date)||!time(p.time)||!unique(p.purposeIds)||!str(p.purposeText,200)||!str(p.body))return null;
+   if(!exact(p,["scope","hospitalId","date","time","doctor","purposeIds","purposeText","body"])||!scope(p.scope)||!date(p.date)||!time(p.time)||!unique(p.purposeIds)||!str(p.purposeText,200)||!bodyOK(p.body))return null;
    const h=knownHospital(p.hospitalId);if(!h)return null;const d=doctor(h,p.doctor,old);if(d===undefined)return null;
    const ps=p.purposeIds.map(id=>find(s,"appointmentPurpose",id));if(ps.some(x=>!x))return null;
-   return {scope:clone(p.scope),hospitalId:h.id,hospitalNameSnapshot:hospitalSnapshot(h,old),scheduled:{date:p.date,time:p.time,timeZone:"Asia/Tokyo"},doctor:d,purposes:ps.map(x=>old?.purposes?.find(y=>y.purposeId===x.id)||{purposeId:x.id,nameSnapshot:x.name}),purposeText:p.purposeText,body:rich(p.body),attachments:[]};
+   return {scope:clone(p.scope),hospitalId:h.id,hospitalNameSnapshot:hospitalSnapshot(h,old),scheduled:{date:p.date,time:p.time,timeZone:"Asia/Tokyo"},doctor:d,purposes:ps.map(x=>old?.purposes?.find(y=>y.purposeId===x.id)||{purposeId:x.id,nameSnapshot:x.name}),purposeText:p.purposeText,body:rich(p.body),attachments:uses(p.body)};
   }
   if(t==="examinationPlan"){
-   if(!exact(p,["catId","hospitalId","examinationTypeId","plannedDate","title","body"])||!knownCat(p.catId)||!partial(p.plannedDate)||!["day","month","unknown"].includes(p.plannedDate.precision)||!str(p.title,200)||!str(p.body)||!(p.hospitalId===null||knownHospital(p.hospitalId)))return null;
+   if(!exact(p,["catId","hospitalId","examinationTypeId","plannedDate","title","body"])||!knownCat(p.catId)||!partial(p.plannedDate)||!["day","month","unknown"].includes(p.plannedDate.precision)||!str(p.title,200)||!bodyOK(p.body)||!(p.hospitalId===null||knownHospital(p.hospitalId)))return null;
    const e=find(s,"examinationType",p.examinationTypeId);if(!e)return null;
-   return {...p,typeNameSnapshot:old?.examinationTypeId===e.id?old.typeNameSnapshot:e.name,body:rich(p.body),attachments:[]};
+   return {...p,typeNameSnapshot:old?.examinationTypeId===e.id?old.typeNameSnapshot:e.name,body:rich(p.body),attachments:uses(p.body)};
   }
   if(t==="calendarEvent"){
-   if(!exact(p,["scope","title","eventDate","time","body"])||!scope(p.scope,true)||!required(p.title)||!date(p.eventDate)||!(p.time===null||time(p.time))||!str(p.body))return null;
-   return {...p,title:p.title.trim(),body:rich(p.body),attachments:[]};
+   if(!exact(p,["scope","title","eventDate","time","body"])||!scope(p.scope,true)||!required(p.title)||!date(p.eventDate)||!(p.time===null||time(p.time))||!bodyOK(p.body))return null;
+   return {...p,title:p.title.trim(),body:rich(p.body),attachments:uses(p.body)};
   }
   if(t==="membership"){
-   if(!exact(p,["catId","hospitalId","courseName","joinedDate","renewalDate","expiryDate","feeYen","membershipNo","previousMembershipId","benefits","body"])||!knownCat(p.catId)||!str(p.courseName,200)||![p.joinedDate,p.renewalDate,p.expiryDate].every(x=>x===null||partial(x))||!(p.feeYen===null||Number.isSafeInteger(p.feeYen)&&p.feeYen>=0)||!str(p.membershipNo,200)||!str(p.body)||!Array.isArray(p.benefits)||p.benefits.length>100)return null;
+   if(!exact(p,["catId","hospitalId","courseName","joinedDate","renewalDate","expiryDate","feeYen","membershipNo","previousMembershipId","benefits","body"])||!knownCat(p.catId)||!str(p.courseName,200)||![p.joinedDate,p.renewalDate,p.expiryDate].every(x=>x===null||partial(x))||!(p.feeYen===null||Number.isSafeInteger(p.feeYen)&&p.feeYen>=0)||!str(p.membershipNo,200)||!bodyOK(p.body)||!Array.isArray(p.benefits)||p.benefits.length>100)return null;
    const h=knownHospital(p.hospitalId);if(!h)return null;
    const prev=p.previousMembershipId===null?null:find(s,"membership",p.previousMembershipId);if(p.previousMembershipId!==null&&(!prev||prev.catId!==p.catId||prev.id===old?.id||prev.hospitalId!==h.id))return null;
    if(old&&old.previousMembershipId!==p.previousMembershipId)return null;
@@ -62,7 +66,7 @@ function createMedical({uuid=()=>crypto.randomUUID(),now=()=>new Date().toISOStr
    if(old&&s.records.benefitUse.filter(u=>!u.deletedAt&&u.membershipId===old.id).some(u=>!ids.includes(u.benefitId)))return null;
    if(old&&p.benefits.some(b=>b.id&&s.records.benefitUse.filter(u=>!u.deletedAt&&u.membershipId===old.id&&u.benefitId===b.id).length>b.allowedCount))return null;
    const benefits=p.benefits.map(b=>({id:b.id||uuid(),examinationTypeId:b.examinationTypeId,nameSnapshot:b.name.trim(),allowedCount:b.allowedCount}));
-   return {...p,hospitalNameSnapshot:hospitalSnapshot(h,old),benefits,body:rich(p.body),attachments:[]};
+   return {...p,hospitalNameSnapshot:hospitalSnapshot(h,old),benefits,body:rich(p.body),attachments:uses(p.body)};
   }
   return null;
  }
@@ -86,11 +90,11 @@ function createMedical({uuid=()=>crypto.randomUUID(),now=()=>new Date().toISOStr
   });
  }
  function appendConcern(actor,{operationId,id,revision,body,occurredAt}){
-  if(!str(body)||!body.trim()||!(occurredAt===null||date(occurredAt)))return no("VALIDATION_ERROR");
+  if(!bodyOK(body)||(!bodyText(body).trim()&&!uses(body).length)||!(occurredAt===null||date(occurredAt)))return no("VALIDATION_ERROR");
   return apply(actor,operationId,{id,revision,body,occurredAt},(s,at)=>{
    const old=find(s,"concern",id);if(!old)return no("NOT_FOUND");
    if(old.revision!==revision){const c={id:uuid(),type:"concern",recordId:id,current:clone(old),draft:{body,occurredAt},actor,at};s.conflicts.push(c);return {ok:false,code:"CONFLICT",data:c}}
-   const item={...old,revision:old.revision+1,updatedAt:at,updatedBy:actor,entries:[...old.entries,{id:uuid(),body:rich(body),occurredAt,createdAt:at,createdBy:actor,updatedAt:at,updatedBy:actor,attachments:[]}]};
+   const item={...old,revision:old.revision+1,updatedAt:at,updatedBy:actor,entries:[...old.entries,{id:uuid(),body:rich(body),occurredAt,createdAt:at,createdBy:actor,updatedAt:at,updatedBy:actor,attachments:uses(body)}]};
    put(s,"concern",item,old,actor,at);return ok(item);
   });
  }

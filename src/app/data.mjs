@@ -1,14 +1,15 @@
+import {richCodec} from "./rich.mjs?v=0.1.4";
 import {createP03,fixture as seedP03} from "../p03/domain-v012.mjs";
 import {createMedical,seedMedical} from "../p04/medical.mjs";
 import {createNotes} from "../p05/notes.mjs";
 import {createNotifications} from "../p08/notifications.mjs";
 function createAppData({createP03,seedP03,createMedical,seedMedical,createNotes,createNotifications,uuid,now=()=>new Date().toISOString()}){
  const A="fixture-admin",B="fixture-member";let seedIds=["cat-a","cat-b","cat-c","hospital-a","visit-a","visit-b"];const next=()=>seedIds.shift()||uuid();
- const domain=createP03({uuid:next,now,actor:A});seedP03(domain);
+ const domain=createP03({uuid:next,now,actor:A,richCodec});seedP03(domain);
  const cats=[],hospitals=[],catIds=[],hospitalIds=[],sharedRefs=[];
  function sync(){cats.splice(0,cats.length,...domain.list("cat"));hospitals.splice(0,hospitals.length,...domain.list("hospital"));catIds.splice(0,catIds.length,...cats.map(x=>x.id));hospitalIds.splice(0,hospitalIds.length,...hospitals.map(x=>x.id))}
- sync();const medical=createMedical({uuid,now,cats,hospitals});seedMedical(medical);
- const notes=createNotes({uuid,now,catIds,hospitalIds,sharedRefs}),notifications=createNotifications({now:()=>Date.parse(now())});
+ sync();const medical=createMedical({uuid,now,cats,hospitals,richCodec});seedMedical(medical);
+ const notes=createNotes({uuid,now,catIds,hospitalIds,sharedRefs,richCodec}),notifications=createNotifications({now:()=>Date.parse(now())});
  const core=["cat","hospital","visit"],med=["examination","concern","appointment","membership","examinationPlan","calendarEvent","medicine","examinationType","appointmentPurpose"],note=["note","folder","tag","template"],visible=["cat","visit","examination","concern","appointment","membership","examinationPlan","calendarEvent","note","medicine","hospital"];
  function list(t){return core.includes(t)?domain.list(t):med.includes(t)?medical.list(t):note.includes(t)?notes.list(A,t).data:[]}
  function get(t,id){return list(t).find(x=>x.id===id)}

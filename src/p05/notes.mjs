@@ -1,12 +1,16 @@
 // P05 synthetic notes, classification and personal settings. No real auth or storage.
-function createNotes({uuid=()=>crypto.randomUUID(),now=()=>new Date().toISOString(),catIds=["cat-a","cat-b","cat-c"],hospitalIds=["hospital-a"],sharedRefs=[]}={}){
+function createNotes({uuid=()=>crypto.randomUUID(),now=()=>new Date().toISOString(),catIds=["cat-a","cat-b","cat-c"],hospitalIds=["hospital-a"],sharedRefs=[],richCodec=null}={}){
  const clone=x=>JSON.parse(JSON.stringify(x)),ok=data=>({ok:true,code:"OK",data}),no=code=>({ok:false,code});
  const actors=["fixture-admin","fixture-member"],validActor=a=>actors.includes(a);
  const obj=x=>x&&typeof x==="object"&&!Array.isArray(x),exact=(x,k)=>obj(x)&&Object.keys(x).length===k.length&&k.every(y=>Object.hasOwn(x,y));
  const str=(x,max=50000)=>typeof x==="string"&&x.length<=max,name=x=>str(x,200)&&!!x.trim();
  const unique=x=>Array.isArray(x)&&new Set(x).size===x.length;
- const rich=s=>({editorSchemaVersion:1,doc:{type:"doc",content:s.split("\n").map(t=>({type:"paragraph",content:t?[{type:"text",text:t}]:[]}))}});
- const text=r=>r?.doc?.content?.map(p=>(p.content||[]).map(t=>t.text||"").join("")).join("\n")||"";
+ const richInput=v=>!!richCodec&&richCodec.validate(v);
+ const bodyOK=v=>typeof v==="string"&&v.length<=50000||richInput(v);
+ const bodyText=v=>typeof v==="string"?v:richCodec?.plain(v.value)??"";
+ const uses=v=>richInput(v)?clone(v.attachments):[];
+ const rich=s=>richInput(s)?clone(s.value):({editorSchemaVersion:1,doc:{type:"doc",content:s.split("\n").map(t=>({type:"paragraph",content:t?[{type:"text",text:t}]:[]}))}});
+ const text=r=>r?.doc&&richCodec?richCodec.plain(r):r?.doc?.content?.map(p=>(p.content||[]).map(x=>x.text||"").join("")).join("\n")||"";
  const norm=s=>String(s??"").normalize("NFKC").toLowerCase();
  const scope=x=>exact(x,["mode","catIds"])&&unique(x.catIds)&&x.catIds.every(id=>catIds.includes(id))&&(x.mode==="selected"?x.catIds.length>0:["all","none"].includes(x.mode)&&x.catIds.length===0);
  const features=["home","concerns","add","calendar","menu","visits","examinations","notes","appointments","membership","medicine","hospitals","search"];
@@ -38,14 +42,14 @@ function createNotes({uuid=()=>crypto.randomUUID(),now=()=>new Date().toISOStrin
    return {name:p.name.trim(),color:p.color,rank:old?.rank??s.records.tag.length};
   }
   if(t==="template"){
-   if(!exact(p,["name","body"])||!name(p.name)||!str(p.body))return null;
-   return {name:p.name.trim(),body:rich(p.body),rank:old?.rank??s.records.template.length};
+   if(!exact(p,["name","body"])||!name(p.name)||!bodyOK(p.body))return null;
+   return {name:p.name.trim(),body:rich(p.body),attachments:uses(p.body),rank:old?.rank??s.records.template.length};
   }
   if(t==="note"){
-   if(!exact(p,["title","scope","hospitalId","folderId","tagIds","body"])||!str(p.title,200)||!str(p.body)||!scope(p.scope)||!(p.hospitalId===null||hospitalIds.includes(p.hospitalId))||!(p.folderId===null||active(s,"folder",p.folderId))||!unique(p.tagIds)||p.tagIds.some(id=>!active(s,"tag",id)))return null;
+   if(!exact(p,["title","scope","hospitalId","folderId","tagIds","body"])||!str(p.title,200)||!bodyOK(p.body)||!scope(p.scope)||!(p.hospitalId===null||hospitalIds.includes(p.hospitalId))||!(p.folderId===null||active(s,"folder",p.folderId))||!unique(p.tagIds)||p.tagIds.some(id=>!active(s,"tag",id)))return null;
    // Draft can be title-only or body-only. Empty note creation is a provisional rule.
-   if(!p.title.trim()&&!p.body.trim())return null;
-   return {...clone(p),body:rich(p.body),attachments:[],rank:old?.rank??s.records.note.length};
+   if(!p.title.trim()&&!bodyText(p.body).trim()&&!uses(p.body).length)return null;
+   return {...clone(p),body:rich(p.body),attachments:uses(p.body),rank:old?.rank??s.records.note.length};
   }
   return null;
  }

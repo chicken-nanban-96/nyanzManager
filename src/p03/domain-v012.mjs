@@ -1,5 +1,5 @@
 // P03a synthetic-only model. No network, Drive, browser storage or production fallback.
-function createP03({now=()=>new Date().toISOString(),uuid=()=>crypto.randomUUID(),actor="fixture-admin",initialState=null}={}){
+function createP03({now=()=>new Date().toISOString(),uuid=()=>crypto.randomUUID(),actor="fixture-admin",initialState=null,richCodec=null}={}){
  const clone=x=>JSON.parse(JSON.stringify(x)),types=["cat","hospital","visit"];
  const date=s=>typeof s==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&!isNaN(Date.parse(s+"T00:00:00Z"))&&new Date(s+"T00:00:00Z").toISOString().slice(0,10)===s;
  const partial=p=>{if(p===null)return true;if(!p||typeof p.estimated!=="boolean")return false;return p.precision==="unknown"?p.value===null:p.precision==="day"?date(p.value):p.precision==="month"?typeof p.value==="string"&&date(p.value+"-01"):p.precision==="year"?typeof p.value==="string"&&/^\d{4}$/.test(p.value)&&p.value!=="0000":false};
@@ -7,8 +7,12 @@ function createP03({now=()=>new Date().toISOString(),uuid=()=>crypto.randomUUID(
  const exact=(o,keys)=>plain(o)&&Object.keys(o).every(k=>keys.includes(k))&&keys.every(k=>Object.hasOwn(o,k));
  const name=v=>typeof v==="string"&&v.trim().length>0&&v.length<=200;
  const memo=v=>typeof v==="string"&&v.length<=50000;
- const rich=s=>({editorSchemaVersion:1,doc:{type:"doc",content:s.split("\n").map(t=>({type:"paragraph",content:t?[{type:"text",text:t}]:[] }))}});
- const text=r=>r?.doc?.content?.map(p=>(p.content||[]).map(x=>x.text||"").join("")).join("\n")||"";
+ const richInput=v=>!!richCodec&&richCodec.validate(v);
+ const bodyOK=v=>typeof v==="string"&&v.length<=50000||richInput(v);
+ const bodyText=v=>typeof v==="string"?v:richCodec?.plain(v.value)??"";
+ const uses=v=>richInput(v)?clone(v.attachments):[];
+ const rich=s=>richInput(s)?clone(s.value):({editorSchemaVersion:1,doc:{type:"doc",content:s.split("\n").map(t=>({type:"paragraph",content:t?[{type:"text",text:t}]:[] }))}});
+ const text=r=>r?.doc&&richCodec?richCodec.plain(r):r?.doc?.content?.map(p=>(p.content||[]).map(x=>x.text||"").join("")).join("\n")||"";
  const norm=s=>String(s??"").normalize("NFKC").toLowerCase();
  const alive=r=>!r.deletedAt;
  let state=initialState?clone(initialState):{generation:0,shards:{cat:[],hospital:[],visit:[]},history:[],conflicts:[],operations:{}},fault=false;
@@ -25,12 +29,12 @@ function createP03({now=()=>new Date().toISOString(),uuid=()=>crypto.randomUUID(
    return {...p,name:p.name.trim(),primaryDoctorName:p.primaryDoctorName.trim()||null,memo:rich(p.memo),attachments:[]};
   }
   if(type==="visit"){
-   if(!exact(p,["date","hospitalId","doctorKind","doctorName","cats","commonBody"])||!date(p.date)||!["primary","other","none"].includes(p.doctorKind)||typeof p.doctorName!=="string"||p.doctorName.length>200||!memo(p.commonBody)||!Array.isArray(p.cats)||p.cats.length===0||new Set(p.cats.map(c=>c?.catId)).size!==p.cats.length)return null;
+   if(!exact(p,["date","hospitalId","doctorKind","doctorName","cats","commonBody"])||!date(p.date)||!["primary","other","none"].includes(p.doctorKind)||typeof p.doctorName!=="string"||p.doctorName.length>200||!bodyOK(p.commonBody)||!Array.isArray(p.cats)||p.cats.length===0||new Set(p.cats.map(c=>c?.catId)).size!==p.cats.length)return null;
    const h=active(s,"hospital",p.hospitalId);if(!h)return null;
-   if(p.cats.some(c=>!exact(c,["catId","weightGrams","body"])||!active(s,"cat",c.catId)||!(c.weightGrams===null||Number.isSafeInteger(c.weightGrams)&&c.weightGrams>0)||!memo(c.body)))return null;
+   if(p.cats.some(c=>!exact(c,["catId","weightGrams","body"])||!active(s,"cat",c.catId)||!(c.weightGrams===null||Number.isSafeInteger(c.weightGrams)&&c.weightGrams>0)||!bodyOK(c.body)))return null;
    const doctor=p.doctorKind==="none"?null:{kind:p.doctorKind,nameSnapshot:p.doctorKind==="primary"?(old?.hospitalId===h.id&&old?.doctor?.kind==="primary"?old.doctor.nameSnapshot:h.primaryDoctorName):(p.doctorName.trim()||null)};
    if(p.doctorKind==="primary"&&!doctor.nameSnapshot)return null;
-   return {date:{value:p.date,precision:"day",estimated:false},hospitalId:h.id,hospitalNameSnapshot:old?.hospitalId===h.id?old.hospitalNameSnapshot:h.name,doctor,cats:p.cats.map(c=>({...c,body:rich(c.body),attachments:[]})),commonBody:rich(p.commonBody),commonAttachments:[]};
+   return {date:{value:p.date,precision:"day",estimated:false},hospitalId:h.id,hospitalNameSnapshot:old?.hospitalId===h.id?old.hospitalNameSnapshot:h.name,doctor,cats:p.cats.map(c=>({...c,body:rich(c.body),attachments:uses(c.body)})),commonBody:rich(p.commonBody),commonAttachments:uses(p.commonBody)};
   }
   return null;
  }
