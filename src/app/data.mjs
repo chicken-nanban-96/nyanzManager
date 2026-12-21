@@ -23,7 +23,7 @@ function createAppData({createP03,seedP03,createMedical,seedMedical,createNotes,
  if(r.ok){sync();syncRefs();return {ok:true,item:r.item??r.data}}return r}
  const names={cat:"猫",hospital:"病院",visit:"診察記録",examination:"検査記録",concern:"気になること",appointment:"通院予約",membership:"健康診断・会員",examinationPlan:"検査予定",calendarEvent:"自由予定",note:"自由メモ",medicine:"お薬",folder:"フォルダ",tag:"タグ",template:"テンプレート",examinationType:"検査種類",appointmentPurpose:"予約目的"};
  const ids=r=>r.type==="cat"?[r.id]:r.cats?r.cats.map(c=>c.catId):r.catId?[r.catId]:r.scope?.mode==="all"?[...catIds]:r.scope?.catIds??[];
- const date=r=>r.date?.value??r.scheduled?.date??r.eventDate??r.plannedDate?.value??r.expiryDate?.value??r.updatedAt?.slice(0,10)??"";
+ const date=r=>r.date?.value??r.scheduled?.date??r.eventDate??(r.type==="examinationPlan"?(r.plannedDate?.value??"") : r.type==="membership"?(r.expiryDate?.value??""):r.updatedAt?.slice(0,10)??"");
  const title=r=>r.type==="visit"?`${date(r)}　${r.hospitalNameSnapshot}`:r.title||r.name||r.courseName||r.purposeText||r.purposes?.map(p=>p.nameSnapshot).join("・")||r.typeNameSnapshot||r.hospitalNameSnapshot||names[r.type];
  const text=r=>typeof r==="string"?r:domain.text(r);
  const body=r=>[text(r.body??r.memo??r.commonBody),...(r.cats??[]).map(c=>text(c.body)),...(r.entries??[]).map(c=>text(c.body))].filter(Boolean).join("\n");
@@ -35,6 +35,6 @@ function createAppData({createP03,seedP03,createMedical,seedMedical,createNotes,
  function mark(r,kind){const s=settings(),enabled=kind==="pin"?!s.notePins.some(x=>x.noteId===r.id):!s.favorites.some(x=>x.target.type===r.type&&x.target.id===r.id);return notes.mark(A,{operationId:uuid(),revision:s.revision,kind,target:{type:r.type,id:r.id},enabled})}
  function updateSettings(patch){return notes.changeSettings(A,{operationId:uuid(),revision:settings().revision,patch})}
  notifications.generate([{kind:"other_update",occurrenceId:"fixture-update",at:Date.parse(now()),recipients:[A,B],actor:B,target:{type:"note",id:list("note")[0].id}}]);
- return {mode:"SYNTHETIC_ONLY",list,get,save,names,visible,ids,date,title,text,body,matches,search,calendar,settings,mark,updateSettings,latest:id=>domain.latest(id),notifications,actor:A,otherActor:B,noteQuery:params=>notes.query(A,params)};
+ return {mode:"SYNTHETIC_ONLY",list,get,save,remaining:id=>medical.remaining(id),benefitUses:id=>medical.list("benefitUse").filter(x=>x.membershipId===id),appendConcern:(r,body,occurredAt,operationId)=>medical.appendConcern(A,{id:r.id,revision:r.revision,body,occurredAt,operationId}),useBenefits:(r,benefitIds,usedDate,memo,operationId)=>medical.useBenefits(A,{membershipId:r.id,benefitIds,usedDate,memo,operationId}),names,visible,ids,date,title,text,body,matches,search,calendar,settings,mark,updateSettings,latest:id=>domain.latest(id),notifications,actor:A,otherActor:B,noteQuery:params=>notes.query(A,params)};
 }
 export function createDemoData({uuid=()=>crypto.randomUUID(),now}={}){return createAppData({createP03,seedP03,createMedical,seedMedical,createNotes,createNotifications,uuid,now})}
