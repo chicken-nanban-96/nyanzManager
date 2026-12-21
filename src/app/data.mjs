@@ -29,7 +29,7 @@ function createAppData({createP03,seedP03,createMedical,seedMedical,createNotes,
  const text=r=>typeof r==="string"?r:domain.text(r);
  const body=r=>[text(r.body??r.memo??r.commonBody),...(r.cats??[]).map(c=>text(c.body)),...(r.entries??[]).map(c=>text(c.body))].filter(Boolean).join("\n");
  const normalize=s=>String(s??"").normalize("NFKC").toLowerCase();
- function matches(r,selected=[],query=""){return (!selected.length||ids(r).some(x=>selected.includes(x)))&&normalize(query).trim().split(/\s+/).filter(Boolean).every(w=>normalize([title(r),date(r),body(r),r.hospitalNameSnapshot,r.typeNameSnapshot,...ids(r).map(id=>get("cat",id)?.name)].join(" ")).includes(w))}
+ function matches(r,selected=[],query=""){return (!selected.length||ids(r).some(x=>selected.includes(x)))&&normalize(query).trim().split(/\s+/).filter(Boolean).every(w=>normalize([title(r),date(r),body(r),r.breed,r.coat,text(r.medicalHistory),text(r.allergies),r.address,r.hours,r.closedDays,r.hospitalNameSnapshot,r.typeNameSnapshot,...ids(r).map(id=>get("cat",id)?.name)].join(" ")).includes(w))}
  function search(selected=[],q=""){return visible.flatMap(t=>list(t)).filter(r=>matches(r,selected,q)).sort((a,b)=>date(b).localeCompare(date(a)))}
  function calendar(month,selected=[]){return [...medical.calendar(month,selected),...list("visit").filter(r=>date(r).startsWith(month)&&matches(r,selected)).map(r=>({id:r.id,type:"visit",date:date(r),time:null,title:"診察",catIds:ids(r)}))].sort((a,b)=>(a.date+(a.time||"")).localeCompare(b.date+(b.time||"")))}
  const trashTypes=["visit","examination","concern","appointment","examinationPlan","calendarEvent","note"];
