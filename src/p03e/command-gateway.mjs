@@ -3,7 +3,7 @@
 // (login/revocation/logout) in any future server adapter; journal lock is separate.
 const plain=x=>!!x&&typeof x==="object"&&!Array.isArray(x),own=(x,k)=>Object.hasOwn(x,k),exact=(x,keys)=>plain(x)&&Object.keys(x).length===keys.length&&keys.every(k=>own(x,k));
 const id=x=>typeof x==="string"&&/^[A-Za-z0-9_-]{1,100}$/.test(x),revision=x=>Number.isSafeInteger(x)&&x>=0;
-const core=["cat","hospital","visit","chartNumber"],medical=["medicine","examinationType","appointmentPurpose","examination","concern","appointment","membership","examinationPlan","calendarEvent"],notes=["folder","tag","template","note"],types=[...core,...medical,...notes],actions=["record.list","record.get","record.create","record.update","settings.get","settings.update","operation.status","trash.list","trash.delete","trash.restore","relation.list","relation.link","relation.unlink","tags.get","tags.set","tags.merge","tags.remove","settings.mark","folder.remove","template.remove","concern.append","concern.editEntry","benefit.list","benefit.use","plan.createRecord","appointment.createVisit"];
+const core=["cat","hospital","visit","chartNumber"],medical=["medicine","examinationType","appointmentPurpose","examination","concern","appointment","membership","examinationPlan","calendarEvent"],notes=["folder","tag","template","note"],types=[...core,...medical,...notes],actions=["record.list","record.get","record.create","record.update","settings.get","settings.update","operation.status","trash.list","trash.delete","trash.restore","relation.list","relation.link","relation.unlink","tags.get","tags.set","tags.merge","tags.remove","settings.mark","folder.remove","template.remove","concern.append","concern.editEntry","benefit.list","benefit.use","plan.createRecord","appointment.createVisit","notification.list","notification.settings.get","notification.settings.update","notification.settings.reset","notification.mark","notification.markAll"];
 const ok=data=>({ok:true,code:"OK",data}),no=code=>({ok:false,code});
 const clone=x=>JSON.parse(JSON.stringify(x));
 function safe(x,depth=0){if(depth>40)return false;if(x===null||typeof x==="boolean")return true;if(typeof x==="number")return Number.isFinite(x);if(typeof x==="string")return x.length<=262144;if(Array.isArray(x))return x.length<=10000&&x.every(v=>safe(v,depth+1));return plain(x)&&Object.keys(x).length<=1000&&Object.keys(x).every(k=>!["__proto__","prototype","constructor"].includes(k)&&safe(x[k],depth+1))}
@@ -33,6 +33,33 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
     if(r.action==="relation.list"){if(!exact(p,["target"])||!ref(p.target))return no("VALIDATION_ERROR");const record=api.get(p.target.type,p.target.id);return record?ok({generation,items:api.relations(record)}):no("NOT_FOUND")}
     if(r.action==="tags.get"){if(!exact(p,["target"])||!target(p.target)||!api.visible.includes(p.target.type))return no("VALIDATION_ERROR");const record=api.get(p.target.type,p.target.id);if(!record)return no("NOT_FOUND");return ok({generation,tagIds:api.recordTags(record),revision:record.type==="note"?record.revision:api.tagAssignment(record)?.revision??0})}
     if(r.action==="benefit.list"){if(!exact(p,["membershipId"])||!id(p.membershipId))return no("VALIDATION_ERROR");if(!api.get("membership",p.membershipId))return no("NOT_FOUND");return ok({generation,remaining:api.remaining(p.membershipId),uses:api.benefitUses(p.membershipId)})}
+    // Notification mutations use explicit desired state or a generation check.
+    // Never accept a recipient, event candidate, delivery result or arbitrary inbox from a client.
+    if(r.action.startsWith("notification.")){
+     const n=api.notifications,version=s.notifications.generation;
+     if(r.action==="notification.list"){
+      if(!exact(p,["unreadOnly"])||typeof p.unreadOnly!=="boolean")return no("VALIDATION_ERROR");
+      const result=n.list(actor,p.unreadOnly);return result.ok?ok({generation,notificationGeneration:version,...result.data}):no(result.code);
+     }
+     if(r.action==="notification.settings.get"){
+      if(!exact(p,[]))return no("VALIDATION_ERROR");const result=n.getSettings(actor);
+      return result.ok?ok({generation,notificationGeneration:version,settings:result.data}):no(result.code);
+     }
+     let result;
+     if(r.action==="notification.mark"){
+      if(!exact(p,["id"])||!id(p.id))return no("VALIDATION_ERROR");
+      result=n.mark(actor,p.id); // explicit read state, idempotent without an operation ID
+     }else{
+      const update=r.action==="notification.settings.update";
+      if(!exact(p,update?["expectedGeneration","patches"]:["expectedGeneration"])||!revision(p.expectedGeneration)||update&&(!plain(p.patches)||!Object.keys(p.patches).length||Object.values(p.patches).some(x=>!plain(x)||!Object.keys(x).length)))return no("VALIDATION_ERROR");
+      if(p.expectedGeneration!==version)return no("STALE_NOTIFICATION_GENERATION");
+      result=update?n.setMany(actor,p.patches):r.action==="notification.settings.reset"?n.reset(actor):n.markAll(actor);
+     }
+     if(!result.ok)return no(result.code||"VALIDATION_ERROR");
+     const next=api.snapshot(),write=journal.commit(next,generation);
+     if(!write.ok)return no(write.code||"MAINTENANCE");
+     return ok({generation:write.data.generation,notificationGeneration:next.notifications.generation,result:result.data});
+    }
     if(r.action==="appointment.createVisit"){
      if(!exact(p,["operationId","appointmentId","expectedRevision","fields"])||!id(p.operationId)||p.operationId.length>90||!id(p.appointmentId)||!revision(p.expectedRevision)||p.expectedRevision<1||!plain(p.fields)||own(p.fields,"primaryDoctorSnapshot"))return no("VALIDATION_ERROR");
      const op=p.operationId,signature=JSON.stringify({actor,request:{appointmentId:p.appointmentId,expectedRevision:p.expectedRevision,fields:p.fields}}),prior=locate(s,op);
