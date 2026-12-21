@@ -1,3 +1,4 @@
+import {mediaStore} from "./media.mjs?v=0.1.15";
 import {makeZip,readZip} from "./zip.mjs";
 import {createRetention} from "../p07/retention.mjs";
 import {createImportModel} from "../p09/import-model.mjs";
@@ -7,8 +8,8 @@ function createMaintenance(data,{uuid=()=>crypto.randomUUID(),now=()=>new Date()
  function projection(){
   const all=data.allRecords(),ids=new Set(all.map(r=>r.id)),media=new Map();
   const rows=all.map(r=>{
-   const uses=[...(r.attachments||[]),...(r.commonAttachments||[]),...(r.cats||[]).flatMap(x=>x.attachments||[]),...(r.entries||[]).flatMap(x=>x.attachments||[])];
-   for(const a of uses){if(!["sample-photo","sample-pdf","sample-video"].includes(a.attachmentId))throw Error("UNSUPPORTED_MEDIA");media.set(a.attachmentId,{id:a.attachmentId,bytes:encode("SYNTHETIC REFERENCE ONLY: "+a.attachmentId)})}
+   const uses=[...(r.attachments||[]),...(r.lineAttachments||[]),...(r.commonAttachments||[]),...(r.cats||[]).flatMap(x=>x.attachments||[]),...(r.entries||[]).flatMap(x=>x.attachments||[])];
+   for(const a of uses){const id=a.attachmentId;if(media.has(id))continue;const bytes=mediaStore.bytes(id)||(["sample-photo","sample-pdf","sample-video"].includes(id)?encode("SYNTHETIC REFERENCE ONLY: "+id):null);if(!bytes)throw Error("UNSUPPORTED_MEDIA");media.set(id,{id,bytes})}
    const refs=[r.catId,r.hospitalId,r.examinationTypeId,r.folderId,r.parentId,r.previousMembershipId,r.membershipId,r.from?.id,r.to?.id,...(r.cats||[]).map(x=>x.catId),...(r.scope?.catIds||[]),...(r.tagIds||[]),...(r.purposes||[]).map(x=>x.purposeId),...(r.benefits||[]).map(x=>x.examinationTypeId)].filter(Boolean);
    if(refs.some(id=>!ids.has(id)))throw Error("INVALID_REFERENCE");
    return {id:r.id,type:r.type,revision:r.revision,title:data.title(r)||data.names[r.type]||r.type,body:clone(r),attachmentIds:[...new Set(uses.map(a=>a.attachmentId))],refs:[...new Set(refs)],deletedAt:r.deletedAt??null,deletedBy:r.deletedBy??null};

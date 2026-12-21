@@ -37,8 +37,10 @@ function createMedical({uuid=()=>crypto.randomUUID(),now=()=>new Date().toISOStr
    return {catId:p.catId,date:day(p.date),hospitalId:h.id,hospitalNameSnapshot:hospitalSnapshot(h,old),examinationTypeId:e.id,typeNameSnapshot:old?.examinationTypeId===e.id?old.typeNameSnapshot:e.name,title:p.title,body:rich(p.body),attachments:uses(p.body)};
   }
   if(t==="concern"){
-   if(!exact(p,["scope","title","body","status","statusReason","lineSent"])||!scope(p.scope)||!required(p.title)||!bodyOK(p.body)||!statuses.includes(p.status)||!str(p.statusReason)||typeof p.lineSent!=="boolean")return null;
-   return {scope:clone(p.scope),title:p.title.trim(),body:rich(p.body),status:p.status,statusReason:p.statusReason,lineSent:p.lineSent,entries:old?.entries||[],attachments:uses(p.body),lineAttachments:old?.lineAttachments||[]};
+   if(!(exact(p,["scope","title","body","status","statusReason","lineSent"])||exact(p,["scope","title","body","status","statusReason","lineSent","lineAttachments"]))||!scope(p.scope)||!required(p.title)||!bodyOK(p.body)||!statuses.includes(p.status)||!str(p.statusReason)||typeof p.lineSent!=="boolean")return null;
+   const line=Object.hasOwn(p,"lineAttachments")?p.lineAttachments:old?.lineAttachments||[];
+   if(!Array.isArray(line)||line.some(a=>!a||a.placement!=="standalone")||(Object.hasOwn(p,"lineAttachments")&&line.length&&(!richCodec?.isImage||!line.every(a=>richCodec.isImage(a.attachmentId))||!richCodec.validate({value:rich(""),attachments:line}))))return null;
+   return {scope:clone(p.scope),title:p.title.trim(),body:rich(p.body),status:p.status,statusReason:p.statusReason,lineSent:p.lineSent,entries:old?.entries||[],attachments:uses(p.body),lineAttachments:clone(line)};
   }
   if(t==="appointment"){
    if(!exact(p,["scope","hospitalId","date","time","doctor","purposeIds","purposeText","body"])||!scope(p.scope)||!date(p.date)||!time(p.time)||!unique(p.purposeIds)||!str(p.purposeText,200)||!bodyOK(p.body))return null;

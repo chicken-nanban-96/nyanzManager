@@ -1,10 +1,11 @@
+import {mediaStore} from "./media.mjs?v=0.1.15";
 import {validateRich,fromText,plainText} from "../p06/editor.mjs";
 const fixtures=Object.freeze({"sample-photo":"サンプル画像","sample-pdf":"サンプルPDF","sample-video":"サンプル動画"});
 const marks=["bold","italic","underline","strike"];
 const copy=x=>JSON.parse(JSON.stringify(x));
-const fixtureName=id=>Object.hasOwn(fixtures,id)?fixtures[id]:null;
+const fixtureName=id=>Object.hasOwn(fixtures,id)?fixtures[id]:mediaStore.get(id)?.name??null;
 function validate(v){return !!v&&typeof v==="object"&&!Array.isArray(v)&&Object.keys(v).length===2&&Array.isArray(v.attachments)&&v.attachments.every(a=>fixtureName(a.attachmentId))&&validateRich(v.value,v.attachments)}
-const richCodec={validate,plain:plainText};
+const richCodec={validate,plain:plainText,isImage:id=>id==="sample-photo"||!!mediaStore.get(id)?.mime.startsWith("image/")};
 function editableDoc(value,attachments=[]){
  const doc=typeof value==="string"?fromText(value):value??fromText("");
  const packet={value:doc,attachments};if(!validate(packet))throw Error("未対応の本文形式");
@@ -22,4 +23,4 @@ function packetFromRows(rows,uuid){
  if(!validate(packet))throw Error("本文または資料の入力内容を確認してください");
  return packet
 }
-export {fixtures,fixtureName,marks,richCodec,editableDoc,packetFromRows};
+export {fixtures,fixtureName,marks,richCodec,editableDoc,packetFromRows,mediaStore};
