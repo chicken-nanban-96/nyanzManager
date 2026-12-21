@@ -1,3 +1,4 @@
+import {makeZip} from "./zip.mjs";
 import {createRetention} from "../p07/retention.mjs";
 import {createImportModel} from "../p09/import-model.mjs";
 const clone=x=>JSON.parse(JSON.stringify(x));
@@ -31,6 +32,7 @@ function createMaintenance(data,{uuid=()=>crypto.randomUUID(),now=()=>new Date()
   const r=data.save("note",{title:"移行・未整理（架空）",scope:{mode:"none",catIds:[]},hospitalId:null,folderId:null,tagIds:[],body:c.originalText},null,"migration-"+id);
   if(!r.ok)return r;const z=imports.commit(actor,job,[id]);if(!z.ok)return z;imported.set(id,r.item.id);return {ok:true,data:{id:r.item.id}}
  }
- return {backup,summary,verify,restorePreview,preview:()=>clone(preview),importStart,importList,review,commit};
+ async function zip(){if(!bundle)return {ok:false,code:"NO_BACKUP"};const pinned=bundle,v=await make().verify(pinned);if(!v.ok)return v;const entries=new Map(pinned.entries);entries.set("manifest.json",encode(JSON.stringify(pinned.manifest,null,2)));return {ok:true,data:makeZip(entries,encode)}}
+ return {backup,summary,verify,zip,restorePreview,preview:()=>clone(preview),importStart,importList,review,commit};
 }
 export {createMaintenance};
