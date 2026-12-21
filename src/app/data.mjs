@@ -1,5 +1,5 @@
 import {richCodec} from "./rich.mjs?v=0.1.16";
-import {createP03,fixture as seedP03} from "../p03/domain-v012.mjs?v=0.1.18";
+import {createP03,fixture as seedP03} from "../p03/domain-v012.mjs?v=0.1.19";
 import {createMedical,seedMedical} from "../p04/medical.mjs?v=0.1.15";
 import {createNotes} from "../p05/notes.mjs";
 import {createNotifications,calendarIcs} from "../p08/notifications.mjs";
@@ -10,7 +10,7 @@ function createAppData({createP03,seedP03,createMedical,seedMedical,createNotes,
  function sync(){cats.splice(0,cats.length,...domain.list("cat"));hospitals.splice(0,hospitals.length,...domain.list("hospital"));catIds.splice(0,catIds.length,...cats.map(x=>x.id));hospitalIds.splice(0,hospitalIds.length,...hospitals.map(x=>x.id))}
  sync();const medical=createMedical({uuid,now,cats,hospitals,richCodec,resolveExternal:(type,id)=>domain.list(type).find(r=>r.id===id)});seedMedical(medical);
  const notes=createNotes({uuid,now,catIds,hospitalIds,sharedRefs,richCodec}),notifications=createNotifications({now:()=>Date.parse(now())});
- const core=["cat","hospital","visit"],med=["examination","concern","appointment","membership","examinationPlan","calendarEvent","medicine","examinationType","appointmentPurpose"],note=["note","folder","tag","template"],visible=["cat","visit","examination","concern","appointment","membership","examinationPlan","calendarEvent","note","medicine","hospital"];
+ const core=["cat","hospital","visit","chartNumber"],med=["examination","concern","appointment","membership","examinationPlan","calendarEvent","medicine","examinationType","appointmentPurpose"],note=["note","folder","tag","template"],visible=["cat","visit","examination","concern","appointment","membership","examinationPlan","calendarEvent","note","medicine","hospital"];
  function list(t){return core.includes(t)?domain.list(t).sort((a,b)=>t==="cat"?a.rank-b.rank:0):med.includes(t)?medical.list(t):note.includes(t)?notes.list(A,t).data:[]}
  function get(t,id){return list(t).find(x=>x.id===id)}
  function syncRefs(){sharedRefs.splice(0,sharedRefs.length,...visible.filter(t=>t!=="note").flatMap(t=>list(t).map(x=>({type:t,id:x.id}))))}
@@ -24,10 +24,10 @@ function createAppData({createP03,seedP03,createMedical,seedMedical,createNotes,
  const req={type,id:old?.id??null,revision:old?.revision??0,operationId,payload};
  const r=core.includes(type)?domain.save(req):med.includes(type)?medical.save(A,req):note.includes(type)?notes.save(A,req):{ok:false,code:"NOT_IMPLEMENTED"};
  if(r.ok){sync();syncRefs();return {ok:true,item:r.item??r.data}}return r}
- const names={cat:"猫",hospital:"病院",visit:"診察記録",examination:"検査記録",concern:"気になること",appointment:"通院予約",membership:"健康診断・会員",examinationPlan:"検査予定",calendarEvent:"自由予定",note:"自由メモ",medicine:"お薬",folder:"フォルダ",tag:"タグ",template:"テンプレート",examinationType:"検査種類",appointmentPurpose:"予約目的"};
+ const names={cat:"猫",hospital:"病院",chartNumber:"診察券番号",visit:"診察記録",examination:"検査記録",concern:"気になること",appointment:"通院予約",membership:"健康診断・会員",examinationPlan:"検査予定",calendarEvent:"自由予定",note:"自由メモ",medicine:"お薬",folder:"フォルダ",tag:"タグ",template:"テンプレート",examinationType:"検査種類",appointmentPurpose:"予約目的"};
  const ids=r=>r.type==="cat"?[r.id]:r.cats?r.cats.map(c=>c.catId):r.catId?[r.catId]:r.scope?.mode==="all"?[...catIds]:r.scope?.catIds??[];
  const date=r=>r.date?.value??r.scheduled?.date??r.eventDate??(r.type==="examinationPlan"?(r.plannedDate?.value??"") : r.type==="membership"?(r.expiryDate?.value??""):r.updatedAt?.slice(0,10)??"");
- const title=r=>r.type==="visit"?`${date(r)}　${r.hospitalNameSnapshot}`:r.title||r.name||r.courseName||r.purposeText||r.purposes?.map(p=>p.nameSnapshot).join("・")||r.typeNameSnapshot||r.hospitalNameSnapshot||names[r.type];
+ const title=r=>r.type==="chartNumber"?(get("hospital",r.hospitalId)?.name??"病院")+" / "+r.number:r.type==="visit"?`${date(r)}　${r.hospitalNameSnapshot}`:r.title||r.name||r.courseName||r.purposeText||r.purposes?.map(p=>p.nameSnapshot).join("・")||r.typeNameSnapshot||r.hospitalNameSnapshot||names[r.type];
  const text=r=>typeof r==="string"?r:domain.text(r);
  const body=r=>[text(r.body??r.memo??r.commonBody),...(r.cats??[]).map(c=>text(c.body)),...(r.entries??[]).map(c=>text(c.body))].filter(Boolean).join("\n");
  const attachmentTexts=r=>[...(r.attachments||[]),...(r.lineAttachments||[]),...(r.commonAttachments||[]),...(r.cats||[]).flatMap(c=>c.attachments||[]),...(r.entries||[]).flatMap(e=>e.attachments||[])].flatMap(a=>[a.displayName,a.description]);
@@ -35,14 +35,14 @@ function createAppData({createP03,seedP03,createMedical,seedMedical,createNotes,
  function matches(r,selected=[],query=""){return (!selected.length||ids(r).some(x=>selected.includes(x)))&&normalize(query).trim().split(/\s+/).filter(Boolean).every(w=>normalize([title(r),date(r),body(r),r.breed,r.coat,text(r.medicalHistory),text(r.allergies),r.address,r.hours,r.closedDays,r.statusReason,r.lineSent?"LINE済み":"",...attachmentTexts(r),r.hospitalNameSnapshot,r.typeNameSnapshot,...ids(r).map(id=>get("cat",id)?.name)].join(" ")).includes(w))}
  function search(selected=[],q=""){return visible.flatMap(t=>list(t)).filter(r=>matches(r,selected,q)).sort((a,b)=>date(b).localeCompare(date(a)))}
  function calendar(month,selected=[]){return [...medical.calendar(month,selected),...list("visit").filter(r=>date(r).startsWith(month)&&matches(r,selected)).map(r=>({id:r.id,type:"visit",date:date(r),time:null,title:"診察",catIds:ids(r)}))].sort((a,b)=>(a.date+(a.time||"")).localeCompare(b.date+(b.time||"")))}
- const trashTypes=["visit","examination","concern","appointment","examinationPlan","calendarEvent","note"];
+ const trashTypes=["visit","examination","concern","appointment","examinationPlan","calendarEvent","note","chartNumber"];
  function archiveHistory(){const snapshots=[domain.snapshot(),medical.snapshot(),notes.snapshot()];return {history:snapshots.flatMap(s=>s.history||[]),conflicts:snapshots.flatMap(s=>s.conflicts||[]).map(c=>({...c,recordId:c.recordId??c.current?.id??null}))}}
  function allRecords(){return [...Object.values(domain.snapshot().shards).flat(),...Object.values(medical.snapshot().records).flat(),...Object.values(notes.snapshot().records).flat()]}
  function trash(){return allRecords().filter(r=>trashTypes.includes(r.type)&&r.deletedAt)}
  function trashChange(r,restore=false,operationId=uuid()){
   if(!r||!trashTypes.includes(r.type))return {ok:false,code:"NOT_IMPLEMENTED"};if(!restore&&relations(r).length)return {ok:false,code:"DEPENDENCY_EXISTS"};
   const q={id:r.id,revision:r.revision,operationId};
-  const z=r.type==="visit"?domain.trashChange(q,restore):r.type==="note"?notes.trashChange(A,q,restore):medical.trashChange(A,{...q,type:r.type},restore);if(z.ok)syncRefs();return z
+  const z=["visit","chartNumber"].includes(r.type)?domain.trashChange(q,restore,r.type):r.type==="note"?notes.trashChange(A,q,restore):medical.trashChange(A,{...q,type:r.type},restore);if(z.ok)syncRefs();return z
  }
  function partialPlans(month,selected=[]){return list("examinationPlan").filter(r=>r.plannedDate?.precision==="month"&&r.plannedDate.value===month&&matches(r,selected))}
  function exportCalendar(r,duration=60){if(!r||!["appointment","calendarEvent","examinationPlan"].includes(r.type))return {ok:false,code:"INVALID_EVENT"};const day=date(r);if(!/^\d{4}-\d{2}-\d{2}$/.test(day)||!Number.isFinite(Date.parse(day+"T00:00:00Z")))return {ok:false,code:"DATE_REQUIRED"};const clock=r.scheduled?.time??r.time??null;let start=day,end=new Date(Date.parse(day+"T00:00:00Z")+86400000).toISOString().slice(0,10);

@@ -5,7 +5,7 @@ function createRetention({uuid=()=>crypto.randomUUID(),now=()=>new Date().toISOS
  const A="fixture-admin",B="fixture-member",actorOK=a=>[A,B].includes(a);
  const id=x=>typeof x==="string"&&/^[A-Za-z0-9_-]{1,100}$/.test(x);
  const obj=x=>x&&typeof x==="object"&&!Array.isArray(x),exact=(x,k)=>obj(x)&&Object.keys(x).length===k.length&&k.every(y=>Object.hasOwn(x,y));
- const types=["cat","hospital","visit","examination","concern","appointment","membership","examinationPlan","calendarEvent","note","medicine","folder","tag","template","benefitUse","examinationType","appointmentPurpose","relation"];
+ const types=["cat","hospital","visit","chartNumber","examination","concern","appointment","membership","examinationPlan","calendarEvent","note","medicine","folder","tag","template","benefitUse","examinationType","appointmentPurpose","relation"];
  const secret=/^(?:password|clientSecret|accessToken|refreshToken|idToken|sessionToken|session|seed|secret|privateKey|authorization|serverSideSessionRef|pushSubscription|oauth|token)$/i;
  function safe(x,depth=0){if(depth>32)return false;if(x===null||typeof x==="boolean"||typeof x==="string")return true;if(typeof x==="number")return Number.isFinite(x);if(Array.isArray(x))return x.every(y=>safe(y,depth+1));return obj(x)&&Object.keys(x).every(k=>!secret.test(k)&&!["__proto__","prototype","constructor"].includes(k)&&safe(x[k],depth+1))}
  const hash=async b=>{const h=await digest(new Uint8Array(b));if(typeof h!=="string"||!/^[0-9a-f]{64}$/.test(h))throw Error("HASH");return h};

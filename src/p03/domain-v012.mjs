@@ -1,6 +1,6 @@
 // P03a synthetic-only model. No network, Drive, browser storage or production fallback.
 function createP03({now=()=>new Date().toISOString(),uuid=()=>crypto.randomUUID(),actor="fixture-admin",initialState=null,richCodec=null}={}){
- const clone=x=>JSON.parse(JSON.stringify(x)),types=["cat","hospital","visit"];
+ const clone=x=>JSON.parse(JSON.stringify(x)),types=["cat","hospital","visit","chartNumber"];
  const date=s=>typeof s==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&!isNaN(Date.parse(s+"T00:00:00Z"))&&new Date(s+"T00:00:00Z").toISOString().slice(0,10)===s;
  const partial=p=>{if(p===null)return true;if(!p||typeof p.estimated!=="boolean")return false;return p.precision==="unknown"?p.value===null:p.precision==="day"?date(p.value):p.precision==="month"?typeof p.value==="string"&&date(p.value+"-01"):p.precision==="year"?typeof p.value==="string"&&/^\d{4}$/.test(p.value)&&p.value!=="0000":false};
  const plain=o=>o&&typeof o==="object"&&!Array.isArray(o);
@@ -15,14 +15,15 @@ function createP03({now=()=>new Date().toISOString(),uuid=()=>crypto.randomUUID(
  const text=r=>r?.doc&&richCodec?richCodec.plain(r):r?.doc?.content?.map(p=>(p.content||[]).map(x=>x.text||"").join("")).join("\n")||"";
  const norm=s=>String(s??"").normalize("NFKC").toLowerCase();
  const alive=r=>!r.deletedAt;
- let state=initialState?clone(initialState):{generation:0,shards:{cat:[],hospital:[],visit:[]},history:[],conflicts:[],operations:{}},fault=false;
+ let state=initialState?clone(initialState):{generation:0,shards:{cat:[],hospital:[],visit:[],chartNumber:[]},history:[],conflicts:[],operations:{}},fault=false;
+ if(!Array.isArray(state.shards.chartNumber))state.shards.chartNumber=[];
  const get=(s,type,id)=>s.shards[type]?.find(r=>r.id===id);
  const active=(s,type,id)=>{const r=get(s,type,id);return r&&alive(r)?r:null};
  const fail=code=>({ok:false,code});
  function validate(s,type,p,old){
   if(type==="cat"){
    const base=["name","birth","arrival","death","memo"],optional=["sex","breed","coat","neutered","microchip","medicalHistory","allergies","photos","representativeUseId","photoFraming"];if(!plain(p)||Object.keys(p).some(k=>!base.includes(k)&&!optional.includes(k))||base.some(k=>!Object.hasOwn(p,k))||!name(p.name)||![p.birth,p.arrival,p.death].every(partial)||!memo(p.memo))return null;
-   const extra={};for(const k of optional.filter(k=>!["photos","representativeUseId","photoFraming"].includes(k))){if(!Object.hasOwn(p,k)){if(old&&Object.hasOwn(old,k))extra[k]=clone(old[k]);continue}const v=p[k];if(k==="sex"){if(!["male","female","unknown"].includes(v))return null;extra[k]=v}else if(k==="neutered"){if(v!==null&&typeof v!=="boolean")return null;extra[k]=v}else if(k==="medicalHistory"||k==="allergies"){if(!memo(v))return null;extra[k]=rich(v)}else{if(typeof v!=="string"||v.length>200)return null;extra[k]=v.trim()}}const photos=Object.hasOwn(p,"photos")?p.photos:old?.photos||[],representativeUseId=Object.hasOwn(p,"representativeUseId")?p.representativeUseId:old?.representativeUseId??photos[0]?.id??null,photoFraming=Object.hasOwn(p,"photoFraming")?p.photoFraming:old?.photoFraming||{mode:"cover",position:"center"};
+   const extra={};for(const k of optional.filter(k=>!["photos","representativeUseId","photoFraming"].includes(k))){if(!Object.hasOwn(p,k)){if(old&&Object.hasOwn(old,k))extra[k]=clone(old[k]);continue}const v=p[k];if(k==="sex"){if(!["male","female","unknown"].includes(v))return null;extra[k]=v}else if(k==="neutered"){if(v!==null&&typeof v!=="boolean")return null;extra[k]=v}else if(k==="medicalHistory"||k==="allergies"){if(!memo(v))return null;extra[k]=rich(v)}else{if(typeof v!=="string"||v.length>200)return null;extra[k]=v.trim()}}const photos=Object.hasOwn(p,"photos")?p.photos:old?.photos||[],representativeUseId=Object.hasOwn(p,"representativeUseId")?p.representativeUseId:old?.representativeUseId??photos?.[0]?.id??null,photoFraming=Object.hasOwn(p,"photoFraming")?p.photoFraming:old?.photoFraming||{mode:"cover",position:"center"};
    if(!Array.isArray(photos)||photos.length&&(!richCodec?.isImage||!photos.every(a=>a?.placement==="standalone"&&richCodec.isImage(a.attachmentId))||!richCodec.validate({value:rich(""),attachments:photos}))||!(photos.length?photos.some(a=>a.id===representativeUseId):representativeUseId===null)||!exact(photoFraming,["mode","position"])||!["cover","contain"].includes(photoFraming.mode)||!["center","top","bottom","left","right"].includes(photoFraming.position))return null;
    return {...p,...extra,name:p.name.trim(),memo:rich(p.memo),color:old?.color||["#6b8975","#ba865c","#8794b2"][s.shards.cat.length%3],rank:old?.rank??s.shards.cat.length,photos:clone(photos),representativeUseId,photoFraming:clone(photoFraming),photoShape:old?.photoShape||"rounded"};
   }
@@ -30,6 +31,10 @@ function createP03({now=()=>new Date().toISOString(),uuid=()=>crypto.randomUUID(
    const base=["name","isPrimary","primaryDoctorName","memo"],optional=["address","phone","officialUrl","reservationUrl","hours","closedDays","reservationInstructions"];if(!plain(p)||Object.keys(p).some(k=>!base.includes(k)&&!optional.includes(k))||base.some(k=>!Object.hasOwn(p,k))||!name(p.name)||typeof p.isPrimary!=="boolean"||typeof p.primaryDoctorName!=="string"||p.primaryDoctorName.length>200||!memo(p.memo))return null;
    const extra={};for(const k of optional){if(!Object.hasOwn(p,k)){if(old&&Object.hasOwn(old,k))extra[k]=clone(old[k]);continue}const v=p[k];if(k==="reservationInstructions"){if(!memo(v))return null;extra[k]=rich(v);continue}if(typeof v!=="string"||v.length>1000)return null;const t=v.trim();if(["officialUrl","reservationUrl"].includes(k)&&t&&!/^https:\/\/[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::443)?(?:\/[a-z0-9._~!$&'()*+,;=:@%/-]*)?$/i.test(t))return null;if(k==="phone"&&t&&!/^[0-9+() -]{3,40}$/.test(t))return null;extra[k]=t}
    return {...p,...extra,name:p.name.trim(),primaryDoctorName:p.primaryDoctorName.trim()||null,memo:rich(p.memo),attachments:old?.attachments||[]};
+  }
+  if(type==="chartNumber"){
+   if(!exact(p,["catId","hospitalId","number"])||!active(s,"cat",p.catId)||!active(s,"hospital",p.hospitalId)||typeof p.number!=="string"||!p.number.trim()||p.number.length>200||/[\x00-\x1f\x7f]/.test(p.number)||old&&(old.catId!==p.catId||old.hospitalId!==p.hospitalId)||s.shards.chartNumber.some(x=>alive(x)&&x.id!==old?.id&&x.catId===p.catId&&x.hospitalId===p.hospitalId))return null;
+   return {catId:p.catId,hospitalId:p.hospitalId,number:p.number.trim()};
   }
   if(type==="visit"){
    if(!exact(p,["date","hospitalId","doctorKind","doctorName","cats","commonBody"])||!date(p.date)||!["primary","other","none"].includes(p.doctorKind)||typeof p.doctorName!=="string"||p.doctorName.length>200||!bodyOK(p.commonBody)||!Array.isArray(p.cats)||p.cats.length===0||new Set(p.cats.map(c=>c?.catId)).size!==p.cats.length)return null;
@@ -74,14 +79,16 @@ function createP03({now=()=>new Date().toISOString(),uuid=()=>crypto.randomUUID(
   if(peer.id!==old.id)change(peer,{rank:old.rank});const item=change(old,{color:req.color,photoShape:req.photoShape,rank:req.rank});next.generation++;
   const result={ok:true,code:"OK",item};Object.defineProperty(next.operations,req.operationId,{value:{signature,result},enumerable:true,writable:true,configurable:true});if(fault){fault=false;return fail("SIMULATED_WRITE_FAILURE")}state=next;return clone(result)
  }
- function trashChange(req,restore=false){
+ function trashChange(req,restore=false,type="visit"){
+  if(!["visit","chartNumber"].includes(type))return fail("VALIDATION_ERROR");
   if(!exact(req,["operationId","id","revision"])||!/^[A-Za-z0-9_-]{1,100}$/.test(req.operationId)||typeof req.id!=="string"||!Number.isSafeInteger(req.revision))return fail("VALIDATION_ERROR");
-  const signature=JSON.stringify({actor,trash:restore,req}),prior=Object.hasOwn(state.operations,req.operationId)?state.operations[req.operationId]:null;
+  const signature=JSON.stringify({actor,trash:restore,type,req}),prior=Object.hasOwn(state.operations,req.operationId)?state.operations[req.operationId]:null;
   if(prior)return prior.signature===signature?clone(prior.result):fail("OPERATION_MISMATCH");
-  const next=clone(state),old=get(next,"visit",req.id);if(!old||old.revision!==req.revision||!!old.deletedAt!==restore)return fail("STALE_REVISION");
-  if(restore&&(!active(next,"hospital",old.hospitalId)||old.cats.some(c=>!active(next,"cat",c.catId))))return fail("DEPENDENCY_MISSING");
+  const next=clone(state),old=get(next,type,req.id);if(!old||old.revision!==req.revision||!!old.deletedAt!==restore)return fail("STALE_REVISION");
+  if(restore&&(!active(next,"hospital",old.hospitalId)||(type==="visit"?old.cats.some(c=>!active(next,"cat",c.catId)):!active(next,"cat",old.catId))))return fail("DEPENDENCY_MISSING");
+  if(restore&&type==="chartNumber"&&next.shards.chartNumber.some(x=>alive(x)&&x.id!==old.id&&x.catId===old.catId&&x.hospitalId===old.hospitalId))return fail("DUPLICATE_CHART_NUMBER");
   const at=now(),item={...old,revision:old.revision+1,deletedAt:restore?null:at,deletedBy:restore?null:actor,updatedAt:at,updatedBy:actor};
-  next.shards.visit=next.shards.visit.map(r=>r.id===item.id?item:r);next.history.push({recordId:item.id,type:"visit",before:clone(old),after:clone(item),at,actor});next.generation++;
+  next.shards[type]=next.shards[type].map(r=>r.id===item.id?item:r);next.history.push({recordId:item.id,type,before:clone(old),after:clone(item),at,actor});next.generation++;
   const result={ok:true,code:"OK",item};Object.defineProperty(next.operations,req.operationId,{value:{signature,result},enumerable:true,writable:true,configurable:true});if(fault){fault=false;return fail("SIMULATED_WRITE_FAILURE")}state=next;return clone(result)
  }
  const list=type=>types.includes(type)?clone(state.shards[type].filter(alive)):[];
