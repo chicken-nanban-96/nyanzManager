@@ -122,10 +122,10 @@ function createMedical({uuid=()=>crypto.randomUUID(),now=()=>new Date().toISOStr
    put(s,"concern",item,old,actor,at);return ok(item);
   });
  }
- function useBenefits(actor,{operationId,membershipId,benefitIds,usedDate,memo=""}){
-  if(!unique(benefitIds)||!benefitIds.length||!date(usedDate)||!str(memo))return no("VALIDATION_ERROR");
-  return apply(actor,operationId,{membershipId,benefitIds,usedDate,memo},(s,at)=>{
-   const m=find(s,"membership",membershipId);if(!m)return no("NOT_FOUND");
+ function useBenefits(actor,{operationId,membershipId,benefitIds,usedDate,memo="",expectedRevision=null}){
+  if(!unique(benefitIds)||!benefitIds.length||!date(usedDate)||!str(memo)||expectedRevision!==null&&(!Number.isSafeInteger(expectedRevision)||expectedRevision<1))return no("VALIDATION_ERROR");
+  return apply(actor,operationId,{membershipId,benefitIds,usedDate,memo,...(expectedRevision===null?{}:{expectedRevision})},(s,at)=>{
+   const m=find(s,"membership",membershipId);if(!m)return no("NOT_FOUND");if(expectedRevision!==null&&m.revision!==expectedRevision)return no("STALE_REVISION");
    if(benefitIds.some(id=>!m.benefits.some(b=>b.id===id)))return no("VALIDATION_ERROR");
    if(benefitIds.some(id=>s.records.benefitUse.filter(u=>!u.deletedAt&&u.membershipId===m.id&&u.benefitId===id).length>=m.benefits.find(b=>b.id===id).allowedCount))return no("BENEFIT_LIMIT");
    const rows=benefitIds.map(benefitId=>record("benefitUse",{membershipId,benefitId,usedDate,memo:rich(memo)},null,actor,at));
@@ -151,7 +151,7 @@ function createMedical({uuid=()=>crypto.randomUUID(),now=()=>new Date().toISOStr
    const x=ids(a),y=ids(b);if(x.length&&y.length&&!x.some(id=>y.includes(id)))return no("CAT_MISMATCH");
    if(a.hospitalId&&b.hospitalId&&a.hospitalId!==b.hospitalId)return no("HOSPITAL_MISMATCH");
    if(req.kind==="plan_examination"&&a.examinationTypeId!==b.examinationTypeId)return no("EXAMINATION_TYPE_MISMATCH");
-   const existing=s.records.relation.filter(r=>!r.deletedAt&&r.kind===req.kind&&r.from.id===a.id);if(existing.some(r=>r.to.id===b.id))return no("DUPLICATE_RELATION");if(req.kind.startsWith("plan_")&&existing.length)return no("UNLINK_FIRST");
+   const existing=s.records.relation.filter(r=>!r.deletedAt&&r.kind===req.kind&&r.from.id===a.id);if(existing.some(r=>r.to.id===b.id))return no("DUPLICATE_RELATION");if((req.kind.startsWith("plan_")||req.kind==="appointment_visit")&&existing.length)return no("UNLINK_FIRST");
    const item=record("relation",{kind:req.kind,from:{type:req.from.type,id:a.id},to:{type:req.to.type,id:b.id}},null,actor,at);put(s,"relation",item,null,actor,at);return ok(item)
   })
  }

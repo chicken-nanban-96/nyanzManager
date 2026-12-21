@@ -3,7 +3,7 @@
 // (login/revocation/logout) in any future server adapter; journal lock is separate.
 const plain=x=>!!x&&typeof x==="object"&&!Array.isArray(x),own=(x,k)=>Object.hasOwn(x,k),exact=(x,keys)=>plain(x)&&Object.keys(x).length===keys.length&&keys.every(k=>own(x,k));
 const id=x=>typeof x==="string"&&/^[A-Za-z0-9_-]{1,100}$/.test(x),revision=x=>Number.isSafeInteger(x)&&x>=0;
-const core=["cat","hospital","visit","chartNumber"],medical=["medicine","examinationType","appointmentPurpose","examination","concern","appointment","membership","examinationPlan","calendarEvent"],notes=["folder","tag","template","note"],types=[...core,...medical,...notes],actions=["record.list","record.get","record.create","record.update","settings.get","settings.update","operation.status","trash.list","trash.delete","trash.restore","relation.list","relation.link","relation.unlink","tags.get","tags.set","tags.merge","tags.remove","settings.mark","folder.remove","template.remove"];
+const core=["cat","hospital","visit","chartNumber"],medical=["medicine","examinationType","appointmentPurpose","examination","concern","appointment","membership","examinationPlan","calendarEvent"],notes=["folder","tag","template","note"],types=[...core,...medical,...notes],actions=["record.list","record.get","record.create","record.update","settings.get","settings.update","operation.status","trash.list","trash.delete","trash.restore","relation.list","relation.link","relation.unlink","tags.get","tags.set","tags.merge","tags.remove","settings.mark","folder.remove","template.remove","concern.append","concern.editEntry","benefit.list","benefit.use","plan.createRecord","appointment.createVisit"];
 const ok=data=>({ok:true,code:"OK",data}),no=code=>({ok:false,code});
 const clone=x=>JSON.parse(JSON.stringify(x));
 function safe(x,depth=0){if(depth>40)return false;if(x===null||typeof x==="boolean")return true;if(typeof x==="number")return Number.isFinite(x);if(typeof x==="string")return x.length<=262144;if(Array.isArray(x))return x.length<=10000&&x.every(v=>safe(v,depth+1));return plain(x)&&Object.keys(x).length<=1000&&Object.keys(x).every(k=>!["__proto__","prototype","constructor"].includes(k)&&safe(x[k],depth+1))}
@@ -27,11 +27,25 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
     if(r.action==="record.list"){if(!exact(p,["type"])||!types.includes(p.type))return no("VALIDATION_ERROR");return ok({generation,items:api.list(p.type)})}
     if(r.action==="record.get"){if(!exact(p,["target"])||!target(p.target))return no("VALIDATION_ERROR");const item=api.get(p.target.type,p.target.id);return item?ok({generation,item}):no("NOT_FOUND")}
     if(r.action==="settings.get"){if(!exact(p,[]))return no("VALIDATION_ERROR");return ok({generation,settings:api.settings()})}
-    if(r.action==="operation.status"){if(!exact(p,["operationId"])||!id(p.operationId))return no("VALIDATION_ERROR");const prior=locate(s,p.operationId);return prior?.sig.actor===actor?ok({operationId:p.operationId,result:resultOf(prior.entry),generation}):no("NOT_FOUND")}
+    if(r.action==="operation.status"){if(!exact(p,["operationId"])||!id(p.operationId))return no("VALIDATION_ERROR");const prior=locate(s,p.operationId);return prior?.sig.actor===actor&&!prior.sig.internalFor?ok({operationId:p.operationId,result:resultOf(prior.entry),generation}):no("NOT_FOUND")}
     if(r.action==="trash.list"){if(!exact(p,[]))return no("VALIDATION_ERROR");return ok({generation,items:api.trash()})}
     const ref=x=>exact(x,["type","id"])&&[...types,"benefitUse"].includes(x.type)&&id(x.id);
     if(r.action==="relation.list"){if(!exact(p,["target"])||!ref(p.target))return no("VALIDATION_ERROR");const record=api.get(p.target.type,p.target.id);return record?ok({generation,items:api.relations(record)}):no("NOT_FOUND")}
     if(r.action==="tags.get"){if(!exact(p,["target"])||!target(p.target)||!api.visible.includes(p.target.type))return no("VALIDATION_ERROR");const record=api.get(p.target.type,p.target.id);if(!record)return no("NOT_FOUND");return ok({generation,tagIds:api.recordTags(record),revision:record.type==="note"?record.revision:api.tagAssignment(record)?.revision??0})}
+    if(r.action==="benefit.list"){if(!exact(p,["membershipId"])||!id(p.membershipId))return no("VALIDATION_ERROR");if(!api.get("membership",p.membershipId))return no("NOT_FOUND");return ok({generation,remaining:api.remaining(p.membershipId),uses:api.benefitUses(p.membershipId)})}
+    if(r.action==="appointment.createVisit"){
+     if(!exact(p,["operationId","appointmentId","expectedRevision","fields"])||!id(p.operationId)||p.operationId.length>90||!id(p.appointmentId)||!revision(p.expectedRevision)||p.expectedRevision<1||!plain(p.fields)||own(p.fields,"primaryDoctorSnapshot"))return no("VALIDATION_ERROR");
+     const op=p.operationId,signature=JSON.stringify({actor,request:{appointmentId:p.appointmentId,expectedRevision:p.expectedRevision,fields:p.fields}}),prior=locate(s,op);
+     if(prior)return prior.kind==="domain"&&prior.entry.signature===signature?resultOf(prior.entry):no("OPERATION_MISMATCH");
+     if(locate(s,op+"-link"))return no("OPERATION_MISMATCH");
+     const result=api.visitFromAppointment(p.appointmentId,p.expectedRevision,p.fields,op);if(!result.ok)return no(result.code||"VALIDATION_ERROR");
+     const next=api.snapshot(),entry=locate(next,op),link=locate(next,op+"-link");
+     if(entry?.kind!=="domain"||link?.kind!=="medical"||entry.sig.actor!==actor||link.sig.actor!==actor||entry.entry.result.item?.id!==result.item?.id||link.entry.result.data?.to?.id!==result.item.id)return no("INTEGRITY_ERROR");
+     // Bind the compound operation to the source reservation and prevent
+     // its internal link ID from being replayed as an independent command.
+     entry.entry.signature=signature;link.entry.signature=JSON.stringify({actor,internalFor:op});
+     const write=journal.commit(next,generation);return write.ok?resultOf(entry.entry):no(write.code||"MAINTENANCE");
+    }
     if(!["record.create","record.update","settings.update"].includes(r.action)){
      if(!id(p.operationId))return no("VALIDATION_ERROR");
      const rev=x=>revision(x)&&x>0,recordAt=(ref,revision)=>{const a=api.get(ref.type,ref.id);return a?{...a,revision}:null};
@@ -63,13 +77,27 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
       if(!exact(p,["operationId","id","expectedRevision"])||!id(p.id)||!rev(p.expectedRevision))return no("VALIDATION_ERROR");
       const [type,method]=({"tags.remove":["tag","removeTag"],"folder.remove":["folder","removeFolder"],"template.remove":["template","removeTemplate"]})[r.action];
       kind="notes";const req={id:p.id,revision:p.expectedRevision,operationId:op};signature=JSON.stringify({actor,request:req});run=()=>api[method](recordAt({type,id:p.id},p.expectedRevision),op);
+     }else if(["concern.append","concern.editEntry"].includes(r.action)){
+      const edit=r.action==="concern.editEntry";
+      if(!exact(p,["operationId","id","expectedRevision","body","occurredAt",...(edit?["entryId"]:[])])||!id(p.id)||!rev(p.expectedRevision)||edit&&!id(p.entryId)||!(typeof p.body==="string"||plain(p.body))||!(p.occurredAt===null||typeof p.occurredAt==="string"))return no("VALIDATION_ERROR");
+      kind="medical";const req=edit?{id:p.id,revision:p.expectedRevision,entryId:p.entryId,body:p.body,occurredAt:p.occurredAt,operationId:op}:{id:p.id,revision:p.expectedRevision,body:p.body,occurredAt:p.occurredAt};
+      signature=JSON.stringify({actor,request:edit?{editConcernEntry:req}:req});
+      run=()=>{const a=recordAt({type:"concern",id:p.id},p.expectedRevision);return !a?no("NOT_FOUND"):edit?api.editConcernEntry(a,p.entryId,p.body,p.occurredAt,op):api.appendConcern(a,p.body,p.occurredAt,op)};
+     }else if(r.action==="benefit.use"){
+      if(!exact(p,["operationId","membershipId","expectedRevision","benefitIds","usedDate","memo"])||!id(p.membershipId)||!rev(p.expectedRevision)||!Array.isArray(p.benefitIds)||!p.benefitIds.length||!p.benefitIds.every(id)||new Set(p.benefitIds).size!==p.benefitIds.length||typeof p.usedDate!=="string"||typeof p.memo!=="string")return no("VALIDATION_ERROR");
+      kind="medical";const req={membershipId:p.membershipId,benefitIds:p.benefitIds,usedDate:p.usedDate,memo:p.memo,expectedRevision:p.expectedRevision};signature=JSON.stringify({actor,request:req});
+      run=()=>{const a=api.get("membership",p.membershipId);return a?api.useBenefits(a,p.benefitIds,p.usedDate,p.memo,op,p.expectedRevision):no("NOT_FOUND")};
+     }else if(r.action==="plan.createRecord"){
+      if(!exact(p,["operationId","planId","expectedRevision","type","fields"])||!id(p.planId)||!rev(p.expectedRevision)||!["appointment","examination"].includes(p.type)||!plain(p.fields))return no("VALIDATION_ERROR");
+      kind="medical";const req={operationId:op,planId:p.planId,planRevision:p.expectedRevision,type:p.type,payload:p.fields};signature=JSON.stringify({actor,request:{createFromPlan:req}});
+      run=()=>api.createFromPlan(p.planId,p.expectedRevision,p.type,p.fields,op);
      }else if(r.action==="settings.mark"){
       if(!exact(p,["operationId","expectedRevision","kind","target","enabled"])||!revision(p.expectedRevision)||!["favorite","pin"].includes(p.kind)||!target(p.target)||typeof p.enabled!=="boolean")return no("VALIDATION_ERROR");
       kind="notes";const req={operationId:op,revision:p.expectedRevision,kind:p.kind,target:{type:p.target.type,id:p.target.id},enabled:p.enabled};signature=JSON.stringify({actor,request:req});run=()=>{const a=api.get(p.target.type,p.target.id);return a?api.setMark(a,p.kind,p.enabled,p.expectedRevision,op):no("NOT_FOUND")};
      }else return no("NOT_IMPLEMENTED");
      const prior=locate(s,op);
      if(prior)return prior.kind===kind&&prior.entry.signature===signature?resultOf(prior.entry):no("OPERATION_MISMATCH");
-     const result=run();if(!result.ok)return no(result.code||"VALIDATION_ERROR");
+     const result=run();if(!result.ok&&result.code!=="CONFLICT")return no(result.code||"VALIDATION_ERROR");
      const next=api.snapshot(),entry=locate(next,op);
      if(!entry||entry.kind!==kind||entry.entry.signature!==signature)return no("INTEGRITY_ERROR");
      const write=journal.commit(next,generation);return write.ok?resultOf(entry.entry):no(write.code||"MAINTENANCE");
@@ -81,7 +109,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
     }else{
      const create=r.action==="record.create";
      if(create?(!exact(p,["operationId","type","fields"])||!types.includes(p.type)):(!exact(p,["operationId","target","expectedRevision","fields"])||!target(p.target)||!revision(p.expectedRevision)||p.expectedRevision<1))return no("VALIDATION_ERROR");
-     if(!id(p.operationId)||!plain(p.fields))return no("VALIDATION_ERROR");
+     if(!id(p.operationId)||!plain(p.fields)||own(p.fields,"primaryDoctorSnapshot"))return no("VALIDATION_ERROR");
      const type=create?p.type:p.target.type;
      req={type,id:create?null:p.target.id,revision:create?0:p.expectedRevision,operationId:p.operationId,payload:p.fields};
      kind=core.includes(type)?"domain":medical.includes(type)?"medical":"notes";
