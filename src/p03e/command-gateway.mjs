@@ -3,12 +3,16 @@
 // (login/revocation/logout) in any future server adapter; journal lock is separate.
 const plain=x=>!!x&&typeof x==="object"&&!Array.isArray(x),own=(x,k)=>Object.hasOwn(x,k),exact=(x,keys)=>plain(x)&&Object.keys(x).length===keys.length&&keys.every(k=>own(x,k));
 const id=x=>typeof x==="string"&&/^[A-Za-z0-9_-]{1,100}$/.test(x),revision=x=>Number.isSafeInteger(x)&&x>=0;
-const core=["cat","hospital","visit","chartNumber"],medical=["medicine","examinationType","appointmentPurpose","examination","concern","appointment","membership","examinationPlan","calendarEvent"],notes=["folder","tag","template","note"],types=[...core,...medical,...notes],actions=["record.list","record.get","record.create","record.update","settings.get","settings.update","operation.status","trash.list","trash.delete","trash.restore","relation.list","relation.link","relation.unlink","tags.get","tags.set","tags.merge","tags.remove","settings.mark","folder.remove","template.remove","concern.append","concern.editEntry","benefit.list","benefit.use","plan.createRecord","appointment.createVisit","notification.list","notification.settings.get","notification.settings.update","notification.settings.reset","notification.mark","notification.markAll"];
+const core=["cat","hospital","visit","chartNumber"],medical=["medicine","examinationType","appointmentPurpose","examination","concern","appointment","membership","examinationPlan","calendarEvent"],notes=["folder","tag","template","note"],types=[...core,...medical,...notes],actions=["record.list","record.get","record.create","record.update","settings.get","settings.update","operation.status","trash.list","trash.delete","trash.restore","relation.list","relation.link","relation.unlink","tags.get","tags.set","tags.merge","tags.remove","settings.mark","folder.remove","template.remove","concern.append","concern.editEntry","benefit.list","benefit.use","plan.createRecord","appointment.createVisit","notification.list","notification.settings.get","notification.settings.update","notification.settings.reset","notification.mark","notification.markAll","media.begin","media.chunk","media.finish","media.discard","media.info","media.read"];
 const ok=data=>({ok:true,code:"OK",data}),no=code=>({ok:false,code});
 const clone=x=>JSON.parse(JSON.stringify(x));
 function safe(x,depth=0){if(depth>40)return false;if(x===null||typeof x==="boolean")return true;if(typeof x==="number")return Number.isFinite(x);if(typeof x==="string")return x.length<=262144;if(Array.isArray(x))return x.length<=10000&&x.every(v=>safe(v,depth+1));return plain(x)&&Object.keys(x).length<=1000&&Object.keys(x).every(k=>!["__proto__","prototype","constructor"].includes(k)&&safe(x[k],depth+1))}
-function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSize}){
+function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSize,detectMedia,now=()=>Date.now()}){
  if(mode!=="SYNTHETIC_ONLY"||typeof withRequestLock!=="function")throw Error("DISABLED");
+ // Private staging is deliberately volatile until a record commits the original.
+ const pending=new Map(),chunkLimit=65536,fileLimit=12*1024*1024,totalLimit=24*1024*1024;
+ const hex=b=>Array.from(b,x=>x.toString(16).padStart(2,"0")).join("");
+ const meta=m=>({id:m.id,name:m.name,mime:m.mime,ext:m.ext,size:m.bytes.length});
  function locate(s,op){const a=[["domain",s.domain.operations],["medical",s.medical.ops],["notes",s.notes.ops]].filter(([k,m])=>own(m,op));if(a.length>1)throw Error("INTEGRITY_ERROR");if(!a.length)return null;const [kind,m]=a[0],entry=m[op],sig=JSON.parse(entry.signature);return {kind,entry,sig}}
  function resultOf(entry){const r=entry.result;return r.ok?ok(clone(r.item??r.data??null)):no(r.code==="CONFLICT"?"CONFLICT":r.code||"VALIDATION_ERROR")}
  function target(x){return exact(x,["type","id"])&&types.includes(x.type)&&id(x.id)}
@@ -23,7 +27,45 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
     // No arbitrary user-ID substitution, no role supplied by caller.
     if(!((actor==="fixture-admin"&&u.role==="admin")||(actor==="fixture-member"&&u.role==="member")))return no("FORBIDDEN");
     const p=r.payload,read=journal.readCurrent();if(!read.ok)return read;
-    const {snapshot:s,generation}=read.data,api=makeData(s,actor);
+    const {snapshot:s,generation,media=[]}=read.data,committed=new Map(media.map(m=>[m.id,m])),t=now();
+    for(const [key,m] of pending)if(committed.has(key)||t-m.touched>3600000)pending.delete(key);
+    const ownPending=key=>{const m=pending.get(key);return m?.actor===actor?m:null};
+    const lookup=key=>committed.get(key)||(ownPending(key)?.ready?ownPending(key):null);
+    if(r.action.startsWith("media.")){
+     if(typeof detectMedia!=="function"||!Number.isFinite(t))return no("NOT_IMPLEMENTED");
+     if(r.action==="media.begin"){
+      if(!exact(p,["uploadId","name","mime","size"])||!id(p.uploadId)||p.uploadId.length>70||typeof p.name!=="string"||p.name.length<1||p.name.length>180||/[\x00-\x1f\x7f\\/]/.test(p.name)||!["image/png","image/jpeg","application/pdf","video/mp4"].includes(p.mime)||!Number.isSafeInteger(p.size)||p.size<1||p.size>fileLimit)return no("VALIDATION_ERROR");
+      const key="local-"+actor+"-"+p.uploadId,old=ownPending(key);
+      if(committed.has(key))return no("ALREADY_COMMITTED");
+      if(old){if(old.name!==p.name||old.mime!==p.mime||old.bytes.length!==p.size)return no("OPERATION_MISMATCH");old.touched=t;return ok({id:key,received:old.received,ready:old.ready})}
+      if(pending.size+committed.size>=100||[...pending.values(),...media].reduce((n,m)=>n+m.bytes.length,0)+p.size>totalLimit)return no("MEDIA_LIMIT");
+      pending.set(key,{id:key,actor,name:p.name,mime:p.mime,bytes:new Uint8Array(p.size),received:0,ready:false,touched:t});return ok({id:key,received:0,ready:false});
+     }
+     if(!id(p.id)||!p.id.startsWith("local-"))return no("VALIDATION_ERROR");
+     const m=ownPending(p.id);
+     if(r.action==="media.info"||r.action==="media.read"){
+      // Only committed originals can be read across the two household accounts.
+      if(!exact(p,r.action==="media.info"?["id"]:["id","offset","length"]))return no("VALIDATION_ERROR");
+      const x=committed.get(p.id);if(!x)return no("NOT_FOUND");
+      if(r.action==="media.info")return ok(meta(x));
+      if(!revision(p.offset)||!Number.isInteger(p.length)||p.length<1||p.length>chunkLimit||p.offset>=x.bytes.length)return no("VALIDATION_ERROR");
+      const end=Math.min(x.bytes.length,p.offset+p.length);return ok({id:x.id,offset:p.offset,hex:hex(x.bytes.subarray(p.offset,end)),eof:end===x.bytes.length});
+     }
+     if(!m)return no("NOT_FOUND");
+     if(r.action==="media.discard"){if(!exact(p,["id"]))return no("VALIDATION_ERROR");pending.delete(p.id);return ok({id:p.id})}
+     if(r.action==="media.finish"){
+      if(!exact(p,["id"]))return no("VALIDATION_ERROR");if(m.received!==m.bytes.length)return no("UPLOAD_INCOMPLETE");
+      const type=detectMedia(m.bytes);if(!type||type.mime!==m.mime){pending.delete(p.id);return no("MEDIA_TYPE")}
+      m.ext=type.ext;m.ready=true;m.touched=t;return ok(meta(m));
+     }
+     if(!exact(p,["id","offset","hex"])||!revision(p.offset)||typeof p.hex!=="string"||!p.hex.length||p.hex.length>chunkLimit*2||p.hex.length%2||!/^[0-9a-f]+$/.test(p.hex))return no("VALIDATION_ERROR");
+     const length=p.hex.length/2,end=p.offset+length;if(end>m.bytes.length||p.offset>m.received)return no("INVALID_OFFSET");
+     if(p.offset<m.received){if(end>m.received||hex(m.bytes.subarray(p.offset,end))!==p.hex)return no("OPERATION_MISMATCH");m.touched=t;return ok({id:m.id,received:m.received})}
+     if(m.ready)return no("UPLOAD_COMPLETE");
+     for(let i=0;i<length;i++)m.bytes[p.offset+i]=parseInt(p.hex.slice(i*2,i*2+2),16);
+     m.received=end;m.touched=t;return ok({id:m.id,received:m.received});
+    }
+    const api=makeData(s,actor,lookup);
     if(r.action==="record.list"){if(!exact(p,["type"])||!types.includes(p.type))return no("VALIDATION_ERROR");return ok({generation,items:api.list(p.type)})}
     if(r.action==="record.get"){if(!exact(p,["target"])||!target(p.target))return no("VALIDATION_ERROR");const item=api.get(p.target.type,p.target.id);return item?ok({generation,item}):no("NOT_FOUND")}
     if(r.action==="settings.get"){if(!exact(p,[]))return no("VALIDATION_ERROR");return ok({generation,settings:api.settings()})}
@@ -56,7 +98,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
       result=update?n.setMany(actor,p.patches):r.action==="notification.settings.reset"?n.reset(actor):n.markAll(actor);
      }
      if(!result.ok)return no(result.code||"VALIDATION_ERROR");
-     const next=api.snapshot(),write=journal.commit(next,generation);
+     const next=api.snapshot(),write=journal.commit(next,generation,lookup);
      if(!write.ok)return no(write.code||"MAINTENANCE");
      return ok({generation:write.data.generation,notificationGeneration:next.notifications.generation,result:result.data});
     }
@@ -71,7 +113,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
      // Bind the compound operation to the source reservation and prevent
      // its internal link ID from being replayed as an independent command.
      entry.entry.signature=signature;link.entry.signature=JSON.stringify({actor,internalFor:op});
-     const write=journal.commit(next,generation);return write.ok?resultOf(entry.entry):no(write.code||"MAINTENANCE");
+     const write=journal.commit(next,generation,lookup);return write.ok?resultOf(entry.entry):no(write.code||"MAINTENANCE");
     }
     if(!["record.create","record.update","settings.update"].includes(r.action)){
      if(!id(p.operationId))return no("VALIDATION_ERROR");
@@ -127,7 +169,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
      const result=run();if(!result.ok&&result.code!=="CONFLICT")return no(result.code||"VALIDATION_ERROR");
      const next=api.snapshot(),entry=locate(next,op);
      if(!entry||entry.kind!==kind||entry.entry.signature!==signature)return no("INTEGRITY_ERROR");
-     const write=journal.commit(next,generation);return write.ok?resultOf(entry.entry):no(write.code||"MAINTENANCE");
+     const write=journal.commit(next,generation,lookup);return write.ok?resultOf(entry.entry):no(write.code||"MAINTENANCE");
     }
     let req,kind,old=null;
     if(r.action==="settings.update"){
@@ -150,7 +192,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
     if(!result.ok&&result.code!=="CONFLICT")return no(result.code||"VALIDATION_ERROR");
     const entry=locate(next,p.operationId);
     if(!entry||entry.kind!==kind||entry.entry.signature!==signature)return no("INTEGRITY_ERROR");
-    const write=journal.commit(next,generation);if(!write.ok)return no(write.code||"MAINTENANCE");
+    const write=journal.commit(next,generation,lookup);if(!write.ok)return no(write.code||"MAINTENANCE");
     return resultOf(entry.entry);
    })
   }catch(e){return no(e.message==="BUSY"?"BUSY":e.message==="INTEGRITY_ERROR"?"INTEGRITY_ERROR":"MAINTENANCE")}
