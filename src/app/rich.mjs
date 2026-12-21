@@ -5,7 +5,10 @@ const marks=["bold","italic","underline","strike"];
 const copy=x=>JSON.parse(JSON.stringify(x));
 const fixtureName=id=>Object.hasOwn(fixtures,id)?fixtures[id]:mediaStore.get(id)?.name??null;
 function validate(v){return !!v&&typeof v==="object"&&!Array.isArray(v)&&Object.keys(v).length===2&&Array.isArray(v.attachments)&&v.attachments.every(a=>fixtureName(a.attachmentId))&&validateRich(v.value,v.attachments)}
-const richCodec={validate,plain:plainText,isImage:id=>id==="sample-photo"||!!mediaStore.get(id)?.mime.startsWith("image/")};
+function createRichCodec(lookup){
+ return {validate:v=>!!v&&typeof v==="object"&&!Array.isArray(v)&&Object.keys(v).length===2&&Array.isArray(v.attachments)&&v.attachments.every(a=>a&& (Object.hasOwn(fixtures,a.attachmentId)||!!lookup(a.attachmentId)))&&validateRich(v.value,v.attachments),plain:plainText,isImage:id=>id==="sample-photo"||!!lookup(id)?.mime.startsWith("image/")}
+}
+const richCodec=createRichCodec(id=>mediaStore.get(id));
 function editableDoc(value,attachments=[]){
  const doc=typeof value==="string"?fromText(value):value??fromText("");
  const packet={value:doc,attachments};if(!validate(packet))throw Error("未対応の本文形式");
@@ -23,4 +26,4 @@ function packetFromRows(rows,uuid){
  if(!validate(packet))throw Error("本文または資料の入力内容を確認してください");
  return packet
 }
-export {fixtures,fixtureName,marks,richCodec,editableDoc,packetFromRows,mediaStore};
+export {createRichCodec,fixtures,fixtureName,marks,richCodec,editableDoc,packetFromRows,mediaStore};
