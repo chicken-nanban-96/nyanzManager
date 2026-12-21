@@ -10,7 +10,9 @@ function snapshotChecks({fresh,restore,makeJournal,hash,byteSize}){
  test("corrupted manifest fails closed without reinitializing",()=>{const {d,j,port}=setup();port.corrupt();return j.readCurrent().code==="INTEGRITY_ERROR"&&j.initialize(d.snapshot()).code==="ALREADY_INITIALIZED"});
  test("invalid reference rejected before head moves",()=>{const {d,j}=setup(),s=d.snapshot();s.domain.shards.visit[0].hospitalId="missing";return j.commit(s,0).code==="INVALID_REFERENCE"&&j.readCurrent().data.generation===0});
  test("local media fails closed until media port exists",()=>{const {d,j}=setup(),s=d.snapshot();s.domain.shards.cat[0].photos=[{attachmentId:"local-unsupported"}];return j.commit(s,0).code==="MEDIA_NOT_CONNECTED"&&j.readCurrent().data.generation===0});
- test("unknown version rejected",()=>{const {d,j}=setup(),s=d.snapshot();s.schemaVersion=2;return j.commit(s,0).code==="SCHEMA_MISMATCH"});
+ test("unknown version rejected",()=>{const {d,j}=setup(),s=d.snapshot();s.schemaVersion=3;return j.commit(s,0).code==="SCHEMA_MISMATCH"});
+ test("notification settings, read state and dedup survive journal reload",()=>{const {d,j}=setup(),a=d.actor,b=d.otherActor,first=d.notifications.list(a).data.items[0];if(!first||!d.notifications.mark(a,first.id).ok||!d.notifications.set(a,"anniversary",{app:true,leadMinutes:1440}).ok||!j.commit(d.snapshot(),0).ok)return false;const x=restore(j.readCurrent().data.snapshot);return x.notifications.list(a).data.unreadCount===0&&x.notifications.list(a).data.items[0].readAt!==null&&x.notifications.getSettings(a).data.anniversary.app&&!x.notifications.getSettings(b).data.anniversary.app&&x.notifications.generate([{kind:"other_update",occurrenceId:"fixture-update",at:Date.parse("2026-12-21T12:00:00Z"),recipients:[a,b],actor:b,target:{type:"note",id:x.list("note")[0].id}}]).data.count===0});
+ test("notification owner mismatch rejected",()=>{const {d,j}=setup(),s=d.snapshot();s.notifications.inbox[d.actor][0].userId=d.otherActor;return j.commit(s,0).code==="INTEGRITY_ERROR"});
  return rows;
 }
 export {snapshotChecks};
