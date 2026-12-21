@@ -1,14 +1,14 @@
 import {richCodec} from "./rich.mjs?v=0.1.16";
-import {createP03,fixture as seedP03} from "../p03/domain-v012.mjs?v=0.1.19";
+import {createP03,fixture as seedP03} from "../p03/domain-v012.mjs?v=0.1.21";
 import {createMedical,seedMedical} from "../p04/medical.mjs?v=0.1.15";
 import {createNotes} from "../p05/notes.mjs?v=0.1.20";
 import {createNotifications,calendarIcs} from "../p08/notifications.mjs";
 function createAppData({createP03,seedP03,createMedical,seedMedical,createNotes,createNotifications,calendarIcs,uuid,now=()=>new Date().toISOString()}){
  const A="fixture-admin",B="fixture-member";let seedIds=["cat-a","cat-b","cat-c","hospital-a","visit-a","visit-b"];const next=()=>seedIds.shift()||uuid();
- const domain=createP03({uuid:next,now,actor:A,richCodec});seedP03(domain);
+ let domain=createP03({uuid:next,now,actor:A,richCodec}),stagedDomain=null;seedP03(domain);
  const cats=[],hospitals=[],catIds=[],hospitalIds=[],sharedRefs=[];
  function sync(){cats.splice(0,cats.length,...domain.list("cat"));hospitals.splice(0,hospitals.length,...domain.list("hospital"));catIds.splice(0,catIds.length,...cats.map(x=>x.id));hospitalIds.splice(0,hospitalIds.length,...hospitals.map(x=>x.id))}
- sync();const medical=createMedical({uuid,now,cats,hospitals,richCodec,resolveExternal:(type,id)=>domain.list(type).find(r=>r.id===id)});seedMedical(medical);
+ sync();const medical=createMedical({uuid,now,cats,hospitals,richCodec,resolveExternal:(type,id)=>(stagedDomain||domain).list(type).find(r=>r.id===id)});seedMedical(medical);
  const notes=createNotes({uuid,now,catIds,hospitalIds,sharedRefs,richCodec}),notifications=createNotifications({now:()=>Date.parse(now())});
  const core=["cat","hospital","visit","chartNumber"],med=["examination","concern","appointment","membership","examinationPlan","calendarEvent","medicine","examinationType","appointmentPurpose"],note=["note","folder","tag","template"],visible=["cat","visit","examination","concern","appointment","membership","examinationPlan","calendarEvent","note","medicine","hospital"];
  function list(t){return core.includes(t)?domain.list(t).sort((a,b)=>t==="cat"?a.rank-b.rank:0):med.includes(t)?medical.list(t):note.includes(t)?notes.list(A,t).data:[]}
@@ -59,6 +59,20 @@ function createAppData({createP03,seedP03,createMedical,seedMedical,createNotes,
  function catAppearance(r,fields){if(!r||r.type!=="cat")return {ok:false,code:"INVALID_CAT"};const z=domain.catAppearance({id:r.id,revision:r.revision,operationId:uuid(),...fields});if(z.ok){sync();syncRefs()}return z}
  const relationKinds={appointment_visit:["appointment","visit"],visit_examination:["visit","examination"],visit_concern:["visit","concern"],plan_appointment:["examinationPlan","appointment"],plan_examination:["examinationPlan","examination"]};
  function relations(r){return medical.list("relation").filter(x=>(x.from.type===r.type&&x.from.id===r.id)||(x.to.type===r.type&&x.to.id===r.id))}
+ function visitFromAppointment(sourceId,sourceRevision,payload,operationId=uuid()){
+  const a=get("appointment",sourceId);if(!a||a.revision!==sourceRevision)return {ok:false,code:"STALE_REVISION"};
+  if(typeof operationId!=="string"||!/^[A-Za-z0-9_-]{1,90}$/.test(operationId))return {ok:false,code:"VALIDATION_ERROR"};
+  if(!payload||payload.hospitalId!==a.hospitalId||!Array.isArray(payload.cats)||!payload.cats.some(c=>ids(a).includes(c.catId)))return {ok:false,code:"APPOINTMENT_MISMATCH"};
+  if(Object.hasOwn(payload,"primaryDoctorSnapshot"))return {ok:false,code:"VALIDATION_ERROR"};
+  const p={...payload};if(p.doctorKind==="primary"&&a.doctor?.kind==="primary"&&a.doctor.nameSnapshot)p.primaryDoctorSnapshot=a.doctor.nameSnapshot;
+  const stage=createP03({uuid:next,now,actor:A,richCodec,initialState:domain.snapshot()}),z=stage.save({type:"visit",id:null,revision:0,operationId,payload:p});
+  if(!z.ok)return z;
+  const existing=relations(a).filter(x=>x.kind==="appointment_visit");
+  if(existing.some(x=>x.to.id===z.item.id))return {ok:true,item:get("visit",z.item.id)};
+  if(existing.length)return {ok:false,code:"APPOINTMENT_ALREADY_LINKED"};
+  stagedDomain=stage;
+  try{const l=medical.link(A,{operationId:operationId+"-link",kind:"appointment_visit",from:{type:"appointment",id:a.id,revision:a.revision},to:{type:"visit",id:z.item.id,revision:z.item.revision}});if(!l.ok)return l;domain=stage;sync();syncRefs();return {ok:true,item:z.item}}finally{stagedDomain=null}
+ }
  function link(r,other,kind){const pair=relationKinds[kind];if(!r||!other||!pair)return {ok:false,code:"VALIDATION_ERROR"};const [a,b]=r.type===pair[0]?[r,other]:[other,r],ref=x=>({type:x.type,id:x.id,revision:x.revision});return medical.link(A,{operationId:uuid(),kind,from:ref(a),to:ref(b)})}
  function concernParts(visit,concernId){
   if(!visit||visit.type!=="visit"||!relations(visit).some(x=>x.kind==="visit_concern"&&x.to.id===concernId))return [];
@@ -76,6 +90,6 @@ function createAppData({createP03,seedP03,createMedical,seedMedical,createNotes,
  function mark(r,kind){const s=settings(),enabled=kind==="pin"?!s.notePins.some(x=>x.noteId===r.id):!s.favorites.some(x=>x.target.type===r.type&&x.target.id===r.id);return notes.mark(A,{operationId:uuid(),revision:s.revision,kind,target:{type:r.type,id:r.id},enabled})}
  function updateSettings(patch){return notes.changeSettings(A,{operationId:uuid(),revision:settings().revision,patch})}
  notifications.generate([{kind:"other_update",occurrenceId:"fixture-update",at:Date.parse(now()),recipients:[A,B],actor:B,target:{type:"note",id:list("note")[0].id}}]);
- return {mode:"SYNTHETIC_ONLY",list,get,save,catAppearance,relationKinds,relations,link,unlink,concernParts,concernExcerpt,historyFor,folderImpact,tagImpact,removeFolder,mergeTags,partialPlans,exportCalendar,notificationPreview,allRecords,catMaterials,archiveHistory,trash,trashTypes,trashChange,remaining:id=>medical.remaining(id),benefitUses:id=>medical.list("benefitUse").filter(x=>x.membershipId===id),appendConcern:(r,body,occurredAt,operationId)=>medical.appendConcern(A,{id:r.id,revision:r.revision,body,occurredAt,operationId}),editConcernEntry:(r,entryId,body,occurredAt,operationId)=>medical.editConcernEntry(A,{id:r.id,revision:r.revision,entryId,body,occurredAt,operationId}),useBenefits:(r,benefitIds,usedDate,memo,operationId)=>medical.useBenefits(A,{membershipId:r.id,benefitIds,usedDate,memo,operationId}),names,visible,ids,date,title,text,body,matches,search,calendar,settings,mark,updateSettings,latest:id=>domain.latest(id),notifications,actor:A,otherActor:B,noteQuery:params=>notes.query(A,params)};
+ return {mode:"SYNTHETIC_ONLY",list,get,save,catAppearance,relationKinds,relations,link,unlink,visitFromAppointment,concernParts,concernExcerpt,historyFor,folderImpact,tagImpact,removeFolder,mergeTags,partialPlans,exportCalendar,notificationPreview,allRecords,catMaterials,archiveHistory,trash,trashTypes,trashChange,remaining:id=>medical.remaining(id),benefitUses:id=>medical.list("benefitUse").filter(x=>x.membershipId===id),appendConcern:(r,body,occurredAt,operationId)=>medical.appendConcern(A,{id:r.id,revision:r.revision,body,occurredAt,operationId}),editConcernEntry:(r,entryId,body,occurredAt,operationId)=>medical.editConcernEntry(A,{id:r.id,revision:r.revision,entryId,body,occurredAt,operationId}),useBenefits:(r,benefitIds,usedDate,memo,operationId)=>medical.useBenefits(A,{membershipId:r.id,benefitIds,usedDate,memo,operationId}),names,visible,ids,date,title,text,body,matches,search,calendar,settings,mark,updateSettings,latest:id=>domain.latest(id),notifications,actor:A,otherActor:B,noteQuery:params=>notes.query(A,params)};
 }
 export function createDemoData({uuid=()=>crypto.randomUUID(),now}={}){return createAppData({createP03,seedP03,createMedical,seedMedical,createNotes,createNotifications,calendarIcs,uuid,now})}
