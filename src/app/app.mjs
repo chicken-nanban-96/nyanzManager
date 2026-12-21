@@ -7,7 +7,7 @@ const names={home:"ホーム",add:"追加",menu:"メニュー",calendar:"カレ�
 const icons={home:"⌂",concerns:"♡",add:"＋",calendar:"▦",menu:"☰",visits:"▤",examinations:"▧",notes:"▱",appointments:"◷",membership:"◇",medicine:"✚",hospitals:"＋",search:"⌕"};
 const labels={unconfirmed:"未確認",confirmed:"確認済み",in_progress:"対応中",observing:"経過観察",resolved:"解決",unneeded:"対応不要"};
 const closed=r=>["resolved","unneeded"].includes(r.status);
-const today=()=>new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Tokyo",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());
+const today=(date=new Date())=>{const p=Object.fromEntries(new Intl.DateTimeFormat("ja-JP",{timeZone:"Asia/Tokyo",calendar:"gregory",numberingSystem:"latn",year:"numeric",month:"2-digit",day:"2-digit"}).formatToParts(date).map(x=>[x.type,x.value]));return p.year+"-"+p.month+"-"+p.day;};
 let state={route:"home",filter:[],q:"",month:today().slice(0,7),day:"",folder:"all",tags:[],concernMode:"open",unread:false},dirty=false,depth=0,editOp=null;
 const btn=(label,action,value="",cls="",pressed=null)=>'<button type="button" class="'+E(cls)+'" data-action="'+E(action)+'" data-value="'+E(value)+'"'+(pressed===null?"":' aria-pressed="'+pressed+'"')+'>'+E(label)+'</button>';
 const goBtn=(route,label=names[route])=>btn(label,"go",route);
