@@ -1,0 +1,11 @@
+{
+  "id": "/nyanzManager-test/p02b/launch-v01.html",
+  "name": "にゃんまね 起動試験",
+  "short_name": "にゃんまね試験",
+  "start_url": "./launch-v01.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f7f6ef",
+  "theme_color": "#e0eadf",
+  "lang": "ja"
+}
