@@ -3,7 +3,7 @@
 // (login/revocation/logout) in any future server adapter; journal lock is separate.
 const plain=x=>!!x&&typeof x==="object"&&!Array.isArray(x),own=(x,k)=>Object.hasOwn(x,k),exact=(x,keys)=>plain(x)&&Object.keys(x).length===keys.length&&keys.every(k=>own(x,k));
 const id=x=>typeof x==="string"&&/^[A-Za-z0-9_-]{1,100}$/.test(x),revision=x=>Number.isSafeInteger(x)&&x>=0;
-const core=["cat","hospital","visit","chartNumber"],medical=["medicine","examinationType","appointmentPurpose","examination","concern","appointment","membership","examinationPlan","calendarEvent"],notes=["folder","tag","template","note"],types=[...core,...medical,...notes],actions=["record.list","record.get","record.create","record.update","settings.get","settings.update","operation.status","trash.list","trash.delete","trash.restore","relation.list","relation.link","relation.unlink","tags.get","tags.set","tags.merge","tags.remove","settings.mark","folder.remove","template.remove","concern.append","concern.editEntry","benefit.list","benefit.use","plan.createRecord","appointment.createVisit","notification.list","notification.settings.get","notification.settings.update","notification.settings.reset","notification.mark","notification.markAll","media.begin","media.chunk","media.finish","media.discard","media.info","media.read"];
+const core=["cat","hospital","visit","chartNumber"],medical=["medicine","examinationType","appointmentPurpose","examination","concern","appointment","membership","examinationPlan","calendarEvent"],notes=["folder","tag","template","note"],types=[...core,...medical,...notes],actions=["record.list","record.get","record.create","record.update","settings.get","settings.update","operation.status","trash.list","trash.delete","trash.restore","relation.list","relation.link","relation.unlink","tags.get","tags.set","tags.merge","tags.remove","settings.mark","folder.remove","template.remove","concern.append","concern.editEntry","benefit.list","benefit.use","plan.createRecord","appointment.createVisit","notification.list","notification.settings.get","notification.settings.update","notification.settings.reset","notification.mark","notification.markAll","media.begin","media.chunk","media.finish","media.discard","media.info","media.read","draft.list","draft.get","draft.save","draft.remove"];
 const ok=data=>({ok:true,code:"OK",data}),no=code=>({ok:false,code});
 const clone=x=>JSON.parse(JSON.stringify(x));
 function safe(x,depth=0){if(depth>40)return false;if(x===null||typeof x==="boolean")return true;if(typeof x==="number")return Number.isFinite(x);if(typeof x==="string")return x.length<=262144;if(Array.isArray(x))return x.length<=10000&&x.every(v=>safe(v,depth+1));return plain(x)&&Object.keys(x).length<=1000&&Object.keys(x).every(k=>!["__proto__","prototype","constructor"].includes(k)&&safe(x[k],depth+1))}
@@ -29,8 +29,14 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
     const p=r.payload,read=journal.readCurrent();if(!read.ok)return read;
     const {snapshot:s,generation,media=[]}=read.data,committed=new Map(media.map(m=>[m.id,m])),t=now();
     for(const [key,m] of pending)if(committed.has(key)||t-m.touched>3600000)pending.delete(key);
+    const draftState=s.drafts||{generation:0,owners:{"fixture-admin":{},"fixture-member":{}}};
+    const privateRefs=new Set(),sharedRefs=new Set(),ownRefs=new Set();
+    function refs(x,out){if(!x||typeof x!=="object")return;if(typeof x.attachmentId==="string")out.add(x.attachmentId);for(const v of Object.values(x))refs(v,out)}
+    for(const [k,v] of Object.entries(s))if(k!=="drafts")refs(v,sharedRefs);
+    for(const [a,v] of Object.entries(draftState.owners))refs(v,a===actor?ownRefs:privateRefs);
+    const allowed=key=>sharedRefs.has(key)||ownRefs.has(key);
     const ownPending=key=>{const m=pending.get(key);return m?.actor===actor?m:null};
-    const lookup=key=>committed.get(key)||(ownPending(key)?.ready?ownPending(key):null);
+    const lookup=key=>(allowed(key)?committed.get(key):null)||(ownPending(key)?.ready?ownPending(key):null);
     if(r.action.startsWith("media.")){
      if(typeof detectMedia!=="function"||!Number.isFinite(t))return no("NOT_IMPLEMENTED");
      if(r.action==="media.begin"){
@@ -46,7 +52,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
      if(r.action==="media.info"||r.action==="media.read"){
       // Only committed originals can be read across the two household accounts.
       if(!exact(p,r.action==="media.info"?["id"]:["id","offset","length"]))return no("VALIDATION_ERROR");
-      const x=committed.get(p.id);if(!x)return no("NOT_FOUND");
+      const x=allowed(p.id)?committed.get(p.id):null;if(!x)return no("NOT_FOUND");
       if(r.action==="media.info")return ok(meta(x));
       if(!revision(p.offset)||!Number.isInteger(p.length)||p.length<1||p.length>chunkLimit||p.offset>=x.bytes.length)return no("VALIDATION_ERROR");
       const end=Math.min(x.bytes.length,p.offset+p.length);return ok({id:x.id,offset:p.offset,hex:hex(x.bytes.subarray(p.offset,end)),eof:end===x.bytes.length});
@@ -64,6 +70,23 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
      if(m.ready)return no("UPLOAD_COMPLETE");
      for(let i=0;i<length;i++)m.bytes[p.offset+i]=parseInt(p.hex.slice(i*2,i*2+2),16);
      m.received=end;m.touched=t;return ok({id:m.id,received:m.received});
+    }
+    if(r.action.startsWith("draft.")){
+     const rows=draftState.owners[actor];
+     if(r.action==="draft.list")return exact(p,[])?ok({items:Object.values(rows)}):no("VALIDATION_ERROR");
+     if(!id(p.id)||["__proto__","constructor","prototype"].includes(p.id))return no("VALIDATION_ERROR");
+     const old=own(rows,p.id)?rows[p.id]:null;
+     if(r.action==="draft.get")return !exact(p,["id"])?no("VALIDATION_ERROR"):old?ok(old):no("NOT_FOUND");
+     const save=r.action==="draft.save";
+     if(!exact(p,save?["id","expectedRevision","value"]:["id","expectedRevision"])||!revision(p.expectedRevision)||save&&(!plain(p.value)||byteSize(JSON.stringify(p.value))>32768))return no("VALIDATION_ERROR");
+     if((old?.revision||0)!==p.expectedRevision)return no("CONFLICT");
+     if(!save&&!old)return no("NOT_FOUND");
+     if(save&&!old&&Object.keys(rows).length>=30)return no("DRAFT_LIMIT");
+     if(save){const ids=new Set();refs(p.value,ids);for(const key of ids)if(!["sample-photo","sample-pdf","sample-video"].includes(key)&&!lookup(key))return no("MEDIA_NOT_CONNECTED")}
+     const drafts=clone(draftState),target=drafts.owners[actor];drafts.generation++;
+     if(save)target[p.id]={id:p.id,revision:p.expectedRevision+1,value:clone(p.value),updatedAt:new Date(t).toISOString()};else delete target[p.id];
+     const write=journal.commit({...s,drafts},generation,lookup);
+     return write.ok?ok(save?target[p.id]:{id:p.id}):no(write.code);
     }
     const api=makeData(s,actor,lookup);
     if(r.action==="record.list"){if(!exact(p,["type"])||!types.includes(p.type))return no("VALIDATION_ERROR");return ok({generation,items:api.list(p.type)})}
