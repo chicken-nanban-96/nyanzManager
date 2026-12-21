@@ -26,7 +26,7 @@ function createDrivePort({properties,drive,lock,uuid,byteSize,ownerEmail,rootId,
 // GAS binding. Run only in a NEW manually configured test project. No doGet/doPost.
 function p03eGasDependencies_(){
  const p=PropertiesService.getScriptProperties(),ownerEmail=Session.getEffectiveUser().getEmail();
- const props={get:k=>p.getProperty(k),set:(k,v)=>p.setProperty(k,v)};
+ const props={get:k=>p.getProperty(k),set:(k,v)=>p.setProperty(k,v),remove:k=>p.deleteProperty(k)};
  const email=u=>u?u.getEmail():"";
  const meta=o=>({id:o.getId(),name:o.getName(),owner:email(o.getOwner()),private:o.getSharingAccess()===DriveApp.Access.PRIVATE,editors:o.getEditors().map(email).filter(x=>x!==ownerEmail),viewers:o.getViewers().map(email).filter(x=>x!==ownerEmail),trashed:o.isTrashed()});
  const fileMeta=f=>{const parents=[],it=f.getParents();while(it.hasNext())parents.push(it.next().getId());return {...meta(f),parents,mimeType:f.getMimeType(),bytes:f.getSize()}};
@@ -35,6 +35,7 @@ function p03eGasDependencies_(){
  const sessionHash=s=>Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,s,Utilities.Charset.UTF_8)).replace(/=+$/,"");
  return {properties:props,ownerEmail,rootId:p.getProperty("P03E_ROOT_ID"),mode:p.getProperty("P03E_ENABLE"),lock:LockService.getScriptLock(),uuid:()=>Utilities.getUuid(),byteSize,hash:hex,sessionHash,now:()=>Math.floor(Date.now()/1000),drive:{
  folder:id=>meta(DriveApp.getFolderById(id)),
+ empty:id=>{const f=DriveApp.getFolderById(id);return !f.getFiles().hasNext()&&!f.getFolders().hasNext()},
  file:id=>fileMeta(DriveApp.getFileById(id)),
  createJson:(id,name,text)=>fileMeta(DriveApp.getFolderById(id).createFile(Utilities.newBlob(text,"application/json",name))),
  readText:id=>DriveApp.getFileById(id).getBlob().getDataAsString("UTF-8")
