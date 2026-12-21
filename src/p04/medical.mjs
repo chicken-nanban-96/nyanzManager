@@ -1,6 +1,6 @@
 // P04 synthetic medical model; isolated from P03 storage and real authentication.
 // All actor IDs, cats, hospitals and records are fixtures. No persistence/network.
-function createMedical({uuid=()=>crypto.randomUUID(),now=()=>new Date().toISOString(),cats=[],hospitals=[],richCodec=null,resolveExternal=()=>null}={}){
+function createMedical({uuid=()=>crypto.randomUUID(),now=()=>new Date().toISOString(),cats=[],hospitals=[],richCodec=null,resolveExternal=()=>null,initialState=null}={}){
  const clone=x=>JSON.parse(JSON.stringify(x)),ok=data=>({ok:true,code:"OK",data}),no=code=>({ok:false,code});
  const types=["medicine","examinationType","appointmentPurpose","examination","concern","appointment","membership","examinationPlan","calendarEvent","benefitUse","relation"];
  const statuses=["unconfirmed","confirmed","in_progress","observing","resolved","unneeded"];
@@ -22,7 +22,7 @@ function createMedical({uuid=()=>crypto.randomUUID(),now=()=>new Date().toISOStr
  const scopeIds=p=>p.mode==="all"?cats.map(c=>c.id):p.catIds;
  const norm=x=>String(x??"").normalize("NFKC").toLowerCase();
  const actorOK=a=>["fixture-admin","fixture-member"].includes(a);
- let state={generation:0,records:Object.fromEntries(types.map(t=>[t,[]])),history:[],conflicts:[],ops:{}},fault=false;
+ let state=initialState?clone(initialState):{generation:0,records:Object.fromEntries(types.map(t=>[t,[]])),history:[],conflicts:[],ops:{}},fault=false;
  const find=(s,t,id)=>s.records[t]?.find(x=>x.id===id&&!x.deletedAt);
  const doctor=(h,p,old)=>{if(!exact(p,["kind","name"])||!["none","primary","other"].includes(p.kind)||!str(p.name,200))return undefined;if(p.kind==="none")return null;if(p.kind==="other")return {kind:"other",nameSnapshot:p.name.trim()||null};const n=old?.hospitalId===h.id&&old.doctor?.kind==="primary"?old.doctor.nameSnapshot:h.primaryDoctorName;if(!n)return undefined;return {kind:"primary",nameSnapshot:n}};
  const hospitalSnapshot=(h,old)=>old?.hospitalId===h.id?old.hospitalNameSnapshot:h.name;
