@@ -16,7 +16,7 @@ function createNotes({uuid=()=>crypto.randomUUID(),now=()=>new Date().toISOStrin
  const features=["home","concerns","add","calendar","menu","visits","examinations","notes","appointments","membership","medicine","hospitals","search"];
  const homeKeys=["cats","appointments","concerns","booking","shortcuts","membership","recent"];
  const profileKeys=["basics","chart","photos","previous","next","concerns","shortcuts","recent","materials"];
- const defaultSettings=()=>({revision:1,bottomNav:["home","concerns","add","calendar","menu"],homeSections:homeKeys.map((key,rank)=>({key,visible:rank<5,rank})),profileSections:profileKeys.map((key,rank)=>({key,visible:true,rank})),startMode:"home",lastRoute:"home",appearance:{theme:"natural_simple",colorMode:"system",fontSize:"standard",bodyFontSize:"standard",density:"standard",thumbnailSize:"standard",dateFormat:"slash",weekday:true,relativeDate:true},favorites:[],notePins:[],searchHistory:[],savedSearches:[]});
+ const defaultSettings=()=>({revision:1,bottomNav:["home","concerns","add","calendar","menu"],homeSections:homeKeys.map((key,rank)=>({key,visible:rank<5,rank})),profileSections:profileKeys.map((key,rank)=>({key,visible:true,rank})),recordFormats:{visit:"full",examination:"material"},startMode:"home",lastRoute:"home",appearance:{theme:"natural_simple",colorMode:"system",fontSize:"standard",bodyFontSize:"standard",density:"standard",thumbnailSize:"standard",dateFormat:"slash",weekday:true,relativeDate:true},favorites:[],notePins:[],searchHistory:[],savedSearches:[]});
  let state={generation:0,records:{folder:[],tag:[],template:[],note:[]},settings:Object.fromEntries(actors.map(a=>[a,defaultSettings()])),history:[],conflicts:[],ops:{}},fault=false;
  const active=(s,t,id)=>s.records[t]?.find(r=>r.id===id&&!r.deletedAt);
  const refs=(s,target)=>exact(target,["type","id"])&&(target.type==="note"?!!active(s,"note",target.id):sharedRefs.some(x=>x.type===target.type&&x.id===target.id));
@@ -97,7 +97,7 @@ function createNotes({uuid=()=>crypto.randomUUID(),now=()=>new Date().toISOStrin
  function settings(actor){return validActor(actor)?ok(clone(state.settings[actor])):no("UNAUTHENTICATED")}
  function changeSettings(actor,req){
   if(!exact(req,["operationId","revision","patch"])||!obj(req.patch))return no("VALIDATION_ERROR");
-  const allowed=["bottomNav","homeSections","profileSections","startMode","lastRoute","appearance"];
+  const allowed=["bottomNav","homeSections","profileSections","recordFormats","startMode","lastRoute","appearance"];
   if(Object.keys(req.patch).some(k=>!allowed.includes(k)))return no("VALIDATION_ERROR");
   return apply(actor,req.operationId,req,(s)=>{
    const old=s.settings[actor];if(req.revision!==old.revision)return no("STALE_REVISION");
@@ -105,6 +105,7 @@ function createNotes({uuid=()=>crypto.randomUUID(),now=()=>new Date().toISOStrin
    if(Object.hasOwn(p,"bottomNav")&&(!unique(p.bottomNav)||p.bottomNav.length!==5||p.bottomNav[0]!=="home"||p.bottomNav[4]!=="menu"||p.bottomNav.some(k=>!features.includes(k))))return no("VALIDATION_ERROR");
    if(Object.hasOwn(p,"homeSections")&&(!Array.isArray(p.homeSections)||p.homeSections.length!==homeKeys.length||!unique(p.homeSections.map(x=>x?.key))||!unique(p.homeSections.map(x=>x?.rank))||p.homeSections.some(x=>!exact(x,["key","visible","rank"])||!homeKeys.includes(x.key)||typeof x.visible!=="boolean"||!Number.isInteger(x.rank)||x.rank<0||x.rank>=homeKeys.length)))return no("VALIDATION_ERROR");
    if(Object.hasOwn(p,"profileSections")&&(!Array.isArray(p.profileSections)||p.profileSections.length!==profileKeys.length||!unique(p.profileSections.map(x=>x?.key))||!unique(p.profileSections.map(x=>x?.rank))||p.profileSections.some(x=>!exact(x,["key","visible","rank"])||!profileKeys.includes(x.key)||typeof x.visible!=="boolean"||!Number.isInteger(x.rank)||x.rank<0||x.rank>=profileKeys.length)))return no("VALIDATION_ERROR");
+   if(Object.hasOwn(p,"recordFormats")&&(!exact(p.recordFormats,["visit","examination"])||!["full","list","card"].includes(p.recordFormats.visit)||!["material","list","full"].includes(p.recordFormats.examination)))return no("VALIDATION_ERROR");
    if(Object.hasOwn(p,"startMode")&&!["home","resume"].includes(p.startMode)||Object.hasOwn(p,"lastRoute")&&!features.includes(p.lastRoute))return no("VALIDATION_ERROR");
    if(Object.hasOwn(p,"appearance")){
     const a=p.appearance;if(!obj(a)||Object.keys(a).some(k=>!Object.hasOwn(old.appearance,k)))return no("VALIDATION_ERROR");
