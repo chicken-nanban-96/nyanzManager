@@ -3,7 +3,7 @@
 const groups={domain:["cat","hospital","visit","chartNumber"],medical:["medicine","examinationType","appointmentPurpose","examination","concern","appointment","membership","examinationPlan","calendarEvent","benefitUse","relation"],notes:["folder","tag","template","note"]};
 const clone=x=>JSON.parse(JSON.stringify(x)),plain=x=>!!x&&typeof x==="object"&&!Array.isArray(x),exact=(x,keys)=>plain(x)&&Object.keys(x).length===keys.length&&keys.every(k=>Object.hasOwn(x,k));
 const id=x=>typeof x==="string"&&/^[A-Za-z0-9_-]{1,100}$/.test(x),gen=x=>Number.isSafeInteger(x)&&x>=0,actors=["fixture-admin","fixture-member"],digest=x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
-function validateSnapshot(s){
+function validateSnapshot(s,mediaIds=new Set()){
  if(!exact(s,["schemaVersion","mode","domain","medical","notes","notifications"])||s.schemaVersion!==2||s.mode!=="SYNTHETIC_ONLY")throw Error("SCHEMA_MISMATCH");
  const map=new Map();
  const n=s.notifications;if(!exact(n,["generation","sequence","settings","inbox"])||!gen(n.generation)||!gen(n.sequence)||!exact(n.settings,actors)||!exact(n.inbox,actors))throw Error("INTEGRITY_ERROR");
@@ -27,23 +27,42 @@ function validateSnapshot(s){
   if(r.type==="benefitUse"&&!map.get(r.membershipId)?.benefits.some(b=>b.id===r.benefitId))throw Error("INVALID_REFERENCE");
  }
  for(const k of Object.keys(groups))for(const h of s[k].history){if(!plain(h)||!id(h.recordId)||!map.has(h.recordId)||h.after?.id!==h.recordId||h.after?.type!==map.get(h.recordId).type||h.before&&h.before.id!==h.recordId)throw Error("INTEGRITY_ERROR")}
- // Only named fixture references: local originals need their own transactional port first.
- function walk(x){if(!x||typeof x!=="object")return;if(Object.hasOwn(x,"attachmentId")&&!["sample-photo","sample-pdf","sample-video"].includes(x.attachmentId))throw Error("MEDIA_NOT_CONNECTED");for(const v of Object.values(x))walk(v)}
+ // Fixture references are allowed; local originals must be present in the same committed manifest.
+ function walk(x){if(!x||typeof x!=="object")return;if(Object.hasOwn(x,"attachmentId")&&!["sample-photo","sample-pdf","sample-video"].includes(x.attachmentId)&&!mediaIds.has(x.attachmentId))throw Error("MEDIA_NOT_CONNECTED");for(const v of Object.values(x))walk(v)}
  walk(s);return true;
 }
-function createSnapshotJournal({backend,hash,byteSize,mode,maxBytes=2*1024*1024}){
+function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedia=()=>null,detectMedia=()=>null,maxBytes=2*1024*1024,chunkBytes=256*1024}){
  if(mode!=="SYNTHETIC_ONLY")throw Error("DISABLED");
  const ok=data=>({ok:true,data}),no=code=>({ok:false,code}),kinds=[...Object.keys(groups),"notifications"];
+ const maxFile=12*1024*1024,maxTotal=24*1024*1024,maxCount=100;
+ if(!Number.isSafeInteger(chunkBytes)||chunkBytes<1||chunkBytes>256*1024)throw Error("SIZE_LIMIT");
+ function mediaRefs(s){const ids=new Set();function visit(x){if(!x||typeof x!=="object")return;if(Object.hasOwn(x,"attachmentId")&&!["sample-photo","sample-pdf","sample-video"].includes(x.attachmentId)){if(!id(x.attachmentId)||!x.attachmentId.startsWith("local-"))throw Error("INVALID_REFERENCE");ids.add(x.attachmentId)}for(const v of Object.values(x))visit(v)}visit(s);if(ids.size>maxCount)throw Error("SIZE_LIMIT");return ids}
+ const hex=b=>Array.from(b,x=>x.toString(16).padStart(2,"0")).join("");
+ function fromHex(s){if(typeof s!=="string"||s.length%2||s.length>2*chunkBytes||!/^[0-9a-f]*$/.test(s))throw Error("INTEGRITY_ERROR");const b=new Uint8Array(s.length/2);for(let i=0;i<b.length;i++)b[i]=parseInt(s.slice(i*2,i*2+2),16);return b}
+ const goodName=x=>typeof x==="string"&&x.length>0&&x.length<=180&&!/[\x00-\x1f\x7f\\/]/.test(x);
+ function inspectMedia(m){if(!m||!id(m.id)||!m.id.startsWith("local-")||!goodName(m.name)||!(m.bytes instanceof Uint8Array)||m.bytes.length<1||m.bytes.length>maxFile)throw Error("MEDIA_NOT_CONNECTED");const type=detectMedia(m.bytes);if(!type||type.mime!==m.mime||type.ext!==m.ext)throw Error("INTEGRITY_ERROR");const sha256=hashBytes?.(m.bytes);if(!digest(sha256))throw Error("INTEGRITY_ERROR");return {id:m.id,name:m.name,mime:m.mime,ext:m.ext,size:m.bytes.length,sha256}}
+ function putMedia(m){const meta=inspectMedia(m),chunks=[];for(let offset=0;offset<m.bytes.length;offset+=chunkBytes){const bytes=m.bytes.slice(offset,offset+chunkBytes);chunks.push(put({id:m.id,offset,hex:hex(bytes)}))}return {...meta,chunks}}
+ function readMedia(m){
+  if(!exact(m,["id","name","mime","ext","size","sha256","chunks"])||!id(m.id)||!goodName(m.name)||!gen(m.size)||m.size<1||m.size>maxFile||!digest(m.sha256)||!Array.isArray(m.chunks)||m.chunks.length!==Math.ceil(m.size/chunkBytes))throw Error("INTEGRITY_ERROR");
+  const bytes=new Uint8Array(m.size);let offset=0;
+  for(const ref of m.chunks){const c=JSON.parse(read(ref));if(!exact(c,["id","offset","hex"])||c.id!==m.id||c.offset!==offset)throw Error("INTEGRITY_ERROR");const b=fromHex(c.hex);if(b.length!==Math.min(chunkBytes,m.size-offset))throw Error("INTEGRITY_ERROR");bytes.set(b,offset);offset+=b.length}
+  const x={id:m.id,name:m.name,mime:m.mime,ext:m.ext,bytes},meta=inspectMedia(x);if(offset!==m.size||meta.sha256!==m.sha256)throw Error("INTEGRITY_ERROR");return x
+ }
+ function collect(s,old=[]){
+  const ids=mediaRefs(s),prior=new Map(old.map(m=>[m.id,m])),out=[];let total=0;
+  for(const id of ids){const existing=prior.get(id),m=existing||resolveMedia(id);if(!m||m.id!==id)throw Error("MEDIA_NOT_CONNECTED");const size=existing?existing.size:inspectMedia(m).size;total+=size;if(total>maxTotal)throw Error("SIZE_LIMIT");out.push({existing,m})}
+  validateSnapshot(s,ids);return out
+ }
  const code=e=>["BUSY","INTEGRITY_ERROR","INVALID_REFERENCE","SCHEMA_MISMATCH","MEDIA_NOT_CONNECTED","SIZE_LIMIT","WRITE_FAILED"].includes(e.message)?e.message:"MAINTENANCE";
  function read(ref){if(!exact(ref,["key","sha256","bytes"])||!id(ref.key)||!digest(ref.sha256)||!gen(ref.bytes)||ref.bytes>maxBytes)throw Error("INTEGRITY_ERROR");const t=backend.getBlob(ref.key);if(typeof t!=="string"||byteSize(t)!==ref.bytes||hash(t)!==ref.sha256)throw Error("INTEGRITY_ERROR");return t}
  function put(v){const t=JSON.stringify(v),bytes=byteSize(t);if(bytes>maxBytes)throw Error("SIZE_LIMIT");const ref={key:backend.putBlob(t),sha256:hash(t),bytes};if(read(ref)!==t)throw Error("INTEGRITY_ERROR");return ref}
- function load(){const h=backend.readHead();if(!exact(h,["generation","manifest"])||!gen(h.generation))throw Error("INTEGRITY_ERROR");const m=JSON.parse(read(h.manifest));if(!exact(m,["schemaVersion","generation","parts"])||m.schemaVersion!==2||m.generation!==h.generation||!exact(m.parts,kinds))throw Error("INTEGRITY_ERROR");const s={schemaVersion:2,mode:"SYNTHETIC_ONLY"};for(const k of kinds){const part=JSON.parse(read(m.parts[k]));if(!exact(part,["kind","generation","state"])||part.kind!==k||part.generation!==h.generation)throw Error("INTEGRITY_ERROR");s[k]=part.state}validateSnapshot(s);return {generation:h.generation,snapshot:s}}
+ function load(){const h=backend.readHead();if(!exact(h,["generation","manifest"])||!gen(h.generation))throw Error("INTEGRITY_ERROR");const m=JSON.parse(read(h.manifest));if(!exact(m,["schemaVersion","generation","parts","media","chunkBytes"])||m.schemaVersion!==3||m.generation!==h.generation||!exact(m.parts,kinds))throw Error("INTEGRITY_ERROR");const s={schemaVersion:2,mode:"SYNTHETIC_ONLY"};for(const k of kinds){const part=JSON.parse(read(m.parts[k]));if(!exact(part,["kind","generation","state"])||part.kind!==k||part.generation!==h.generation)throw Error("INTEGRITY_ERROR");s[k]=part.state}if(m.chunkBytes!==chunkBytes||!Array.isArray(m.media)||m.media.length>maxCount||m.media.some(x=>!gen(x?.size))||m.media.reduce((n,x)=>n+x.size,0)>maxTotal)throw Error("INTEGRITY_ERROR");const ids=mediaRefs(s),seen=new Set();for(const x of m.media){if(!ids.has(x.id)||seen.has(x.id))throw Error("INTEGRITY_ERROR");seen.add(x.id)}if(seen.size!==ids.size)throw Error("MEDIA_NOT_CONNECTED");validateSnapshot(s,seen);const media=m.media.map(readMedia);return {generation:h.generation,snapshot:s,media,mediaIndex:m.media}}
  function locked(fn){try{return backend.withLock(fn)}catch(e){return no(code(e))}}
- function publish(s,generation){validateSnapshot(s);const parts={};for(const k of kinds)parts[k]=put({kind:k,generation,state:s[k]});const h={generation,manifest:put({schemaVersion:2,generation,parts})};try{backend.writeHead(h)}catch{try{if(JSON.stringify(backend.readHead())===JSON.stringify(h)){load();return ok({generation})}}catch{}return no("OUTCOME_UNKNOWN")}try{if(JSON.stringify(backend.readHead())!==JSON.stringify(h))return no("OUTCOME_UNKNOWN");load()}catch{return no("OUTCOME_UNKNOWN")}return ok({generation})}
+ function publish(s,generation,old=[]){const media=collect(s,old).map(x=>x.existing||putMedia(x.m));const parts={};for(const k of kinds)parts[k]=put({kind:k,generation,state:s[k]});const h={generation,manifest:put({schemaVersion:3,generation,parts,media,chunkBytes})};try{backend.writeHead(h)}catch{try{if(JSON.stringify(backend.readHead())===JSON.stringify(h)){load();return ok({generation})}}catch{}return no("OUTCOME_UNKNOWN")}try{if(JSON.stringify(backend.readHead())!==JSON.stringify(h))return no("OUTCOME_UNKNOWN");load()}catch{return no("OUTCOME_UNKNOWN")}return ok({generation})}
  function initialize(s){return locked(()=>backend.readHead()===null?publish(s,0):no("ALREADY_INITIALIZED"))}
- function readCurrent(){return locked(()=>ok(load()))}
+ function readCurrent(){return locked(()=>{const {mediaIndex,...data}=load();return ok(data)})}
  // Called only with trusted model-generated state, not a client-supplied snapshot.
- function commit(s,expectedGeneration){return locked(()=>{const old=load();if(!gen(expectedGeneration)||old.generation!==expectedGeneration)return no("STALE_GENERATION");validateSnapshot(s);for(const k of kinds)if(s[k].generation<old.snapshot[k].generation)return no("STALE_GENERATION");if(JSON.stringify(s)===JSON.stringify(old.snapshot))return ok({generation:old.generation});return publish(s,old.generation+1)})}
+ function commit(s,expectedGeneration){return locked(()=>{const old=load();if(!gen(expectedGeneration)||old.generation!==expectedGeneration)return no("STALE_GENERATION");for(const k of kinds)if(s[k].generation<old.snapshot[k].generation)return no("STALE_GENERATION");if(JSON.stringify(s)===JSON.stringify(old.snapshot))return ok({generation:old.generation});return publish(s,old.generation+1,old.mediaIndex)})}
  return {initialize,readCurrent,commit};
 }
 export {validateSnapshot,createSnapshotJournal};
