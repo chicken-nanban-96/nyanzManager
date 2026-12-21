@@ -1,4 +1,4 @@
-import {makeZip} from "./zip.mjs";
+import {makeZip,readZip} from "./zip.mjs";
 import {createRetention} from "../p07/retention.mjs";
 import {createImportModel} from "../p09/import-model.mjs";
 const clone=x=>JSON.parse(JSON.stringify(x));
@@ -33,6 +33,7 @@ function createMaintenance(data,{uuid=()=>crypto.randomUUID(),now=()=>new Date()
   if(!r.ok)return r;const z=imports.commit(actor,job,[id]);if(!z.ok)return z;imported.set(id,r.item.id);return {ok:true,data:{id:r.item.id}}
  }
  async function zip(){if(!bundle)return {ok:false,code:"NO_BACKUP"};const pinned=bundle,v=await make().verify(pinned);if(!v.ok)return v;const entries=new Map(pinned.entries);entries.set("manifest.json",encode(JSON.stringify(pinned.manifest,null,2)));return {ok:true,data:makeZip(entries,encode)}}
- return {backup,summary,verify,zip,restorePreview,preview:()=>clone(preview),importStart,importList,review,commit};
+ async function zipRoundTrip(){const z=await zip();if(!z.ok)return z;try{const entries=readZip(z.data,decode),manifest=JSON.parse(decode(entries.get("manifest.json")));entries.delete("manifest.json");const restored={manifest,entries},sandbox=make(),v=await sandbox.verify(restored);if(!v.ok)return v;const p=await sandbox.previewRestore(actor,restored);if(!p.ok)return p;const result=await sandbox.restore(actor,restored,null,p.data.baseGeneration);return result.ok?{ok:true,data:{restored:result.data.restored,bytes:z.data.length}}:result}catch{return {ok:false,code:"INVALID_ZIP"}}}
+ return {backup,summary,verify,zip,zipRoundTrip,restorePreview,preview:()=>clone(preview),importStart,importList,review,commit};
 }
 export {createMaintenance};

@@ -21,8 +21,8 @@ function createP03({now=()=>new Date().toISOString(),uuid=()=>crypto.randomUUID(
  const fail=code=>({ok:false,code});
  function validate(s,type,p,old){
   if(type==="cat"){
-   if(!exact(p,["name","birth","arrival","death","memo"])||!name(p.name)||![p.birth,p.arrival,p.death].every(partial)||!memo(p.memo))return null;
-   return {...p,name:p.name.trim(),memo:rich(p.memo),color:old?.color||["#6b8975","#ba865c","#8794b2"][s.shards.cat.length%3],rank:old?.rank??s.shards.cat.length,photos:old?.photos||[],photoShape:old?.photoShape||"round"};
+   const base=["name","birth","arrival","death","memo"],optional=["sex","breed","coat","neutered","microchip","medicalHistory","allergies"];if(!plain(p)||Object.keys(p).some(k=>!base.includes(k)&&!optional.includes(k))||base.some(k=>!Object.hasOwn(p,k))||!name(p.name)||![p.birth,p.arrival,p.death].every(partial)||!memo(p.memo))return null;
+   const extra={};for(const k of optional){if(!Object.hasOwn(p,k)){if(old&&Object.hasOwn(old,k))extra[k]=clone(old[k]);continue}const v=p[k];if(k==="sex"){if(!["male","female","unknown"].includes(v))return null;extra[k]=v}else if(k==="neutered"){if(v!==null&&typeof v!=="boolean")return null;extra[k]=v}else if(k==="medicalHistory"||k==="allergies"){if(!memo(v))return null;extra[k]=rich(v)}else{if(typeof v!=="string"||v.length>200)return null;extra[k]=v.trim()}}return {...p,...extra,name:p.name.trim(),memo:rich(p.memo),color:old?.color||["#6b8975","#ba865c","#8794b2"][s.shards.cat.length%3],rank:old?.rank??s.shards.cat.length,photos:old?.photos||[],photoShape:old?.photoShape||"round"};
   }
   if(type==="hospital"){
    if(!exact(p,["name","isPrimary","primaryDoctorName","memo"])||!name(p.name)||typeof p.isPrimary!=="boolean"||typeof p.primaryDoctorName!=="string"||p.primaryDoctorName.length>200||!memo(p.memo))return null;

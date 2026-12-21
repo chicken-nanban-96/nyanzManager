@@ -15,4 +15,21 @@ function makeZip(entries,encode=s=>new TextEncoder().encode(s)){
  const e=header(22);e.u32(0,0x06054b50);e.u16(8,entries.size);e.u16(10,entries.size);e.u32(12,centralSize);e.u32(16,offset);
  const out=new Uint8Array(offset+centralSize+22);let pos=0;for(const chunk of [...local,...central,e.b]){out.set(chunk,pos);pos+=chunk.length}return out
 }
-export {makeZip,crc32};
+// Strict reader for our own store-only ZIP format; never extracts files to disk.
+function readZip(bytes,decode=b=>new TextDecoder("utf-8",{fatal:true}).decode(b)){
+ const bad=()=>{throw Error("INVALID_ZIP")};if(!(bytes instanceof Uint8Array)||bytes.length<22||bytes.length>34*1024*1024)bad();
+ const v=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength),u16=i=>v.getUint16(i,true),u32=i=>v.getUint32(i,true),end=bytes.length-22;
+ if(u32(end)!==0x06054b50||u16(end+4)||u16(end+6)||u16(end+20))bad();
+ const count=u16(end+10),size=u32(end+12),base=u32(end+16);if(!count||count>1000||u16(end+8)!==count||base+size!==end)bad();
+ let c=base,local=0;const entries=new Map();
+ for(let i=0;i<count;i++){
+  if(c+46>end||u32(c)!==0x02014b50||u16(c+8)!==0x800||u16(c+10)!==0||u16(c+30)||u16(c+32)||u16(c+34)||u32(c+42)!==local)bad();
+  const crc=u32(c+16),n=u32(c+24),len=u16(c+28);if(!len||len>200||u32(c+20)!==n||c+46+len>end||local+30+len+n>base)bad();
+  const path=decode(bytes.subarray(c+46,c+46+len));if(!/^(?:manifest\.json|data\/[a-z]+\.json|media\/[A-Za-z0-9_-]{1,100}\.bin)$/.test(path)||entries.has(path))bad();
+  if(u32(local)!==0x04034b50||u16(local+6)!==0x800||u16(local+8)||u32(local+14)!==crc||u32(local+18)!==n||u32(local+22)!==n||u16(local+26)!==len||u16(local+28)||decode(bytes.subarray(local+30,local+30+len))!==path)bad();
+  const body=bytes.slice(local+30+len,local+30+len+n);if(crc32(body)!==crc)bad();entries.set(path,body);
+  local+=30+len+n;c+=46+len;
+ }
+ if(local!==base||c!==end||!entries.has("manifest.json"))bad();return entries
+}
+export {makeZip,readZip,crc32};
