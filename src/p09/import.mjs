@@ -1,0 +1,103 @@
+// P09 synthetic Apple Notes import planning. Never reads local files or actual ZIPs.
+// An archive reader must separately enforce streaming decompression limits and file integrity.
+const ok=data=>({ok:true,code:"OK",data}),no=code=>({ok:false,code}),clone=x=>JSON.parse(JSON.stringify(x));
+const ident=x=>typeof x==="string"&&/^[A-Za-z0-9_-]{1,100}$/.test(x);
+const hashOK=x=>typeof x==="string"&&/^[0-9a-f]{64}$/.test(x);
+const validDate=s=>typeof s==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&s.slice(0,4)!=="0000"&&!isNaN(Date.parse(s+"T00:00:00Z"))&&new Date(s+"T00:00:00Z").toISOString().slice(0,10)===s;
+function archivePath(path){
+ if(typeof path!=="string"||!path.length||path.length>1024||/[\x00-\x1f\x7f\\]/.test(path)||path.startsWith("/")||/^[A-Za-z]:/.test(path))return null;
+ const parts=path.split("/");if(parts.some(x=>!x||x==="."||x===".."))return null;
+ return parts.join("/").normalize("NFC");
+}
+function inspectInventory(entries,{maxEntries=20000,maxEntryBytes=2*1024**3,maxTotalBytes=4*1024**3,maxRatio=1000}={}){
+ if(!Array.isArray(entries)||entries.length>maxEntries)return no("ARCHIVE_LIMIT");
+ const seen=new Set(),items=[];let total=0;
+ for(const e of entries){
+  const path=archivePath(e.path);
+  if(!path||e.kind!=="file"||e.encrypted!==false||!Number.isSafeInteger(e.byteSize)||e.byteSize<0||!Number.isSafeInteger(e.compressedBytes)||e.compressedBytes<0)return no("UNSAFE_ENTRY");
+  const key=path.toLowerCase();if(seen.has(key))return no("AMBIGUOUS_PATH");seen.add(key);
+  if(e.byteSize>maxEntryBytes||e.byteSize>0&&(e.compressedBytes===0||e.byteSize/e.compressedBytes>maxRatio))return no("ARCHIVE_LIMIT");
+  total+=e.byteSize;if(!Number.isSafeInteger(total)||total>maxTotalBytes)return no("ARCHIVE_LIMIT");
+  items.push({path,byteSize:e.byteSize,compressedBytes:e.compressedBytes});
+ }
+ return ok({items,totalBytes:total});
+}
+function dateCandidate(line){
+ // Require an explicit heading; no inference from nearby year or prose.
+ const t=line.replace(/\r?\n$/,"").match(/^\s{0,3}#{1,6}\s+(.+)$/);
+ if(!t)return null;
+ const source=t[1],m=source.match(/^(\d{4})[年\/.-](\d{1,2})(?:[月\/.-](\d{1,2})(?:日)?)?月?(?=$|[ \t?？（(])/);
+ if(!m){if(/^\d{1,2}[月\/.-]\d{1,2}/.test(source)||/^\d{4}年/.test(source))return {value:null,precision:"unknown",source,review:true};return null}
+ const year=m[1],month=m[2].padStart(2,"0"),day=m[3]?.padStart(2,"0"),value=year+"-"+month+(day?"-"+day:"");
+ const valid=validDate(day?value:value+"-01");
+ return {value:valid?value:null,precision:valid?(day?"day":"month"):"unknown",source,review:!valid||!day||/[?？]/.test(source)};
+}
+function locateAttachments(raw,sourcePath,inventory,baseOffset=0){
+ const found=[],dir=sourcePath.split("/").slice(0,-1).join("/");
+ // Conservative Markdown link/image subset: preserve token and offsets, mark
+ // unsupported attachment-like constructs separately instead of rewriting text.
+ const re=/!?\[[^\]\r\n]*\]\((<[^>\r\n]*>|[^)\r\n]+)\)/g;
+ for(const m of raw.matchAll(re)){
+  const original=m[1].startsWith("<")?m[1].slice(1,-1):m[1];
+  if(/^(?:https?:|mailto:|#)/i.test(original))continue;
+  let path=null;try{const decoded=decodeURIComponent(original);const rel=decoded.startsWith("./")?decoded.slice(2):decoded;path=archivePath((dir?dir+"/":"")+rel)}catch{}
+  const exact=path?inventory.items.filter(e=>e.path===path):[];
+  found.push({offset:baseOffset+m.index,length:m[0].length,token:m[0],path,status:!path?"unsafe":exact.length===1?"found":"missing"});
+ }
+ return found;
+}
+function scanMarkdown({sourcePath,raw,inventory,excludedRanges=[],aliases={},sourceHash,reviewedForSecrets=false}){
+ if(!archivePath(sourcePath)||!sourcePath.toLowerCase().endsWith(".md")||typeof raw!=="string"||raw.length>20*1024**2||!hashOK(sourceHash)||!inventory||!Array.isArray(inventory.items)||!Array.isArray(excludedRanges))return no("VALIDATION_ERROR");
+ if(!reviewedForSecrets)return no("SECRET_REVIEW_REQUIRED");
+ // Exclusions are user-reviewed offsets; removed content is never returned,
+ // logged, stored in candidate fields or included in duplicate keys.
+ const ranges=[...excludedRanges].sort((a,b)=>a.start-b.start);
+ if(ranges.some((r,i)=>!Number.isSafeInteger(r.start)||!Number.isSafeInteger(r.end)||r.start<0||r.start>=r.end||r.end>raw.length||i>0&&ranges[i-1].end>r.start||r.start>0&&raw[r.start-1]!=="\n"||r.end<raw.length&&raw[r.end-1]!=="\n"))return no("INVALID_EXCLUSION");
+ const visible=[];let at=0;for(const r of ranges){if(at<r.start)visible.push({start:at,end:r.start});at=r.end}if(at<raw.length)visible.push({start:at,end:raw.length});
+ const candidates=[];
+ for(const span of visible){
+  const segment=raw.slice(span.start,span.end);
+  // Preserve every character, including CRLF, spaces, blank lines and trailing text.
+  const lines=segment.match(/[^\n]*\n|[^\n]+$/g)||[];
+  let offset=span.start,start=offset,date=null,chunk="";
+  function flush(){if(!chunk.length)return;
+   const catIds=Object.entries(aliases).filter(([name,id])=>name&&ident(id)&&chunk.includes(name)).map(([,id])=>id);
+   const weights=[...chunk.matchAll(/(\d+(?:\.\d{1,3})?)\s*(?:kg|㎏)/gi)].map(m=>({grams:Math.round(Number(m[1])*1000),offset:start+m.index,original:m[0]})).filter(x=>Number.isSafeInteger(x.grams)&&x.grams>0);
+   const attachments=locateAttachments(chunk,sourcePath,inventory,start);
+   const flags=[];if(!date||date.review)flags.push("DATE_REVIEW");if(!catIds.length)flags.push("CAT_REVIEW");if(catIds.length>1&&weights.length)flags.push("WEIGHT_MAPPING_REVIEW");if(attachments.some(a=>a.status!=="found"))flags.push("ATTACHMENT_REVIEW");
+   if(/(?:!\[|\]\(|<img\b|<attachment\b)/i.test(chunk)&&!attachments.length)flags.push("LINK_REVIEW");
+   candidates.push({key:sourceHash+"-"+start+"-"+(start+chunk.length),sourcePath,start,end:start+chunk.length,raw:chunk,date,catIds:[...new Set(catIds)],weights,attachments,flags,kind:"unclassified",status:"review"});
+   chunk="";
+  }
+  for(const line of lines){const d=dateCandidate(line);if(d){flush();start=offset;date=d}chunk+=line;offset+=line.length}flush();
+ }
+ return ok({candidates,excludedCount:ranges.length,sourceLength:raw.length});
+}
+function createImportJob({uuid=()=>crypto.randomUUID()}={}){
+ const jobs=new Map(),destinations=new Set();
+ function start({sourceHash,candidates}){
+  if(!hashOK(sourceHash)||!Array.isArray(candidates)||candidates.some(x=>typeof x.key!=="string"||!x.key.startsWith(sourceHash+"-")||typeof x.raw!=="string")||new Set(candidates.map(x=>x.key)).size!==candidates.length)return no("VALIDATION_ERROR");
+  const existing=[...jobs.values()].find(x=>x.sourceHash===sourceHash);if(existing)return ok({jobId:existing.id,reused:true});
+  const id=uuid();jobs.set(id,{id,sourceHash,items:candidates.map(x=>({...clone(x),decision:null,importedId:null,operationId:null}))});return ok({jobId:id,reused:false})
+ }
+ function read(jobId){const j=jobs.get(jobId);return j?ok(clone(j)):no("NOT_FOUND")}
+ function review(jobId,key,decision){
+  const x=jobs.get(jobId)?.items.find(x=>x.key===key);if(!x||x.importedId||x.operationId)return no("NOT_FOUND");
+  if(!decision||!["visit","examination","note","concern","unclassified","skip"].includes(decision.kind)||typeof decision.allowMissing!=="boolean"||typeof decision.duplicateAcknowledged!=="boolean")return no("VALIDATION_ERROR");
+  if(x.attachments.some(a=>a.status!=="found")&&!decision.allowMissing&&decision.kind!=="skip")return no("MISSING_ATTACHMENT");
+  x.decision=clone(decision);x.status=decision.kind==="skip"?"skipped":"approved";return ok(clone(x))
+ }
+ function prepare(jobId,keys){
+  const j=jobs.get(jobId);if(!j||!Array.isArray(keys)||new Set(keys).size!==keys.length)return no("VALIDATION_ERROR");
+  const items=keys.map(k=>j.items.find(x=>x.key===k));if(items.some(x=>!x||!["approved","pending","imported"].includes(x.status)))return no("REVIEW_REQUIRED");
+  for(const x of items)if(!x.operationId&&!x.importedId){x.operationId=uuid();x.status="pending"}
+  return ok(items.map(x=>({key:x.key,operationId:x.operationId,importedId:x.importedId,decision:clone(x.decision),raw:x.raw,attachments:clone(x.attachments)})))
+ }
+ function acknowledge(jobId,key,operationId,recordId){
+  const x=jobs.get(jobId)?.items.find(x=>x.key===key);if(!x||x.operationId!==operationId||!ident(recordId))return no("VALIDATION_ERROR");
+  if(x.importedId)return x.importedId===recordId?ok({recordId}):no("OPERATION_MISMATCH");
+  if(destinations.has(recordId))return no("DUPLICATE_DESTINATION");destinations.add(recordId);x.importedId=recordId;x.status="imported";return ok({recordId})
+ }
+ return {mode:"SYNTHETIC_ONLY",start,read,review,prepare,acknowledge}
+}
+export {archivePath,inspectInventory,scanMarkdown,createImportJob};
