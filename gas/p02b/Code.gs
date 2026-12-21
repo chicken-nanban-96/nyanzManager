@@ -83,6 +83,7 @@ function p02bEnv_(){
  return {config,now:()=>Math.floor(Date.now()/1000),uuid:()=>Utilities.getUuid(),hash,equal,
   derive:v=>b64(Utilities.computeHmacSha256Signature(v,seed,Utilities.Charset.UTF_8)),
   tx:fn=>{const lock=LockService.getScriptLock();if(!lock.tryLock(3000))throw Error("BUSY");try{
+   if(p.getProperty("P02B_ENABLE")!=="SYNTHETIC_ONLY")throw Error("DISABLED");
    const raw=p.getProperty(P02B_KEY);if(!raw)throw Error("NOT_INITIALIZED");const s=JSON.parse(raw);
    if(!Number.isSafeInteger(s.seq)||!Array.isArray(s.members)||!Array.isArray(s.challenges)||!Array.isArray(s.sessions)||s.members.length>2||!s.members.length)throw Error("STATE");
    const r=fn(s),next=JSON.stringify(s);if(Utilities.newBlob(next).getBytes().length>8000)throw Error("STATE_LIMIT");
@@ -107,15 +108,33 @@ function doPost(e){
 // Run manually as script owner once AFTER setting properties. Never web-dispatched.
 // Initial two Gmail invitations set in the script properties, not source.
 // Re-running must never reset member bindings, sessions or the derivation counter.
-function initializeP02b_(){
+function initializeP02b(){
  const p=PropertiesService.getScriptProperties(),lock=LockService.getScriptLock();lock.waitLock(5000);
  try{
   if(p.getProperty(P02B_KEY))throw Error("Already initialized");
   const a=(p.getProperty("P02B_ADMIN_EMAIL")||"").trim().toLowerCase(),b=(p.getProperty("P02B_MEMBER_EMAIL")||"").trim().toLowerCase();
   if(!/^[a-z0-9._+%-]+@gmail\.com$/.test(a)||!/^[a-z0-9._+%-]+@gmail\.com$/.test(b)||a===b)throw Error("Two distinct invited Gmail addresses required");
-  if(!p.getProperty("P02B_CLIENT_ID")||!p.getProperty("P02B_CLIENT_SECRET")||!/^[A-Za-z0-9_-]{43}$/.test(p.getProperty("P02B_SEED")||""))throw Error("Private configuration missing");
+  if(!/^[0-9]+-[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$/.test(p.getProperty("P02B_CLIENT_ID")||"")||!p.getProperty("P02B_CLIENT_SECRET")||!/^[A-Za-z0-9_-]{43}$/.test(p.getProperty("P02B_SEED")||""))throw Error("Private configuration missing");
   const expires=Math.floor(Date.now()/1000)+7*86400;
   p.setProperty(P02B_KEY,JSON.stringify({seq:0,challenges:[],sessions:[],members:[{userId:"test-admin",displayName:"試験管理者",role:"admin",state:"invited",email:a,inviteExpires:expires,theme:"sage"},{userId:"test-member",displayName:"試験メンバー",role:"member",state:"invited",email:b,inviteExpires:expires,theme:"dark"}]}));
   p.deleteProperty("P02B_ADMIN_EMAIL");p.deleteProperty("P02B_MEMBER_EMAIL");
+  console.log("P02b initialized. No secrets printed. Enable explicitly after review.");
+ }finally{lock.releaseLock()}
+}
+
+// Owner-only editor actions. Never added to dispatch().
+function authorizeP02b(){
+ const response=UrlFetchApp.fetch("https://accounts.google.com/.well-known/openid-configuration",{followRedirects:false,validateHttpsCertificates:true,muteHttpExceptions:true});
+ if(response.getResponseCode()!==200)throw Error("Google discovery unavailable");
+ const d=JSON.parse(response.getContentText());
+ if(d.issuer!=="https://accounts.google.com"||d.token_endpoint!=="https://oauth2.googleapis.com/token")throw Error("Unexpected Google metadata");
+ console.log("Google discovery OK; PKCE metadata S256: "+(Array.isArray(d.code_challenge_methods_supported)&&d.code_challenge_methods_supported.includes("S256")));
+}
+function disableP02b(){
+ const p=PropertiesService.getScriptProperties(),lock=LockService.getScriptLock();lock.waitLock(5000);
+ try{
+  p.deleteProperty("P02B_ENABLE");const raw=p.getProperty(P02B_KEY);
+  if(raw){const s=JSON.parse(raw);s.challenges=[];s.sessions=[];p.setProperty(P02B_KEY,JSON.stringify(s))}
+  console.log("P02b disabled; challenges and sessions cleared.");
  }finally{lock.releaseLock()}
 }
