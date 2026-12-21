@@ -1,0 +1,126 @@
+// P05 synthetic notes, classification and personal settings. No real auth or storage.
+function createNotes({uuid=()=>crypto.randomUUID(),now=()=>new Date().toISOString(),catIds=["cat-a","cat-b","cat-c"],hospitalIds=["hospital-a"],sharedRefs=[]}={}){
+ const clone=x=>JSON.parse(JSON.stringify(x)),ok=data=>({ok:true,code:"OK",data}),no=code=>({ok:false,code});
+ const actors=["fixture-admin","fixture-member"],validActor=a=>actors.includes(a);
+ const obj=x=>x&&typeof x==="object"&&!Array.isArray(x),exact=(x,k)=>obj(x)&&Object.keys(x).length===k.length&&k.every(y=>Object.hasOwn(x,y));
+ const str=(x,max=50000)=>typeof x==="string"&&x.length<=max,name=x=>str(x,200)&&!!x.trim();
+ const unique=x=>Array.isArray(x)&&new Set(x).size===x.length;
+ const rich=s=>({editorSchemaVersion:1,doc:{type:"doc",content:s.split("\n").map(t=>({type:"paragraph",content:t?[{type:"text",text:t}]:[]}))}});
+ const text=r=>r?.doc?.content?.map(p=>(p.content||[]).map(t=>t.text||"").join("")).join("\n")||"";
+ const norm=s=>String(s??"").normalize("NFKC").toLowerCase();
+ const scope=x=>exact(x,["mode","catIds"])&&unique(x.catIds)&&x.catIds.every(id=>catIds.includes(id))&&(x.mode==="selected"?x.catIds.length>0:["all","none"].includes(x.mode)&&x.catIds.length===0);
+ const features=["home","concerns","add","calendar","menu","visits","examinations","notes","appointments","membership","medicine","hospitals","search"];
+ const homeKeys=["cats","appointments","concerns","booking","shortcuts","membership","recent"];
+ const defaultSettings=()=>({revision:1,bottomNav:["home","concerns","add","calendar","menu"],homeSections:homeKeys.map((key,rank)=>({key,visible:rank<5,rank})),startMode:"home",lastRoute:"home",appearance:{theme:"natural_simple",colorMode:"system",fontSize:"standard",bodyFontSize:"standard",density:"standard",thumbnailSize:"standard",dateFormat:"slash",weekday:true,relativeDate:true},favorites:[],notePins:[],searchHistory:[],savedSearches:[]});
+ let state={generation:0,records:{folder:[],tag:[],template:[],note:[]},settings:Object.fromEntries(actors.map(a=>[a,defaultSettings()])),history:[],conflicts:[],ops:{}},fault=false;
+ const active=(s,t,id)=>s.records[t]?.find(r=>r.id===id&&!r.deletedAt);
+ const refs=(s,target)=>exact(target,["type","id"])&&(target.type==="note"?!!active(s,"note",target.id):sharedRefs.some(x=>x.type===target.type&&x.id===target.id));
+ const same=(a,b)=>a.type===b.type&&a.id===b.id;
+ function apply(actor,op,request,fn){
+  if(!validActor(actor))return no("UNAUTHENTICATED");
+  if(typeof op!=="string"||!/^[a-zA-Z0-9_-]{1,100}$/.test(op))return no("VALIDATION_ERROR");
+  const signature=JSON.stringify({actor,request});
+  if(Object.hasOwn(state.ops,op)){const old=state.ops[op];return old.signature===signature?clone(old.result):no("OPERATION_MISMATCH")}
+  const next=clone(state),r=fn(next,now());if(!r.ok&&r.code!=="CONFLICT")return r;
+  next.generation++;Object.defineProperty(next.ops,op,{value:{signature,result:r},enumerable:true,writable:true,configurable:true});
+  if(fault){fault=false;return no("WRITE_FAILED")}state=next;return clone(r);
+ }
+ function put(s,t,item,old,actor,at){s.records[t]=s.records[t].filter(r=>r.id!==item.id).concat(item);s.history.push({type:t,recordId:item.id,before:old?clone(old):null,after:clone(item),actor,at})}
+ function update(s,t,old,fields,actor,at){const item={...old,...fields,revision:old.revision+1,updatedAt:at,updatedBy:actor};put(s,t,item,old,actor,at);return item}
+ function fields(s,t,p,old){
+  if(t==="folder"){
+   if(!exact(p,["name","parentId"])||!name(p.name)||!(p.parentId===null||active(s,"folder",p.parentId)))return null;
+   let id=p.parentId;const seen=new Set();while(id!==null){if(id===old?.id||seen.has(id))return null;seen.add(id);const x=active(s,"folder",id);if(!x)return null;id=x.parentId}
+   return {name:p.name.trim(),parentId:p.parentId,rank:old?.rank??s.records.folder.length};
+  }
+  if(t==="tag"){
+   if(!exact(p,["name","color"])||!name(p.name)||!(p.color===null||typeof p.color==="string"&&/^#[0-9a-fA-F]{6}$/.test(p.color)))return null;
+   return {name:p.name.trim(),color:p.color,rank:old?.rank??s.records.tag.length};
+  }
+  if(t==="template"){
+   if(!exact(p,["name","body"])||!name(p.name)||!str(p.body))return null;
+   return {name:p.name.trim(),body:rich(p.body),rank:old?.rank??s.records.template.length};
+  }
+  if(t==="note"){
+   if(!exact(p,["title","scope","hospitalId","folderId","tagIds","body"])||!str(p.title,200)||!str(p.body)||!scope(p.scope)||!(p.hospitalId===null||hospitalIds.includes(p.hospitalId))||!(p.folderId===null||active(s,"folder",p.folderId))||!unique(p.tagIds)||p.tagIds.some(id=>!active(s,"tag",id)))return null;
+   // Draft can be title-only or body-only. Empty note creation is a provisional rule.
+   if(!p.title.trim()&&!p.body.trim())return null;
+   return {...clone(p),body:rich(p.body),attachments:[],rank:old?.rank??s.records.note.length};
+  }
+  return null;
+ }
+ function save(actor,req){
+  if(!exact(req,["type","id","revision","operationId","payload"])||!Object.hasOwn(state.records,req.type)||!(req.id===null||typeof req.id==="string")||!Number.isSafeInteger(req.revision)||req.revision<0)return no("VALIDATION_ERROR");
+  return apply(actor,req.operationId,req,(s,at)=>{
+   const t=req.type,old=req.id===null?null:active(s,t,req.id);if(req.id!==null&&!old)return no("NOT_FOUND");if(!old&&req.revision!==0)return no("VALIDATION_ERROR");
+   const f=fields(s,t,req.payload,old);if(!f)return no("VALIDATION_ERROR");
+   if(old&&old.revision!==req.revision){const c={id:uuid(),type:t,recordId:old.id,current:clone(old),draft:clone(req.payload),actor,at};s.conflicts.push(c);return {ok:false,code:"CONFLICT",data:c}}
+   const item={...f,id:old?.id||uuid(),type:t,schemaVersion:1,revision:(old?.revision||0)+1,createdAt:old?.createdAt||at,createdBy:old?.createdBy||actor,updatedAt:at,updatedBy:actor,deletedAt:null,deletedBy:null};put(s,t,item,old,actor,at);return ok(item);
+  });
+ }
+ function removeFolder(actor,req){
+  if(!exact(req,["operationId","id","revision"]))return no("VALIDATION_ERROR");
+  return apply(actor,req.operationId,req,(s,at)=>{
+   const f=active(s,"folder",req.id);if(!f)return no("NOT_FOUND");if(f.revision!==req.revision)return no("STALE_REVISION");
+   // Provisional: child folders move to the removed folder's parent, direct notes to unclassified.
+   for(const child of [...s.records.folder].filter(x=>!x.deletedAt&&x.parentId===f.id))update(s,"folder",child,{parentId:f.parentId},actor,at);
+   for(const n of [...s.records.note].filter(x=>!x.deletedAt&&x.folderId===f.id))update(s,"note",n,{folderId:null},actor,at);
+   update(s,"folder",f,{deletedAt:at,deletedBy:actor},actor,at);return ok({id:f.id});
+  });
+ }
+ function mergeTags(actor,req){
+  if(!exact(req,["operationId","sourceId","targetId","sourceRevision","targetRevision"])||req.sourceId===req.targetId)return no("VALIDATION_ERROR");
+  return apply(actor,req.operationId,req,(s,at)=>{
+   const from=active(s,"tag",req.sourceId),to=active(s,"tag",req.targetId);if(!from||!to)return no("NOT_FOUND");if(from.revision!==req.sourceRevision||to.revision!==req.targetRevision)return no("STALE_REVISION");
+   for(const n of [...s.records.note].filter(x=>!x.deletedAt&&x.tagIds.includes(from.id)))update(s,"note",n,{tagIds:[...new Set(n.tagIds.map(id=>id===from.id?to.id:id))]},actor,at);
+   update(s,"tag",from,{deletedAt:at,deletedBy:actor},actor,at);return ok({id:to.id});
+  });
+ }
+ function duplicate(actor,req){
+  if(!exact(req,["operationId","id","revision"]))return no("VALIDATION_ERROR");
+  return apply(actor,req.operationId,req,(s,at)=>{const n=active(s,"note",req.id);if(!n)return no("NOT_FOUND");if(n.revision!==req.revision)return no("STALE_REVISION");const item={...clone(n),id:uuid(),revision:1,createdAt:at,updatedAt:at,createdBy:actor,updatedBy:actor,rank:s.records.note.length};put(s,"note",item,null,actor,at);return ok(item)});
+ }
+ function list(actor,type){return validActor(actor)&&Object.hasOwn(state.records,type)?ok(clone(state.records[type].filter(x=>!x.deletedAt))):no("FORBIDDEN")}
+ function settings(actor){return validActor(actor)?ok(clone(state.settings[actor])):no("UNAUTHENTICATED")}
+ function changeSettings(actor,req){
+  if(!exact(req,["operationId","revision","patch"])||!obj(req.patch))return no("VALIDATION_ERROR");
+  const allowed=["bottomNav","homeSections","startMode","lastRoute","appearance"];
+  if(Object.keys(req.patch).some(k=>!allowed.includes(k)))return no("VALIDATION_ERROR");
+  return apply(actor,req.operationId,req,(s)=>{
+   const old=s.settings[actor];if(req.revision!==old.revision)return no("STALE_REVISION");
+   const p=req.patch;
+   if(Object.hasOwn(p,"bottomNav")&&(!unique(p.bottomNav)||p.bottomNav.length!==5||p.bottomNav[0]!=="home"||p.bottomNav[4]!=="menu"||p.bottomNav.some(k=>!features.includes(k))))return no("VALIDATION_ERROR");
+   if(Object.hasOwn(p,"homeSections")&&(!Array.isArray(p.homeSections)||p.homeSections.length!==homeKeys.length||!unique(p.homeSections.map(x=>x?.key))||!unique(p.homeSections.map(x=>x?.rank))||p.homeSections.some(x=>!exact(x,["key","visible","rank"])||!homeKeys.includes(x.key)||typeof x.visible!=="boolean"||!Number.isInteger(x.rank)||x.rank<0||x.rank>=homeKeys.length)))return no("VALIDATION_ERROR");
+   if(Object.hasOwn(p,"startMode")&&!["home","resume"].includes(p.startMode)||Object.hasOwn(p,"lastRoute")&&!features.includes(p.lastRoute))return no("VALIDATION_ERROR");
+   if(Object.hasOwn(p,"appearance")){
+    const a=p.appearance;if(!obj(a)||Object.keys(a).some(k=>!Object.hasOwn(old.appearance,k)))return no("VALIDATION_ERROR");
+    const enums={theme:["natural_simple"],colorMode:["system","light","dark"],fontSize:["small","standard","large"],bodyFontSize:["small","standard","large"],density:["compact","standard","comfortable"],thumbnailSize:["small","standard","large"],dateFormat:["slash","hyphen"]};
+    for(const [k,v] of Object.entries(a))if(enums[k]?!enums[k].includes(v):typeof v!=="boolean")return no("VALIDATION_ERROR");
+   }
+   const next={...old,...clone(p),appearance:{...old.appearance,...p.appearance},revision:old.revision+1};s.settings[actor]=next;return ok(next);
+  });
+ }
+ function mark(actor,req){
+  if(!exact(req,["operationId","revision","kind","target","enabled"])||!["favorite","pin"].includes(req.kind)||typeof req.enabled!=="boolean")return no("VALIDATION_ERROR");
+  return apply(actor,req.operationId,req,(s,at)=>{
+   const old=s.settings[actor];if(req.revision!==old.revision)return no("STALE_REVISION");if(!refs(s,req.target)||req.kind==="pin"&&req.target.type!=="note")return no("VALIDATION_ERROR");
+   const next=clone(old);
+   if(req.kind==="favorite"){next.favorites=next.favorites.filter(x=>!same(x.target,req.target));if(req.enabled)next.favorites.push({target:clone(req.target),rank:next.favorites.length,addedAt:at});next.favorites.forEach((x,i)=>x.rank=i)}
+   else {next.notePins=next.notePins.filter(x=>x.noteId!==req.target.id);if(req.enabled)next.notePins.push({noteId:req.target.id,rank:next.notePins.length});next.notePins.forEach((x,i)=>x.rank=i)}
+   next.revision++;s.settings[actor]=next;return ok(next);
+  });
+ }
+ function query(actor,{keywords="",folderId,tagIds=[],catFilter=[],tagMode="all"}={}){
+  if(!validActor(actor))return no("UNAUTHENTICATED");
+  if(!str(keywords,1000)||!unique(tagIds)||!unique(catFilter)||tagIds.some(x=>!active(state,"tag",x))||catFilter.some(x=>!catIds.includes(x))||!["all","any"].includes(tagMode)||!(folderId===undefined||folderId===null||active(state,"folder",folderId)))return no("VALIDATION_ERROR");
+  const pins=state.settings[actor].notePins.map(x=>x.noteId);
+  const rows=state.records.note.filter(n=>!n.deletedAt&&(folderId===undefined||n.folderId===folderId)&&(!tagIds.length||(tagMode==="all"?tagIds.every(x=>n.tagIds.includes(x)):tagIds.some(x=>n.tagIds.includes(x))))&&(!catFilter.length||n.scope.mode==="all"||n.scope.mode==="selected"&&catFilter.some(x=>n.scope.catIds.includes(x)))&&norm(keywords).trim().split(/\s+/).filter(Boolean).every(w=>norm([n.title,text(n.body),...n.tagIds.map(id=>active(state,"tag",id)?.name||"")].join(" ")).includes(w)));
+  return ok(clone(rows.sort((a,b)=>Number(pins.includes(b.id))-Number(pins.includes(a.id))||b.updatedAt.localeCompare(a.updatedAt)||a.rank-b.rank)));
+ }
+ function rememberSearch(actor,req){
+  if(!exact(req,["operationId","revision","keywords"])||!str(req.keywords,1000)||!req.keywords.trim())return no("VALIDATION_ERROR");
+  return apply(actor,req.operationId,req,(s,at)=>{const x=s.settings[actor];if(x.revision!==req.revision)return no("STALE_REVISION");x.searchHistory=[{keywords:req.keywords,filters:{},usedAt:at},...x.searchHistory.filter(y=>norm(y.keywords)!==norm(req.keywords))].slice(0,30);x.revision++;return ok(x)});
+ }
+ return {mode:"SYNTHETIC_ONLY",save,list,removeFolder,mergeTags,duplicate,settings,changeSettings,mark,query,rememberSearch,text,snapshot:()=>clone(state),failNext:()=>{fault=true}};
+}
+export {createNotes};
