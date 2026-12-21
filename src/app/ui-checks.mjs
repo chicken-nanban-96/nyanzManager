@@ -1,0 +1,19 @@
+function uiChecks(makeBrowser){
+ const out=[];const test=(name,fn)=>{try{out.push({name,ok:!!fn()})}catch(e){out.push({name,ok:false,error:e.message})}};
+ const form=(ids=[],common=false)=>({getAll:k=>k==="cats"?ids:[],has:k=>k==="commonCats"&&common});
+ test("猫プルダウンなし・全員共通と個別チェック",()=>{const b=makeBrowser();b.api.route("edit",{type:"concern"});return !b.html().includes('name="scope"')&&b.html().includes('name="commonCats"')&&b.html().includes('name="cats"')});
+ test("猫1匹と複数匹",()=>{const b=makeBrowser();return JSON.stringify(b.api.concernScope(form(["cat-a"])))==='{"mode":"selected","catIds":["cat-a"]}'&&b.api.concernScope(form(["cat-a","cat-c"])).catIds.length===2});
+ test("全員共通・未選択拒否",()=>{const b=makeBrowser();let rejected=false;try{b.api.concernScope(form())}catch{rejected=true}return rejected&&b.api.concernScope(form([],true)).mode==="all"});
+ test("編集時に保存済み猫を選択",()=>{const b=makeBrowser(),r=b.api.data.list("concern")[0];b.api.route("edit",{type:"concern",id:r.id});return b.html().includes('name="cats" value="cat-a" checked')});
+ test("個別と共通の切替で二重選択なし",()=>{const b=makeBrowser(),cats=[{checked:true},{checked:true}],common={checked:true};const group={querySelectorAll:()=>cats,querySelector:()=>common};const target={name:"commonCats",checked:true,closest:()=>group};b.change(target);if(cats.some(x=>x.checked))return false;b.change({name:"cats",checked:true,closest:()=>group});return !common.checked});
+ test("戻るボタンはpopstateなしでも直ちに前画面",()=>{const b=makeBrowser(false);b.api.route("concerns");b.api.route("edit",{type:"concern"});b.api.back();if(b.api.current().route!=="concerns")return false;b.flush();b.api.back();return b.api.current().route==="home"});
+ test("通常の戻ると再編集",()=>{const b=makeBrowser();b.api.route("concerns",{filter:["cat-a"]});b.api.route("edit",{type:"concern"});b.api.back();b.api.route("edit",{type:"concern"});return b.api.current().route==="edit"&&b.api.current().depth===2});
+ test("ブラウザ戻る（popstate）で前画面とフィルター復元",()=>{const b=makeBrowser();b.api.route("concerns",{filter:["cat-a"]});b.api.route("edit",{type:"concern"});b.nativeBack();return b.api.current().route==="concerns"&&b.api.current().filter[0]==="cat-a"});
+ test("未保存の戻るを拒否して編集画面保持",()=>{const b=makeBrowser();b.api.route("concerns");b.api.route("edit",{type:"concern"});b.api.setDirty();b.allow(false);const before=b.html();b.api.back();return b.api.current().route==="edit"&&b.html()===before});
+ test("ブラウザ戻るを拒否して入力画面保持",()=>{const b=makeBrowser();b.api.route("concerns");b.api.route("edit",{type:"concern"});b.api.setDirty();b.allow(false);const before=b.html();b.nativeBack();return b.api.current().route==="edit"&&b.html()===before});
+ test("未保存を承認して戻る",()=>{const b=makeBrowser();b.api.route("concerns");b.api.route("edit",{type:"concern"});b.api.setDirty();b.api.back();return b.api.current().route==="concerns"});
+ test("フォーム保存と対象猫・詳細画面",()=>{const b=makeBrowser();b.api.route("concerns");b.api.route("edit",{type:"concern"});const values={cats:["cat-a","cat-c"],title:"架空の試験",body:"架空本文",status:"observing",reason:""};b.api.saveForm({values,querySelectorAll:()=>[]});const s=b.api.current(),r=b.api.data.get("concern",s.id);if(s.route!=="detail"||r.scope.catIds.length!==2)return false;b.api.back();return b.api.current().route==="concerns"});
+ test("編集時の全員共通保持",()=>{const b=makeBrowser(),z=b.api.data.save("concern",{scope:{mode:"all",catIds:[]},title:"架空共通",body:"",status:"observing",statusReason:"",lineSent:false});b.api.route("edit",{type:"concern",id:z.item.id});return b.html().includes('name="commonCats" value="1" checked')&&!b.html().includes('name="cats" value="cat-a" checked')});
+ return out;
+}
+export {uiChecks};

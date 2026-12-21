@@ -1,0 +1,10 @@
+import {readFile} from "node:fs/promises";
+import {createDemoData} from "./data.mjs";
+import * as rich from "./rich.mjs";
+import {uiChecks} from "./ui-checks.mjs";
+import {makeBrowserFactory} from "./ui-harness.mjs";
+let seq=0;
+const fresh=()=>createDemoData({uuid:()=>"fixture-"+ ++seq,now:()=>"2026-12-21T12:00:00Z"});
+const source=(await readFile(new URL("./app.mjs",import.meta.url),"utf8")).replace(/^import[^\n]*\n/gm,"");
+const rows=uiChecks(makeBrowserFactory(source,fresh,rich));
+console.table(rows);if(rows.some(x=>!x.ok))process.exitCode=1;
