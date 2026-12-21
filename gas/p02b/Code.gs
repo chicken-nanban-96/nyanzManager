@@ -31,7 +31,15 @@ function createP02b(env){
      u=s.members.find(m=>m.state==="invited"&&!m.subject&&m.email===email&&m.inviteExpires>t);
      if(!u)return no("FORBIDDEN");
    }
-   if(s.sessions.length>=8)return no("RATE_LIMIT");
+   // Only after verified Google claims and member authorization, retain up to
+   // two of this user's most recently used sessions, then issue the third.
+   // Never evict another user's live session. Existing v0.2 sessions belonging
+   // to the other user may temporarily exceed the new per-user cap; they expire
+   // normally or are trimmed on that user's next verified login.
+   const mine=s.sessions.map((session,index)=>({session,index})).filter(x=>x.session.userId===u.userId);
+   mine.sort((a,b)=>b.session.last-a.session.last||b.index-a.index);
+   const remove=new Set(mine.slice(2).map(x=>x.index));
+   s.sessions=s.sessions.filter((session,index)=>!remove.has(index));
    if(u.state==="invited"){u.subject=c.sub;u.state="active";delete u.email;delete u.inviteExpires}
    const token=gen(s,"session");s.sessions.push({tokenHash:env.hash(token),userId:u.userId,last:t,expires:t+absolute});
    return ok({user:own(u),session:token,expiresAt:t+absolute});
