@@ -1,0 +1,131 @@
+// P04 synthetic medical model; isolated from P03 storage and real authentication.
+// All actor IDs, cats, hospitals and records are fixtures. No persistence/network.
+function createMedical({uuid=()=>crypto.randomUUID(),now=()=>new Date().toISOString(),cats=[],hospitals=[]}={}){
+ const clone=x=>JSON.parse(JSON.stringify(x)),ok=data=>({ok:true,code:"OK",data}),no=code=>({ok:false,code});
+ const types=["medicine","examinationType","appointmentPurpose","examination","concern","appointment","membership","examinationPlan","calendarEvent","benefitUse","relation"];
+ const statuses=["unconfirmed","confirmed","in_progress","observing","resolved","unneeded"];
+ const knownCat=id=>cats.some(c=>c.id===id),knownHospital=id=>hospitals.find(h=>h.id===id);
+ const plain=o=>o&&typeof o==="object"&&!Array.isArray(o),exact=(o,k)=>plain(o)&&Object.keys(o).length===k.length&&k.every(x=>Object.hasOwn(o,x));
+ const str=(x,max=50000)=>typeof x==="string"&&x.length<=max,required=x=>str(x,200)&&!!x.trim();
+ const date=x=>typeof x==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(x)&&x.slice(0,4)!=="0000"&&!isNaN(Date.parse(x+"T00:00:00Z"))&&new Date(x+"T00:00:00Z").toISOString().slice(0,10)===x;
+ const time=x=>typeof x==="string"&&/^([01]\d|2[0-3]):[0-5]\d$/.test(x);
+ const partial=p=>exact(p,["value","precision","estimated"])&&typeof p.estimated==="boolean"&&(p.precision==="day"?date(p.value):p.precision==="month"?date(p.value+"-01"):p.precision==="year"?typeof p.value==="string"&&/^\d{4}$/.test(p.value)&&p.value!=="0000":p.precision==="unknown"&&p.value===null);
+ const day=value=>({value,precision:"day",estimated:false});
+ const rich=s=>({editorSchemaVersion:1,doc:{type:"doc",content:s.split("\n").map(t=>({type:"paragraph",content:t?[{type:"text",text:t}]:[]}))}});
+ const text=r=>r?.doc?.content?.map(p=>(p.content||[]).map(x=>x.text||"").join("")).join("\n")||"";
+ const unique=a=>Array.isArray(a)&&new Set(a).size===a.length;
+ const scope=(p,none=false)=>exact(p,["mode","catIds"])&&unique(p.catIds)&&p.catIds.every(knownCat)&&(p.mode==="selected"?p.catIds.length>0:p.catIds.length===0&&(p.mode==="all"||none&&p.mode==="none"));
+ const scopeIds=p=>p.mode==="all"?cats.map(c=>c.id):p.catIds;
+ const norm=x=>String(x??"").normalize("NFKC").toLowerCase();
+ const actorOK=a=>["fixture-admin","fixture-member"].includes(a);
+ let state={generation:0,records:Object.fromEntries(types.map(t=>[t,[]])),history:[],conflicts:[],ops:{}},fault=false;
+ const find=(s,t,id)=>s.records[t]?.find(x=>x.id===id&&!x.deletedAt);
+ const doctor=(h,p,old)=>{if(!exact(p,["kind","name"])||!["none","primary","other"].includes(p.kind)||!str(p.name,200))return undefined;if(p.kind==="none")return null;if(p.kind==="other")return {kind:"other",nameSnapshot:p.name.trim()||null};const n=old?.hospitalId===h.id&&old.doctor?.kind==="primary"?old.doctor.nameSnapshot:h.primaryDoctorName;if(!n)return undefined;return {kind:"primary",nameSnapshot:n}};
+ const hospitalSnapshot=(h,old)=>old?.hospitalId===h.id?old.hospitalNameSnapshot:h.name;
+ function fields(s,t,p,old){
+  if(["medicine","examinationType","appointmentPurpose"].includes(t)){
+   if(!exact(p,["name","memo"])||!required(p.name)||!str(p.memo))return null;
+   return {name:p.name.trim(),memo:rich(p.memo),rank:old?.rank??s.records[t].length,attachments:[]};
+  }
+  if(t==="examination"){
+   if(!exact(p,["catId","date","hospitalId","examinationTypeId","title","body"])||!knownCat(p.catId)||!date(p.date)||!str(p.title,200)||!str(p.body))return null;
+   const h=knownHospital(p.hospitalId),e=find(s,"examinationType",p.examinationTypeId);if(!h||!e)return null;
+   return {catId:p.catId,date:day(p.date),hospitalId:h.id,hospitalNameSnapshot:hospitalSnapshot(h,old),examinationTypeId:e.id,typeNameSnapshot:old?.examinationTypeId===e.id?old.typeNameSnapshot:e.name,title:p.title,body:rich(p.body),attachments:[]};
+  }
+  if(t==="concern"){
+   if(!exact(p,["scope","title","body","status","statusReason","lineSent"])||!scope(p.scope)||!required(p.title)||!str(p.body)||!statuses.includes(p.status)||!str(p.statusReason)||typeof p.lineSent!=="boolean")return null;
+   return {scope:clone(p.scope),title:p.title.trim(),body:rich(p.body),status:p.status,statusReason:p.statusReason,lineSent:p.lineSent,entries:old?.entries||[],attachments:[],lineAttachments:[]};
+  }
+  if(t==="appointment"){
+   if(!exact(p,["scope","hospitalId","date","time","doctor","purposeIds","purposeText","body"])||!scope(p.scope)||!date(p.date)||!time(p.time)||!unique(p.purposeIds)||!str(p.purposeText,200)||!str(p.body))return null;
+   const h=knownHospital(p.hospitalId);if(!h)return null;const d=doctor(h,p.doctor,old);if(d===undefined)return null;
+   const ps=p.purposeIds.map(id=>find(s,"appointmentPurpose",id));if(ps.some(x=>!x))return null;
+   return {scope:clone(p.scope),hospitalId:h.id,hospitalNameSnapshot:hospitalSnapshot(h,old),scheduled:{date:p.date,time:p.time,timeZone:"Asia/Tokyo"},doctor:d,purposes:ps.map(x=>old?.purposes?.find(y=>y.purposeId===x.id)||{purposeId:x.id,nameSnapshot:x.name}),purposeText:p.purposeText,body:rich(p.body),attachments:[]};
+  }
+  if(t==="examinationPlan"){
+   if(!exact(p,["catId","hospitalId","examinationTypeId","plannedDate","title","body"])||!knownCat(p.catId)||!partial(p.plannedDate)||!["day","month","unknown"].includes(p.plannedDate.precision)||!str(p.title,200)||!str(p.body)||!(p.hospitalId===null||knownHospital(p.hospitalId)))return null;
+   const e=find(s,"examinationType",p.examinationTypeId);if(!e)return null;
+   return {...p,typeNameSnapshot:old?.examinationTypeId===e.id?old.typeNameSnapshot:e.name,body:rich(p.body),attachments:[]};
+  }
+  if(t==="calendarEvent"){
+   if(!exact(p,["scope","title","eventDate","time","body"])||!scope(p.scope,true)||!required(p.title)||!date(p.eventDate)||!(p.time===null||time(p.time))||!str(p.body))return null;
+   return {...p,title:p.title.trim(),body:rich(p.body),attachments:[]};
+  }
+  if(t==="membership"){
+   if(!exact(p,["catId","hospitalId","courseName","joinedDate","renewalDate","expiryDate","feeYen","membershipNo","previousMembershipId","benefits","body"])||!knownCat(p.catId)||!str(p.courseName,200)||![p.joinedDate,p.renewalDate,p.expiryDate].every(x=>x===null||partial(x))||!(p.feeYen===null||Number.isSafeInteger(p.feeYen)&&p.feeYen>=0)||!str(p.membershipNo,200)||!str(p.body)||!Array.isArray(p.benefits)||p.benefits.length>100)return null;
+   const h=knownHospital(p.hospitalId);if(!h)return null;
+   const prev=p.previousMembershipId===null?null:find(s,"membership",p.previousMembershipId);if(p.previousMembershipId!==null&&(!prev||prev.catId!==p.catId||prev.id===old?.id||prev.hospitalId!==h.id))return null;
+   if(old&&old.previousMembershipId!==p.previousMembershipId)return null;
+   if(!old&&prev&&s.records.membership.some(x=>!x.deletedAt&&x.previousMembershipId===prev.id))return null;
+   if(p.benefits.some(b=>!exact(b,["id","name","examinationTypeId","allowedCount"])||!required(b.name)||!(b.examinationTypeId===null||find(s,"examinationType",b.examinationTypeId))||!Number.isSafeInteger(b.allowedCount)||b.allowedCount<1||!(b.id===null||old?.benefits.some(x=>x.id===b.id))))return null;
+   const ids=p.benefits.filter(b=>b.id!==null).map(b=>b.id);if(!unique(ids))return null;
+   if(old&&s.records.benefitUse.filter(u=>!u.deletedAt&&u.membershipId===old.id).some(u=>!ids.includes(u.benefitId)))return null;
+   if(old&&p.benefits.some(b=>b.id&&s.records.benefitUse.filter(u=>!u.deletedAt&&u.membershipId===old.id&&u.benefitId===b.id).length>b.allowedCount))return null;
+   const benefits=p.benefits.map(b=>({id:b.id||uuid(),examinationTypeId:b.examinationTypeId,nameSnapshot:b.name.trim(),allowedCount:b.allowedCount}));
+   return {...p,hospitalNameSnapshot:hospitalSnapshot(h,old),benefits,body:rich(p.body),attachments:[]};
+  }
+  return null;
+ }
+ function record(t,fields,old,actor,at){return {...fields,id:old?.id||uuid(),type:t,schemaVersion:1,revision:(old?.revision||0)+1,createdAt:old?.createdAt||at,createdBy:old?.createdBy||actor,updatedAt:at,updatedBy:actor,deletedAt:null,deletedBy:null,tagIds:old?.tagIds||[]}}
+ function apply(actor,op,request,fn){
+  if(!actorOK(actor))return no("UNAUTHENTICATED");if(typeof op!=="string"||!/^[A-Za-z0-9_-]{1,100}$/.test(op))return no("VALIDATION_ERROR");
+  const signature=JSON.stringify({actor,request});
+  if(Object.hasOwn(state.ops,op)){const x=state.ops[op];return x.signature===signature?clone(x.result):no("OPERATION_MISMATCH")}
+  const next=clone(state),r=fn(next,now());if(!r.ok&&r.code!=="CONFLICT")return r;
+  next.generation++;Object.defineProperty(next.ops,op,{value:{signature,result:r},enumerable:true,writable:true,configurable:true});
+  if(fault){fault=false;return no("WRITE_FAILED")}state=next;return clone(r);
+ }
+ function put(s,t,item,old,actor,at){s.records[t]=s.records[t].filter(x=>x.id!==item.id).concat(item);s.history.push({type:t,recordId:item.id,before:old?clone(old):null,after:clone(item),actor,at})}
+ function save(actor,req){
+  if(!exact(req,["type","id","revision","operationId","payload"])||!types.includes(req.type)||["benefitUse","relation"].includes(req.type)||!(req.id===null||typeof req.id==="string")||!Number.isSafeInteger(req.revision)||req.revision<0)return no("VALIDATION_ERROR");
+  return apply(actor,req.operationId,req,(s,at)=>{
+   const t=req.type,old=req.id===null?null:find(s,t,req.id);if(req.id!==null&&!old)return no("NOT_FOUND");if(!old&&req.revision!==0)return no("VALIDATION_ERROR");
+   const f=fields(s,t,req.payload,old);if(!f)return no("VALIDATION_ERROR");
+   if(old&&old.revision!==req.revision){const c={id:uuid(),type:t,recordId:old.id,current:clone(old),draft:clone(req.payload),actor,at};s.conflicts.push(c);return {ok:false,code:"CONFLICT",data:clone(c)}}
+   const item=record(t,f,old,actor,at);put(s,t,item,old,actor,at);return ok(item);
+  });
+ }
+ function appendConcern(actor,{operationId,id,revision,body,occurredAt}){
+  if(!str(body)||!body.trim()||!(occurredAt===null||date(occurredAt)))return no("VALIDATION_ERROR");
+  return apply(actor,operationId,{id,revision,body,occurredAt},(s,at)=>{
+   const old=find(s,"concern",id);if(!old)return no("NOT_FOUND");
+   if(old.revision!==revision){const c={id:uuid(),type:"concern",recordId:id,current:clone(old),draft:{body,occurredAt},actor,at};s.conflicts.push(c);return {ok:false,code:"CONFLICT",data:c}}
+   const item={...old,revision:old.revision+1,updatedAt:at,updatedBy:actor,entries:[...old.entries,{id:uuid(),body:rich(body),occurredAt,createdAt:at,createdBy:actor,updatedAt:at,updatedBy:actor,attachments:[]}]};
+   put(s,"concern",item,old,actor,at);return ok(item);
+  });
+ }
+ function useBenefits(actor,{operationId,membershipId,benefitIds,usedDate,memo=""}){
+  if(!unique(benefitIds)||!benefitIds.length||!date(usedDate)||!str(memo))return no("VALIDATION_ERROR");
+  return apply(actor,operationId,{membershipId,benefitIds,usedDate,memo},(s,at)=>{
+   const m=find(s,"membership",membershipId);if(!m)return no("NOT_FOUND");
+   if(benefitIds.some(id=>!m.benefits.some(b=>b.id===id)))return no("VALIDATION_ERROR");
+   if(benefitIds.some(id=>s.records.benefitUse.filter(u=>!u.deletedAt&&u.membershipId===m.id&&u.benefitId===id).length>=m.benefits.find(b=>b.id===id).allowedCount))return no("BENEFIT_LIMIT");
+   const rows=benefitIds.map(benefitId=>record("benefitUse",{membershipId,benefitId,usedDate,memo:rich(memo)},null,actor,at));
+   for(const r of rows)put(s,"benefitUse",r,null,actor,at);return ok(rows);
+  });
+ }
+ function list(t){return clone((state.records[t]||[]).filter(x=>!x.deletedAt))}
+ function remaining(id){const m=find(state,"membership",id);if(!m)return [];return m.benefits.map(b=>({...clone(b),usedCount:list("benefitUse").filter(x=>x.membershipId===id&&x.benefitId===b.id).length,remaining:b.allowedCount-list("benefitUse").filter(x=>x.membershipId===id&&x.benefitId===b.id).length}))}
+ function calendar(month,selected=[]){
+  if(typeof month!=="string"||!date(month+"-01")||!unique(selected)||selected.some(x=>!knownCat(x)))return [];
+  const rows=[...list("appointment").map(x=>({id:x.id,type:x.type,date:x.scheduled.date,time:x.scheduled.time,title:x.purposeText||x.purposes.map(p=>p.nameSnapshot).join("・")||x.hospitalNameSnapshot,catIds:scopeIds(x.scope)})),...list("examination").map(x=>({id:x.id,type:x.type,date:x.date.value,time:null,title:x.title||x.typeNameSnapshot,catIds:[x.catId]})),...list("calendarEvent").map(x=>({id:x.id,type:x.type,date:x.eventDate,time:x.time,title:x.title,catIds:scopeIds(x.scope)})),...list("examinationPlan").filter(x=>x.plannedDate.precision==="day").map(x=>({id:x.id,type:x.type,date:x.plannedDate.value,time:null,title:x.title||x.typeNameSnapshot,catIds:[x.catId]})),...list("membership").filter(x=>x.expiryDate?.precision==="day").map(x=>({id:x.id,type:x.type,date:x.expiryDate.value,time:null,title:(x.courseName||"会員")+" 期限",catIds:[x.catId]}))];
+  return rows.filter(x=>x.date.startsWith(month)&&(!selected.length||x.catIds.some(id=>selected.includes(id)))).sort((a,b)=>(a.date+(a.time||"")).localeCompare(b.date+(b.time||"")));
+ }
+ function search(t,q){return list(t).filter(x=>norm(q).trim().split(/\s+/).filter(Boolean).every(w=>norm([x.name,x.title,x.typeNameSnapshot,x.hospitalNameSnapshot,x.purposeText,x.courseName,text(x.body),text(x.memo),...(x.entries||[]).map(e=>text(e.body))].join(" ")).includes(w)))}
+ return {mode:"SYNTHETIC_ONLY",save,appendConcern,useBenefits,list,remaining,calendar,search,text,statuses,snapshot:()=>clone(state),failNext:()=>{fault=true}};
+}
+const fixtureCats=[{id:"cat-a",name:"ソラ",color:"#6b8975"},{id:"cat-b",name:"スミ",color:"#8794b2"},{id:"cat-c",name:"ムギ",color:"#ba865c"}];
+const fixtureHospitals=[{id:"hospital-a",name:"サンプル動物病院",primaryDoctorName:"サンプル先生"},{id:"hospital-b",name:"架空クリニック",primaryDoctorName:null}];
+function seedMedical(api){
+ const A="fixture-admin";let n=0;const add=(type,payload)=>{const r=api.save(A,{type,id:null,revision:0,operationId:"seed-"+ ++n,payload});if(!r.ok)throw Error(r.code);return r.data};
+ const sc={mode:"selected",catIds:["cat-a"]},pd=(value,precision="day")=>({value,precision,estimated:false});
+ const e=add("examinationType",{name:"血液検査",memo:"架空の検査種類"}),p=add("appointmentPurpose",{name:"定期診察",memo:""});add("medicine",{name:"サンプル薬",memo:"薬名マスタのみ"});
+ add("examination",{catId:"cat-a",date:"2026-12-01",hospitalId:"hospital-a",examinationTypeId:e.id,title:"定期検査（架空）",body:"結果のメモ（架空）"});
+ add("concern",{scope:sc,title:"食事の様子",body:"架空の観察メモ",status:"observing",statusReason:"",lineSent:false});
+ add("appointment",{scope:{mode:"selected",catIds:["cat-a","cat-c"]},hospitalId:"hospital-a",date:"2026-12-28",time:"14:05",doctor:{kind:"primary",name:""},purposeIds:[p.id],purposeText:"",body:"架空の予約"});
+ add("examinationPlan",{catId:"cat-c",hospitalId:null,examinationTypeId:e.id,plannedDate:pd("2027-01","month"),title:"次回検査",body:""});
+ add("membership",{catId:"cat-a",hospitalId:"hospital-a",courseName:"サンプル会員",joinedDate:pd("2026-01-01"),renewalDate:null,expiryDate:pd("2026-12-31"),feeYen:null,membershipNo:"",previousMembershipId:null,benefits:[{id:null,name:"血液検査",examinationTypeId:e.id,allowedCount:2},{id:null,name:"診察特典",examinationTypeId:null,allowedCount:1}],body:""});
+ add("calendarEvent",{scope:{mode:"none",catIds:[]},title:"自由予定（架空）",eventDate:"2026-12-25",time:null,body:""});
+ return {e,p};
+}
+export {createMedical,fixtureCats,fixtureHospitals,seedMedical};
