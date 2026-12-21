@@ -1,6 +1,6 @@
 import {mediaStore} from "./media.mjs?v=0.1.15";
 import {makeZip,readZip} from "./zip.mjs";
-import {createRetention} from "../p07/retention.mjs?v=0.1.19";
+import {createRetention} from "../p07/retention.mjs?v=0.1.30";
 import {createImportModel} from "../p09/import-model.mjs";
 const clone=x=>JSON.parse(JSON.stringify(x));
 function createMaintenance(data,{uuid=()=>crypto.randomUUID(),now=()=>new Date().toISOString(),digest=async b=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",b)),x=>x.toString(16).padStart(2,"0")).join(""),encode=s=>new TextEncoder().encode(s),decode=b=>new TextDecoder("utf-8",{fatal:true}).decode(b)}={}){
@@ -11,7 +11,7 @@ function createMaintenance(data,{uuid=()=>crypto.randomUUID(),now=()=>new Date()
   const retain=id=>{if(media.has(id))return;const bytes=mediaStore.bytes(id)||(["sample-photo","sample-pdf","sample-video"].includes(id)?encode("SYNTHETIC REFERENCE ONLY: "+id):null);if(!bytes)throw Error("UNSUPPORTED_MEDIA");media.set(id,{id,bytes})};
   const project=r=>{
    const attachmentIds=mediaIds(r);attachmentIds.forEach(retain);
-   const refs=[r.catId,r.hospitalId,r.examinationTypeId,r.folderId,r.parentId,r.previousMembershipId,r.membershipId,r.from?.id,r.to?.id,...(r.cats||[]).map(x=>x.catId),...(r.scope?.catIds||[]),...(r.tagIds||[]),...(r.purposes||[]).map(x=>x.purposeId),...(r.benefits||[]).map(x=>x.examinationTypeId)].filter(Boolean);
+   const refs=[r.catId,r.hospitalId,r.examinationTypeId,r.folderId,r.parentId,r.previousMembershipId,r.membershipId,r.from?.id,r.to?.id,r.type==="tagAssignment"?r.target?.id:null,...(r.cats||[]).map(x=>x.catId),...(r.scope?.catIds||[]),...(r.tagIds||[]),...(r.purposes||[]).map(x=>x.purposeId),...(r.benefits||[]).map(x=>x.examinationTypeId)].filter(Boolean);
    if(refs.some(id=>!ids.has(id)))throw Error("INVALID_REFERENCE");
    return {id:r.id,type:r.type,revision:r.revision,title:data.title(r)||data.names[r.type]||r.type,body:clone(r),attachmentIds,refs:[...new Set(refs)],deletedAt:r.deletedAt??null,deletedBy:r.deletedBy??null};
   };

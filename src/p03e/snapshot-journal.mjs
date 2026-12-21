@@ -1,6 +1,6 @@
 // Offline integration prototype. Trusted server-generated fixture snapshots ONLY.
 // No client endpoint, no auth/session state, no Drive calls, no real user records.
-const groups={domain:["cat","hospital","visit","chartNumber"],medical:["medicine","examinationType","appointmentPurpose","examination","concern","appointment","membership","examinationPlan","calendarEvent","benefitUse","relation"],notes:["folder","tag","template","note"]};
+const groups={domain:["cat","hospital","visit","chartNumber"],medical:["medicine","examinationType","appointmentPurpose","examination","concern","appointment","membership","examinationPlan","calendarEvent","benefitUse","relation"],notes:["folder","tag","template","note","tagAssignment"]};
 const clone=x=>JSON.parse(JSON.stringify(x)),plain=x=>!!x&&typeof x==="object"&&!Array.isArray(x),exact=(x,keys)=>plain(x)&&Object.keys(x).length===keys.length&&keys.every(k=>Object.hasOwn(x,k));
 const id=x=>typeof x==="string"&&/^[A-Za-z0-9_-]{1,100}$/.test(x),gen=x=>Number.isSafeInteger(x)&&x>=0,actors=["fixture-admin","fixture-member"],digest=x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
 function validateSnapshot(s,mediaIds=new Set()){
@@ -10,8 +10,9 @@ function validateSnapshot(s,mediaIds=new Set()){
  const nids=new Set();for(const a of actors){if(!plain(n.settings[a])||!Array.isArray(n.inbox[a]))throw Error("INTEGRITY_ERROR");for(const [k,p] of Object.entries(n.settings[a])){if(!exact(p,["app","push","leadMinutes"])||typeof p.app!=="boolean"||typeof p.push!=="boolean"||!gen(p.leadMinutes)||p.leadMinutes>525600)throw Error("INTEGRITY_ERROR")}for(const r of n.inbox[a]){if(!plain(r)||r.userId!==a||!id(r.id)||nids.has(r.id)||!id(r.kind)||!plain(r.delivery)||!Number.isFinite(Date.parse(r.createdAt))||r.readAt!==null&&!Number.isFinite(Date.parse(r.readAt)))throw Error("INTEGRITY_ERROR");nids.add(r.id)}}
  for(const [k,types] of Object.entries(groups)){
   const m=s[k],rows=k==="domain"?"shards":"records",ops=k==="domain"?"operations":"ops";
-  if(!exact(m,["generation",rows,"history","conflicts",ops,...(k==="notes"?["settings"]:[])])||!gen(m.generation)||!exact(m[rows],types)||!Array.isArray(m.history)||!Array.isArray(m.conflicts)||!plain(m[ops]))throw Error("INTEGRITY_ERROR");
+  if(!exact(m,["generation",rows,"history","conflicts",ops,...(k==="notes"?["settings"]:[])])||!gen(m.generation)||!(exact(m[rows],types)||k==="notes"&&exact(m[rows],types.filter(t=>t!=="tagAssignment")))||!Array.isArray(m.history)||!Array.isArray(m.conflicts)||!plain(m[ops]))throw Error("INTEGRITY_ERROR");
   for(const t of types){
+   if(k==="notes"&&t==="tagAssignment"&&!Object.hasOwn(m[rows],t))continue;
    if(!Array.isArray(m[rows][t]))throw Error("INTEGRITY_ERROR");
    for(const r of m[rows][t]){if(!plain(r)||r.type!==t||!id(r.id)||map.has(r.id)||!gen(r.revision)||r.revision<1||!actors.includes(r.createdBy)||!actors.includes(r.updatedBy))throw Error("INTEGRITY_ERROR");map.set(r.id,r)}
   }
@@ -20,9 +21,11 @@ function validateSnapshot(s,mediaIds=new Set()){
  if(!exact(s.notes.settings,actors))throw Error("INTEGRITY_ERROR");
  for(const a of actors){const p=s.notes.settings[a];if(!plain(p)||!gen(p.revision)||!plain(p.appearance)||!Array.isArray(p.favorites)||!Array.isArray(p.notePins))throw Error("INTEGRITY_ERROR")}
  const ref=(v,t)=>{if(v==null)return;if(!id(v)||!map.has(v)||t&&map.get(v).type!==t)throw Error("INVALID_REFERENCE")};
+ const assigned=new Set();
  for(const r of map.values()){
   ref(r.catId,"cat");ref(r.hospitalId,"hospital");ref(r.examinationTypeId,"examinationType");ref(r.folderId,"folder");ref(r.parentId,"folder");ref(r.previousMembershipId,"membership");ref(r.membershipId,"membership");
   for(const c of r.cats||[])ref(c.catId,"cat");for(const c of r.scope?.catIds||[])ref(c,"cat");for(const t of r.tagIds||[])ref(t,"tag");for(const p of r.purposes||[])ref(p.purposeId,"appointmentPurpose");for(const b of r.benefits||[])ref(b.examinationTypeId,"examinationType");
+  if(r.type==="tagAssignment"){if(!exact(r.target,["type","id"])||!["cat","visit","examination","concern","appointment","membership","examinationPlan","calendarEvent","medicine","hospital"].includes(r.target.type)||assigned.has(r.target.id)||!Array.isArray(r.tagIds)||new Set(r.tagIds).size!==r.tagIds.length)throw Error("INVALID_REFERENCE");ref(r.target.id,r.target.type);assigned.add(r.target.id);if(r.tagIds.some(id=>map.get(id)?.deletedAt))throw Error("INVALID_REFERENCE")}
   if(r.type==="relation"){if(!r.from||!r.to)throw Error("INVALID_REFERENCE");ref(r.from.id,r.from.type);ref(r.to.id,r.to.type)}
   if(r.type==="benefitUse"&&!map.get(r.membershipId)?.benefits.some(b=>b.id===r.benefitId))throw Error("INVALID_REFERENCE");
  }

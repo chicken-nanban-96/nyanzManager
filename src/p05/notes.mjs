@@ -17,7 +17,8 @@ function createNotes({uuid=()=>crypto.randomUUID(),now=()=>new Date().toISOStrin
  const homeKeys=["cats","appointments","concerns","booking","shortcuts","membership","recent"];
  const profileKeys=["basics","chart","photos","previous","next","concerns","shortcuts","recent","materials"];
  const defaultSettings=()=>({revision:1,bottomNav:["home","concerns","add","calendar","menu"],homeSections:homeKeys.map((key,rank)=>({key,visible:rank<5,rank})),profileSections:profileKeys.map((key,rank)=>({key,visible:true,rank})),recordFormats:{visit:"full",examination:"material"},startMode:"home",lastRoute:"home",appearance:{theme:"natural_simple",colorMode:"system",fontSize:"standard",bodyFontSize:"standard",density:"standard",thumbnailSize:"standard",dateFormat:"slash",weekday:true,relativeDate:true},favorites:[],notePins:[],searchHistory:[],savedSearches:[]});
- let state=initialState?clone(initialState):{generation:0,records:{folder:[],tag:[],template:[],note:[]},settings:Object.fromEntries(actors.map(a=>[a,defaultSettings()])),history:[],conflicts:[],ops:{}},fault=false;
+ let state=initialState?clone(initialState):{generation:0,records:{folder:[],tag:[],template:[],note:[],tagAssignment:[]},settings:Object.fromEntries(actors.map(a=>[a,defaultSettings()])),history:[],conflicts:[],ops:{}},fault=false;
+ if(!Object.hasOwn(state.records,"tagAssignment"))state.records.tagAssignment=[];
  const active=(s,t,id)=>s.records[t]?.find(r=>r.id===id&&!r.deletedAt);
  const refs=(s,target)=>exact(target,["type","id"])&&(target.type==="note"?!!active(s,"note",target.id):sharedRefs.some(x=>x.type===target.type&&x.id===target.id));
  const same=(a,b)=>a.type===b.type&&a.id===b.id;
@@ -73,10 +74,23 @@ function createNotes({uuid=()=>crypto.randomUUID(),now=()=>new Date().toISOStrin
    update(s,"folder",f,{deletedAt:at,deletedBy:actor},actor,at);return ok({id:f.id});
   });
  }
+ function tagAssignment(actor,target){if(!validActor(actor))return no("UNAUTHENTICATED");return ok(clone(state.records.tagAssignment.find(r=>same(r.target,target))||null))}
+ function setRecordTags(actor,req){
+  if(!exact(req,["operationId","revision","target","tagIds"])||!Number.isSafeInteger(req.revision)||req.revision<0||!unique(req.tagIds)||!req.target||req.target.type==="note"||!refs(state,req.target))return no("VALIDATION_ERROR");
+  return apply(actor,req.operationId,req,(s,at)=>{
+   if(req.tagIds.some(id=>!active(s,"tag",id)))return no("VALIDATION_ERROR");
+   const old=s.records.tagAssignment.find(r=>same(r.target,req.target));
+   if(req.revision!==(old?.revision??0))return no("STALE_REVISION");
+   const item=old?{...old,tagIds:clone(req.tagIds),revision:old.revision+1,updatedAt:at,updatedBy:actor}:{id:uuid(),type:"tagAssignment",schemaVersion:1,target:clone(req.target),tagIds:clone(req.tagIds),revision:1,createdAt:at,createdBy:actor,updatedAt:at,updatedBy:actor,deletedAt:null,deletedBy:null};
+   put(s,"tagAssignment",item,old,actor,at);return ok(item);
+  })
+ }
  function mergeTags(actor,req){
   if(!exact(req,["operationId","sourceId","targetId","sourceRevision","targetRevision"])||req.sourceId===req.targetId)return no("VALIDATION_ERROR");
   return apply(actor,req.operationId,req,(s,at)=>{
    const from=active(s,"tag",req.sourceId),to=active(s,"tag",req.targetId);if(!from||!to)return no("NOT_FOUND");if(from.revision!==req.sourceRevision||to.revision!==req.targetRevision)return no("STALE_REVISION");
+   if(s.records.tagAssignment.some(x=>x.tagIds.includes(from.id)&&!refs(s,x.target))||s.records.note.some(x=>x.deletedAt&&x.tagIds.includes(from.id)))return no("DEPENDENCY_EXISTS");
+   for(const x of s.records.tagAssignment.filter(x=>x.tagIds.includes(from.id)))update(s,"tagAssignment",x,{tagIds:[...new Set(x.tagIds.map(id=>id===from.id?to.id:id))]},actor,at);
    for(const n of [...s.records.note].filter(x=>!x.deletedAt&&x.tagIds.includes(from.id)))update(s,"note",n,{tagIds:[...new Set(n.tagIds.map(id=>id===from.id?to.id:id))]},actor,at);
    for(const p of Object.values(s.settings)){for(const q of p.savedSearches||[])q.filters.tagIds=[...new Set(q.filters.tagIds.map(id=>id===from.id?to.id:id))];p.revision++}update(s,"tag",from,{deletedAt:at,deletedBy:actor},actor,at);return ok({id:to.id});
   });
@@ -132,7 +146,7 @@ function createNotes({uuid=()=>crypto.randomUUID(),now=()=>new Date().toISOStrin
  function moveRecord(actor,req){
  if(!exact(req,["operationId","revision","type","id","direction"])||!["folder","note","tag","template"].includes(req.type)||![-1,1].includes(req.direction))return no("VALIDATION_ERROR");
  return apply(actor,req.operationId,req,(s,at)=>{const r=active(s,req.type,req.id);if(!r)return no("NOT_FOUND");if(r.revision!==req.revision)return no("STALE_REVISION");const a=s.records[req.type].filter(x=>!x.deletedAt&&(req.type!=="folder"||x.parentId===r.parentId)).sort((a,b)=>a.rank-b.rank||a.id.localeCompare(b.id)),i=a.findIndex(x=>x.id===r.id),j=i+req.direction;if(j<0||j>=a.length)return no("VALIDATION_ERROR");[a[i],a[j]]=[a[j],a[i]];a.forEach((x,k)=>{if(x.rank!==k)update(s,req.type,x,{rank:k},actor,at)});return ok({id:r.id})})}
- function removeTag(actor,req){if(!exact(req,["operationId","id","revision"]))return no("VALIDATION_ERROR");return apply(actor,req.operationId,req,(s,at)=>{const r=active(s,"tag",req.id);if(!r)return no("NOT_FOUND");if(r.revision!==req.revision)return no("STALE_REVISION");if(s.records.note.some(n=>n.deletedAt&&n.tagIds.includes(r.id)))return no("DEPENDENCY_EXISTS");for(const n of s.records.note.filter(x=>!x.deletedAt&&x.tagIds.includes(r.id)))update(s,"note",n,{tagIds:n.tagIds.filter(id=>id!==r.id)},actor,at);for(const p of Object.values(s.settings)){for(const q of p.savedSearches||[])q.filters.tagIds=q.filters.tagIds.filter(id=>id!==r.id);p.revision++}update(s,"tag",r,{deletedAt:at,deletedBy:actor},actor,at);return ok({id:r.id})})}
+ function removeTag(actor,req){if(!exact(req,["operationId","id","revision"]))return no("VALIDATION_ERROR");return apply(actor,req.operationId,req,(s,at)=>{const r=active(s,"tag",req.id);if(!r)return no("NOT_FOUND");if(r.revision!==req.revision)return no("STALE_REVISION");if(s.records.note.some(n=>n.deletedAt&&n.tagIds.includes(r.id))||s.records.tagAssignment.some(x=>x.tagIds.includes(r.id)&&!refs(s,x.target)))return no("DEPENDENCY_EXISTS");for(const x of s.records.tagAssignment.filter(x=>x.tagIds.includes(r.id)))update(s,"tagAssignment",x,{tagIds:x.tagIds.filter(id=>id!==r.id)},actor,at);for(const n of s.records.note.filter(x=>!x.deletedAt&&x.tagIds.includes(r.id)))update(s,"note",n,{tagIds:n.tagIds.filter(id=>id!==r.id)},actor,at);for(const p of Object.values(s.settings)){for(const q of p.savedSearches||[])q.filters.tagIds=q.filters.tagIds.filter(id=>id!==r.id);p.revision++}update(s,"tag",r,{deletedAt:at,deletedBy:actor},actor,at);return ok({id:r.id})})}
  function moveFavorite(actor,req){if(!exact(req,["operationId","revision","target","direction"])||![-1,1].includes(req.direction))return no("VALIDATION_ERROR");return apply(actor,req.operationId,req,s=>{const p=s.settings[actor];if(req.revision!==p.revision)return no("STALE_REVISION");if(!refs(s,req.target))return no("NOT_FOUND");const a=p.favorites,i=a.findIndex(x=>same(x.target,req.target)),j=i+req.direction;if(i<0||j<0||j>=a.length)return no("VALIDATION_ERROR");[a[i],a[j]]=[a[j],a[i]];a.forEach((x,k)=>x.rank=k);p.revision++;return ok(p)})}
  function query(actor,{keywords="",folderId,tagIds=[],catFilter=[],tagMode="all",sort="recent"}={}){
   if(!validActor(actor))return no("UNAUTHENTICATED");
@@ -145,6 +159,6 @@ function createNotes({uuid=()=>crypto.randomUUID(),now=()=>new Date().toISOStrin
   if(!exact(req,["operationId","revision","keywords"])||!str(req.keywords,1000)||!req.keywords.trim())return no("VALIDATION_ERROR");
   return apply(actor,req.operationId,req,(s,at)=>{const x=s.settings[actor];if(x.revision!==req.revision)return no("STALE_REVISION");x.searchHistory=[{keywords:req.keywords,filters:{},usedAt:at},...x.searchHistory.filter(y=>norm(y.keywords)!==norm(req.keywords))].slice(0,30);x.revision++;return ok(x)});
  }
- return {mode:"SYNTHETIC_ONLY",save,trashChange,list,removeFolder,mergeTags,duplicate,settings,changeSettings,mark,moveFavorite,moveRecord,removeTag,query,rememberSearch,text,snapshot:()=>clone(state),failNext:()=>{fault=true}};
+ return {mode:"SYNTHETIC_ONLY",save,trashChange,list,removeFolder,mergeTags,duplicate,settings,changeSettings,mark,moveFavorite,moveRecord,removeTag,tagAssignment,setRecordTags,query,rememberSearch,text,snapshot:()=>clone(state),failNext:()=>{fault=true}};
 }
 export {createNotes};
