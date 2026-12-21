@@ -61,11 +61,21 @@ function createP03({now=()=>new Date().toISOString(),uuid=()=>crypto.randomUUID(
   if(fault){fault=false;return fail("SIMULATED_WRITE_FAILURE")}
   state=next;return clone(result);
  }
+ function trashChange(req,restore=false){
+  if(!exact(req,["operationId","id","revision"])||!/^[A-Za-z0-9_-]{1,100}$/.test(req.operationId)||typeof req.id!=="string"||!Number.isSafeInteger(req.revision))return fail("VALIDATION_ERROR");
+  const signature=JSON.stringify({actor,trash:restore,req}),prior=Object.hasOwn(state.operations,req.operationId)?state.operations[req.operationId]:null;
+  if(prior)return prior.signature===signature?clone(prior.result):fail("OPERATION_MISMATCH");
+  const next=clone(state),old=get(next,"visit",req.id);if(!old||old.revision!==req.revision||!!old.deletedAt!==restore)return fail("STALE_REVISION");
+  if(restore&&(!active(next,"hospital",old.hospitalId)||old.cats.some(c=>!active(next,"cat",c.catId))))return fail("DEPENDENCY_MISSING");
+  const at=now(),item={...old,revision:old.revision+1,deletedAt:restore?null:at,deletedBy:restore?null:actor,updatedAt:at,updatedBy:actor};
+  next.shards.visit=next.shards.visit.map(r=>r.id===item.id?item:r);next.history.push({recordId:item.id,type:"visit",before:clone(old),after:clone(item),at,actor});next.generation++;
+  const result={ok:true,code:"OK",item};Object.defineProperty(next.operations,req.operationId,{value:{signature,result},enumerable:true,writable:true,configurable:true});if(fault){fault=false;return fail("SIMULATED_WRITE_FAILURE")}state=next;return clone(result)
+ }
  const list=type=>types.includes(type)?clone(state.shards[type].filter(alive)):[];
  const visits=(ids=[],q="")=>list("visit").filter(v=>(!ids.length||v.cats.some(c=>ids.includes(c.catId)))&&norm(q).trim().split(/\s+/).filter(Boolean).every(w=>norm([v.date.value,v.hospitalNameSnapshot,v.doctor?.nameSnapshot,text(v.commonBody),...v.cats.flatMap(c=>[get(state,"cat",c.catId)?.name,text(c.body)])].join(" ")).includes(w))).sort((a,b)=>b.date.value.localeCompare(a.date.value)||b.updatedAt.localeCompare(a.updatedAt)||b.id.localeCompare(a.id));
  const latest=id=>{for(const v of visits([id])){const c=v.cats.find(c=>c.catId===id);if(c.weightGrams!==null)return {date:v.date.value,weightGrams:c.weightGrams}}return null};
  const weight=s=>{s=norm(s).trim();if(!s)return null;if(!/^\d+(\.\d{1,3})?$/.test(s))throw Error("体重は小数第3位まで");const g=Math.round(Number(s)*1000);if(!Number.isSafeInteger(g)||g<=0)throw Error("体重は正の数値");return g};
- return {mode:"SYNTHETIC_MEMORY_ONLY",save,list,visits,latest,text,weight,partial,snapshot:()=>clone(state),failNext:()=>{fault=true}};
+ return {mode:"SYNTHETIC_MEMORY_ONLY",save,trashChange,list,visits,latest,text,weight,partial,snapshot:()=>clone(state),failNext:()=>{fault=true}};
 }
 function fixture(api){
  const add=(type,payload,n)=>{const r=api.save({operationId:"seed-"+n,type,id:null,revision:0,payload});if(!r.ok)throw Error(r.code);return r.item};

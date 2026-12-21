@@ -84,6 +84,14 @@ function createNotes({uuid=()=>crypto.randomUUID(),now=()=>new Date().toISOStrin
   if(!exact(req,["operationId","id","revision"]))return no("VALIDATION_ERROR");
   return apply(actor,req.operationId,req,(s,at)=>{const n=active(s,"note",req.id);if(!n)return no("NOT_FOUND");if(n.revision!==req.revision)return no("STALE_REVISION");const item={...clone(n),id:uuid(),revision:1,createdAt:at,updatedAt:at,createdBy:actor,updatedBy:actor,rank:s.records.note.length};put(s,"note",item,null,actor,at);return ok(item)});
  }
+ function trashChange(actor,req,restore=false){
+  if(!exact(req,["operationId","id","revision"])||typeof req.id!=="string"||!Number.isSafeInteger(req.revision))return no("VALIDATION_ERROR");
+  return apply(actor,req.operationId,{trash:restore,req},(s,at)=>{
+   const r=s.records.note.find(x=>x.id===req.id);if(!r||r.revision!==req.revision||!!r.deletedAt!==restore)return no("STALE_REVISION");
+   if(restore&&((r.folderId&&!active(s,"folder",r.folderId))||r.tagIds.some(id=>!active(s,"tag",id))||(r.scope.catIds||[]).some(id=>!catIds.includes(id))||(r.hospitalId&&!hospitalIds.includes(r.hospitalId))))return no("DEPENDENCY_MISSING");
+   const item={...r,revision:r.revision+1,deletedAt:restore?null:at,deletedBy:restore?null:actor,updatedAt:at,updatedBy:actor};put(s,"note",item,r,actor,at);return ok(item)
+  })
+ }
  function list(actor,type){return validActor(actor)&&Object.hasOwn(state.records,type)?ok(clone(state.records[type].filter(x=>!x.deletedAt))):no("FORBIDDEN")}
  function settings(actor){return validActor(actor)?ok(clone(state.settings[actor])):no("UNAUTHENTICATED")}
  function changeSettings(actor,req){
@@ -125,6 +133,6 @@ function createNotes({uuid=()=>crypto.randomUUID(),now=()=>new Date().toISOStrin
   if(!exact(req,["operationId","revision","keywords"])||!str(req.keywords,1000)||!req.keywords.trim())return no("VALIDATION_ERROR");
   return apply(actor,req.operationId,req,(s,at)=>{const x=s.settings[actor];if(x.revision!==req.revision)return no("STALE_REVISION");x.searchHistory=[{keywords:req.keywords,filters:{},usedAt:at},...x.searchHistory.filter(y=>norm(y.keywords)!==norm(req.keywords))].slice(0,30);x.revision++;return ok(x)});
  }
- return {mode:"SYNTHETIC_ONLY",save,list,removeFolder,mergeTags,duplicate,settings,changeSettings,mark,query,rememberSearch,text,snapshot:()=>clone(state),failNext:()=>{fault=true}};
+ return {mode:"SYNTHETIC_ONLY",save,trashChange,list,removeFolder,mergeTags,duplicate,settings,changeSettings,mark,query,rememberSearch,text,snapshot:()=>clone(state),failNext:()=>{fault=true}};
 }
 export {createNotes};
