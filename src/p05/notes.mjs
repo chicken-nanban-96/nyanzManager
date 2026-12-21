@@ -97,7 +97,7 @@ function createNotes({uuid=()=>crypto.randomUUID(),now=()=>new Date().toISOStrin
  function settings(actor){return validActor(actor)?ok(clone(state.settings[actor])):no("UNAUTHENTICATED")}
  function changeSettings(actor,req){
   if(!exact(req,["operationId","revision","patch"])||!obj(req.patch))return no("VALIDATION_ERROR");
-  const allowed=["bottomNav","homeSections","profileSections","recordFormats","startMode","lastRoute","appearance"];
+  const allowed=["bottomNav","homeSections","profileSections","recordFormats","startMode","lastRoute","appearance","savedSearches"];
   if(Object.keys(req.patch).some(k=>!allowed.includes(k)))return no("VALIDATION_ERROR");
   return apply(actor,req.operationId,req,(s)=>{
    const old=s.settings[actor];if(req.revision!==old.revision)return no("STALE_REVISION");
@@ -112,6 +112,10 @@ function createNotes({uuid=()=>crypto.randomUUID(),now=()=>new Date().toISOStrin
     const enums={theme:["natural_simple"],colorMode:["system","light","dark"],fontSize:["small","standard","large"],bodyFontSize:["small","standard","large"],density:["compact","standard","comfortable"],thumbnailSize:["small","standard","large"],dateFormat:["slash","hyphen"]};
     for(const [k,v] of Object.entries(a))if(enums[k]?!enums[k].includes(v):typeof v!=="boolean")return no("VALIDATION_ERROR");
    }
+   if(Object.hasOwn(p,"savedSearches")){
+    const a=p.savedSearches,keys=["hospitalId","from","to","type","tagIds"];
+    if(!Array.isArray(a)||a.length>30||!unique(a.map(x=>x?.id))||a.some(x=>!exact(x,["id","name","keywords","catIds","filters"])||!name(x.id)||!name(x.name)||!str(x.keywords,1000)||!unique(x.catIds)||x.catIds.some(id=>!catIds.includes(id))||!exact(x.filters,keys)||!str(x.filters.hospitalId,100)||x.filters.hospitalId&&!hospitalIds.includes(x.filters.hospitalId)||!str(x.filters.type,100)||!unique(x.filters.tagIds)||x.filters.tagIds.some(id=>!active(s,"tag",id))||!["from","to"].every(k=>x.filters[k]===""||typeof x.filters[k]==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(x.filters[k])&&Number.isFinite(Date.parse(x.filters[k]+"T00:00:00Z"))&&new Date(x.filters[k]+"T00:00:00Z").toISOString().slice(0,10)===x.filters[k])||x.filters.from&&x.filters.to&&x.filters.from>x.filters.to))return no("VALIDATION_ERROR");
+   }
    const next={...old,...clone(p),appearance:{...old.appearance,...p.appearance},revision:old.revision+1};s.settings[actor]=next;return ok(next);
   });
  }
@@ -125,17 +129,18 @@ function createNotes({uuid=()=>crypto.randomUUID(),now=()=>new Date().toISOStrin
    next.revision++;s.settings[actor]=next;return ok(next);
   });
  }
+ function moveFavorite(actor,req){if(!exact(req,["operationId","revision","target","direction"])||![-1,1].includes(req.direction))return no("VALIDATION_ERROR");return apply(actor,req.operationId,req,s=>{const p=s.settings[actor];if(req.revision!==p.revision)return no("STALE_REVISION");if(!refs(s,req.target))return no("NOT_FOUND");const a=p.favorites,i=a.findIndex(x=>same(x.target,req.target)),j=i+req.direction;if(i<0||j<0||j>=a.length)return no("VALIDATION_ERROR");[a[i],a[j]]=[a[j],a[i]];a.forEach((x,k)=>x.rank=k);p.revision++;return ok(p)})}
  function query(actor,{keywords="",folderId,tagIds=[],catFilter=[],tagMode="all"}={}){
   if(!validActor(actor))return no("UNAUTHENTICATED");
   if(!str(keywords,1000)||!unique(tagIds)||!unique(catFilter)||tagIds.some(x=>!active(state,"tag",x))||catFilter.some(x=>!catIds.includes(x))||!["all","any"].includes(tagMode)||!(folderId===undefined||folderId===null||active(state,"folder",folderId)))return no("VALIDATION_ERROR");
   const pins=state.settings[actor].notePins.map(x=>x.noteId);
   const rows=state.records.note.filter(n=>!n.deletedAt&&(folderId===undefined||n.folderId===folderId)&&(!tagIds.length||(tagMode==="all"?tagIds.every(x=>n.tagIds.includes(x)):tagIds.some(x=>n.tagIds.includes(x))))&&(!catFilter.length||n.scope.mode==="all"||n.scope.mode==="selected"&&catFilter.some(x=>n.scope.catIds.includes(x)))&&norm(keywords).trim().split(/\s+/).filter(Boolean).every(w=>norm([n.title,text(n.body),...n.tagIds.map(id=>active(state,"tag",id)?.name||"")].join(" ")).includes(w)));
-  return ok(clone(rows.sort((a,b)=>Number(pins.includes(b.id))-Number(pins.includes(a.id))||b.updatedAt.localeCompare(a.updatedAt)||a.rank-b.rank)));
+  return ok(clone(rows.sort((a,b)=>Number(pins.includes(b.id))-Number(pins.includes(a.id))||(pins.includes(a.id)&&pins.includes(b.id)?pins.indexOf(a.id)-pins.indexOf(b.id):0)||b.updatedAt.localeCompare(a.updatedAt)||a.rank-b.rank)));
  }
  function rememberSearch(actor,req){
   if(!exact(req,["operationId","revision","keywords"])||!str(req.keywords,1000)||!req.keywords.trim())return no("VALIDATION_ERROR");
   return apply(actor,req.operationId,req,(s,at)=>{const x=s.settings[actor];if(x.revision!==req.revision)return no("STALE_REVISION");x.searchHistory=[{keywords:req.keywords,filters:{},usedAt:at},...x.searchHistory.filter(y=>norm(y.keywords)!==norm(req.keywords))].slice(0,30);x.revision++;return ok(x)});
  }
- return {mode:"SYNTHETIC_ONLY",save,trashChange,list,removeFolder,mergeTags,duplicate,settings,changeSettings,mark,query,rememberSearch,text,snapshot:()=>clone(state),failNext:()=>{fault=true}};
+ return {mode:"SYNTHETIC_ONLY",save,trashChange,list,removeFolder,mergeTags,duplicate,settings,changeSettings,mark,moveFavorite,query,rememberSearch,text,snapshot:()=>clone(state),failNext:()=>{fault=true}};
 }
 export {createNotes};
