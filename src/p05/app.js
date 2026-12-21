@@ -1,0 +1,66 @@
+import {createNotes} from "./notes.mjs";
+import {notesChecks} from "./notes-checks.mjs";
+import {createNavigation,swipeStart,swipeBack} from "./navigation.js";
+const api=createNotes(),A="fixture-admin",B="fixture-member";let actor=A;
+const cats=[["cat-a","ソラ"],["cat-b","スミ"],["cat-c","ムギ"]];
+const id=()=>crypto.randomUUID(),add=(type,payload)=>api.save(A,{type,payload,id:null,revision:0,operationId:id()}).data;
+const f=add("folder",{name:"通院メモ",parentId:null}),t=add("tag",{name:"相談",color:null});
+add("note",{title:"サンプルメモ",scope:{mode:"all",catIds:[]},hospitalId:null,folderId:f.id,tagIds:[t.id],body:"架空のメモ\n\n相談したいこと"});
+add("template",{name:"相談メモ",body:"気になること：\n先生への質問："});
+const root=document.getElementById("app"),status=document.getElementById("status"),nav=document.getElementById("nav");
+const E=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const labels={home:"ホーム",notes:"自由メモ",folder:"フォルダ",tag:"タグ",template:"定型文",favorites:"お気に入り",settings:"設定",search:"検索",menu:"メニュー",add:"追加",concerns:"気になること",calendar:"カレンダー",visits:"診察",examinations:"検査",appointments:"予約",membership:"会員",medicine:"お薬",hospitals:"病院",tests:"開発試験"};
+const list=t=>api.list(actor,t).data,settings=()=>api.settings(actor).data;
+const btn=(s,a,k="",cls="")=>`<button type="button" data-act="${E(a)}" data-id="${E(k)}" class="${cls}">${E(s)}</button>`;
+const card=s=>`<section class="card">${s}</section>`,head=(s,b="")=>`<div class="row"><h1>${E(s)}</h1>${b}</div>`;
+const field=(l,n,v="")=>`<label>${E(l)}<input name="${E(n)}" value="${E(v)}"></label>`;
+const area=(l,n,v="")=>`<label>${E(l)}<textarea name="${E(n)}" rows="5">${E(v)}</textarea></label>`;
+const select=(l,n,vs,v)=>`<label>${E(l)}<select name="${E(n)}">${vs.map(([k,s])=>`<option value="${E(k)}" ${k===v?"selected":""}>${E(s)}</option>`).join("")}</select></label>`;
+const check=(s,n,v)=>`<label class="check"><input name="${E(n)}" type="checkbox" ${v?"checked":""}>${E(s)}</label>`;
+let route="home",rid="",dirty=false,notice="",nextNotice="",query="",folder="*",tags=[],tagMode="all",collapsed=false,editing=null,result=[];
+const view=()=>({route,id:rid,query,folder,tags:[...tags],tagMode,scroll:scrollY});
+const navigation=createNavigation({history,instance:id(),read:view,canLeave:()=>!dirty||confirm("未保存の入力を破棄しますか？"),show:v=>{route=v.route;rid=v.id||"";query=v.query||"";folder=v.folder??"*";tags=v.tags||[];tagMode=v.tagMode||"all";dirty=false;notice=nextNotice;nextNotice="";editing=null;render();scrollTo(0,v.scroll||0)}});
+history.scrollRestoration="manual";addEventListener("popstate",e=>navigation.pop(e.state));addEventListener("beforeunload",e=>{if(dirty){e.preventDefault();e.returnValue=""}});
+const go=(r,k="")=>{if(r!==route||k!==rid)navigation.go({...view(),route:r,id:k,scroll:0})};
+let touch=null;document.addEventListener("touchstart",e=>{touch=null;if(!navigation.canBack()||navigation.busy()||e.touches.length!==1||e.target.closest?.("input,textarea,select,button,[contenteditable]"))return;const t=e.touches[0];if(swipeStart(t.clientX,innerWidth))touch={x:t.clientX,y:t.clientY,at:Date.now(),claimed:false}},{passive:true});
+document.addEventListener("touchmove",e=>{if(!touch||e.touches.length!==1){touch=null;return}const t=e.touches[0],dx=t.clientX-touch.x,dy=t.clientY-touch.y;if(!touch.claimed&&(dx< -10||Math.abs(dy)>20&&Math.abs(dy)>dx)){touch=null;return}if(dx>15&&Math.abs(dy)<dx*.65&&e.cancelable){touch.claimed=true;e.preventDefault()}},{passive:false});
+document.addEventListener("touchend",e=>{const t=touch;touch=null;if(t?.claimed&&e.changedTouches.length===1&&swipeBack(e.changedTouches[0].clientX-t.x,e.changedTouches[0].clientY-t.y,Date.now()-t.at)){if(e.cancelable)e.preventDefault();navigation.back()}},{passive:false});document.addEventListener("touchcancel",()=>touch=null,{passive:true});
+function noteCard(n){const s=settings(),pin=s.notePins.some(x=>x.noteId===n.id),fav=s.favorites.some(x=>x.target.type==="note"&&x.target.id===n.id);return card(`<div class="row"><h2>${pin?"📌 ":""}${E(n.title||"タイトルなし")}</h2>${btn("編集","edit","note|"+n.id)}</div><p class="muted">${E(list("folder").find(x=>x.id===n.folderId)?.name||"未分類")}　${E(n.tagIds.map(k=>list("tag").find(x=>x.id===k)?.name||"").join("・"))}</p><p>${E(api.text(n.body))}</p><div class="chips">${btn(fav?"★ お気に入り":"☆ お気に入り","favorite",n.id)}${btn(pin?"ピン解除":"ピン留め","pin",n.id)}${btn("複製","duplicate",n.id)}</div>`)}
+function form(t,r){editing={type:t,id:r?.id||null,revision:r?.revision||0,operationId:id()};let s="";
+if(t==="note")s=field("タイトル（任意）","title",r?.title)+select("対象","mode",[["none","なし"],["all","全員"],["selected","選択"]],r?.scope.mode||"none")+cats.map(([k,n])=>check(n,"cat-"+k,r?.scope.catIds.includes(k))).join("")+select("病院","hospitalId",[["","なし"],["hospital-a","サンプル動物病院"]],r?.hospitalId||"")+select("フォルダ","folderId",[["","未分類"],...list("folder").map(x=>[x.id,x.name])],r?.folderId||"")+list("tag").map(x=>check(x.name,"tag-"+x.id,r?.tagIds.includes(x.id))).join("")+select("定型文","templateId",[["","選択"],...list("template").map(x=>[x.id,x.name])],"")+btn("本文に挿入","insert")+area("本文","body",api.text(r?.body));
+if(t==="folder")s=field("名前","name",r?.name)+select("親フォルダ","parentId",[["","なし"],...list("folder").filter(x=>x.id!==r?.id).map(x=>[x.id,x.name])],r?.parentId||"");
+if(t==="tag")s=field("名前","name",r?.name)+field("色（#RRGGBB・任意）","color",r?.color||"");
+if(t==="template")s=field("名前","name",r?.name)+area("本文","body",api.text(r?.body));
+return head(labels[t]+(r?"を編集":"を追加"))+card(`<form id="form">${s}<p id="error" class="error"></p><button type="submit" class="primary">保存</button> ${btn("戻る","back")}</form>`)}
+function render(){
+const s=settings();document.documentElement.dataset.mode=s.appearance.colorMode;document.documentElement.dataset.font=s.appearance.fontSize;nav.innerHTML=s.bottomNav.map(k=>`<button data-act="go" data-id="${E(k)}" ${route===k?'aria-current="page"':""}>${({home:"⌂",notes:"▤",menu:"☰",add:"＋",calendar:"▦",concerns:"♡"})[k]||"◇"}<span>${E(labels[k])}</span></button>`).join("");
+status.textContent=notice;let b="";
+if(route==="home")b=head("ホーム",btn("☆","go","favorites")+btn("検索","go","search"))+card("<p>この試作では自由メモと個人設定を操作できます。</p>"+btn("自由メモ","go","notes")+btn("個人設定","go","settings"))+s.homeSections.filter(x=>x.visible).sort((a,b)=>a.rank-b.rank).map(x=>card("<h2>"+E(({cats:"猫",appointments:"次回通院",concerns:"気になること",booking:"予約",shortcuts:"ショートカット",membership:"会員",recent:"最近の更新"})[x.key])+"</h2><p class='muted'>統合画面で接続予定</p>")).join("");
+if(route==="notes"||route==="search"){const q=api.query(actor,{keywords:query,folderId:folder==="*"?undefined:folder||null,tagIds:tags,tagMode}),rows=q.ok?q.data:[];b=head(labels[route],btn("＋ 新規","edit","note|","primary"))+card(`<input id="query" aria-label="検索" value="${E(query)}" placeholder="キーワード">${btn("検索","search")}<div class="chips">${btn("すべて","folder","*")}${btn("未分類","folder","")}${list("folder").map(x=>btn(x.name,"folder",x.id,folder===x.id?"primary":"")).join("")}</div>${btn(collapsed?"タグを表示":"タグを折りたたむ","collapse")}${collapsed?"":'<div class="chips">'+list("tag").map(x=>btn(x.name,"tag",x.id,tags.includes(x.id)?"primary":"")).join("")+btn(tagMode==="all"?"AND":"OR","tagmode")+"</div>"}<p class="muted">${rows.length}件</p>`)+rows.map(noteCard).join("")}
+if(route==="favorites")b=head("お気に入り")+list("note").filter(n=>s.favorites.some(x=>x.target.type==="note"&&x.target.id===n.id)).map(noteCard).join("");
+if(["folder","tag","template"].includes(route))b=head(labels[route],btn("＋ 新規","edit",route+"|","primary"))+list(route).map(x=>card("<h2>"+E(x.name)+"</h2>"+btn("編集","edit",route+"|"+x.id)+(route==="folder"?btn("フォルダを削除","remove",x.id):route==="tag"?btn("別タグへ統合","merge",x.id):"<p>"+E(api.text(x.body))+"</p>"))).join("");
+if(route==="merge"){const x=list("tag").find(x=>x.id===rid);editing={type:"merge",id:x.id,revision:x.revision,operationId:id()};b=head("タグの統合")+card(`<form id="form"><p>${E(x.name)} を統合します。</p>${select("統合先","target",list("tag").filter(y=>y.id!==x.id).map(y=>[y.id,y.name]),"")}<p id="error" class="error"></p><button type="submit" class="primary">統合</button></form>`)}
+if(route==="edit"){const [t,k]=rid.split("|");b=form(t,list(t).find(x=>x.id===k))}
+if(route==="settings"){editing={type:"settings",revision:s.revision,operationId:id()};const a=s.appearance,choices=["concerns","add","calendar","visits","examinations","notes","appointments","membership","medicine","hospitals","search"].map(k=>[k,labels[k]]);b=head("個人設定")+card(`<p>試験中の利用者：${actor===A?"管理者":"一般"}</p>${btn("架空利用者を切替","switch")}<form id="form">${select("明暗","mode",[["system","端末に合わせる"],["light","明るい"],["dark","暗い"]],a.colorMode)}${select("文字サイズ","font",[["small","小"],["standard","標準"],["large","大"]],a.fontSize)}${select("起動時","start",[["home","ホーム"],["resume","前回の画面（後続）"]],s.startMode)}<h2>下部メニュー</h2><p>ホーム・メニューは固定</p>${[1,2,3].map(i=>select("中央 "+i,"nav-"+i,choices,s.bottomNav[i])).join("")}<h2>ホーム表示</h2>${s.homeSections.map(x=>check(x.key,"home-"+x.key,x.visible)).join("")}<p id="error" class="error"></p><button type="submit" class="primary">設定を保存</button></form>`)}
+if(route==="menu"||route==="add")b=head(labels[route])+card(["notes","folder","tag","template","favorites","settings","tests"].map(k=>btn(labels[k],"go",k)).join(" "));
+if(route==="tests")b=head("開発試験")+card(btn("自動試験","tests")+ (result.length?"<p>"+result.filter(x=>x.ok).length+"/"+result.length+" 合格</p><pre>"+E(result.map(x=>(x.ok?"OK ":"NG ")+x.name).join("\n"))+"</pre>":""));
+root.innerHTML=(navigation.canBack()?'<div class="backline">'+btn("‹ 戻る","back","","back-button")+'</div>':"")+(b||head(labels[route]||"準備中")+card("別工程との統合後に操作可能"));
+}
+function fail(r){if(!r.ok)throw Error(r.code);return r.data}
+document.addEventListener("click",e=>{const b=e.target.closest("button");if(!b)return;const a=b.dataset.act,k=b.dataset.id||"";try{
+if(a==="go")go(k);else if(a==="back")navigation.back();else if(a==="edit"||a==="merge")go(a,k);else if(a==="folder"){folder=k;render()}else if(a==="tag"){tags=tags.includes(k)?tags.filter(x=>x!==k):[...tags,k];render()}else if(a==="tagmode"){tagMode=tagMode==="all"?"any":"all";render()}else if(a==="collapse"){collapsed=!collapsed;render()}else if(a==="search"){query=document.getElementById("query").value;if(query.trim())api.rememberSearch(actor,{operationId:id(),revision:settings().revision,keywords:query});render()}
+else if(a==="favorite"||a==="pin"){const s=settings(),enabled=a==="pin"?!s.notePins.some(x=>x.noteId===k):!s.favorites.some(x=>x.target.type==="note"&&x.target.id===k);fail(api.mark(actor,{operationId:id(),revision:s.revision,kind:a,target:{type:"note",id:k},enabled}));render()}
+else if(a==="duplicate"){const n=list("note").find(x=>x.id===k);fail(api.duplicate(actor,{operationId:id(),id:k,revision:n.revision}));render()}
+else if(a==="remove"){const f=list("folder").find(x=>x.id===k);if(confirm("メモは残し、フォルダだけ削除しますか？")){fail(api.removeFolder(actor,{operationId:id(),id:k,revision:f.revision}));if(folder===k)folder="*";render()}}
+else if(a==="insert"){const f=document.getElementById("form"),t=list("template").find(x=>x.id===f.elements.templateId.value);if(t){const a=f.elements.body,start=a.selectionStart,end=a.selectionEnd,text=api.text(t.body);a.setRangeText(text,start,end,"end");dirty=true;a.focus()}}
+else if(a==="switch"){if(dirty&&!confirm("未保存の設定を破棄しますか？"))return;actor=actor===A?B:A;dirty=false;notice="架空利用者を切り替えました";render()}
+else if(a==="tests"){result=notesChecks(createNotes);render()}
+}catch(err){status.textContent="要確認："+err.message}});
+for(const ev of ["input","change"])root.addEventListener(ev,e=>{if(e.target.closest("#form"))dirty=true});
+root.addEventListener("submit",e=>{if(e.target.id!=="form")return;e.preventDefault();const f=new FormData(e.target),v=k=>String(f.get(k)??""),t=editing.type;try{let r,p;
+if(t==="settings"){const s=settings();r=api.changeSettings(actor,{operationId:editing.operationId,revision:editing.revision,patch:{appearance:{colorMode:v("mode"),fontSize:v("font")},startMode:v("start"),bottomNav:["home",v("nav-1"),v("nav-2"),v("nav-3"),"menu"],homeSections:s.homeSections.map(x=>({...x,visible:f.has("home-"+x.key)}))}})}
+else if(t==="merge"){const target=list("tag").find(x=>x.id===v("target"));if(!target)throw Error("統合先を選択");r=api.mergeTags(actor,{operationId:editing.operationId,sourceId:editing.id,targetId:target.id,sourceRevision:editing.revision,targetRevision:target.revision});tags=tags.filter(x=>x!==editing.id)}
+else {if(t==="note")p={title:v("title"),scope:{mode:v("mode"),catIds:v("mode")==="selected"?cats.filter(([k])=>f.has("cat-"+k)).map(([k])=>k):[]},hospitalId:v("hospitalId")||null,folderId:v("folderId")||null,tagIds:list("tag").filter(x=>f.has("tag-"+x.id)).map(x=>x.id),body:v("body")};if(t==="folder")p={name:v("name"),parentId:v("parentId")||null};if(t==="tag")p={name:v("name"),color:v("color")||null};if(t==="template")p={name:v("name"),body:v("body")};r=api.save(actor,{...editing,payload:p})}
+fail(r);dirty=false;nextNotice="デモ保存 OK";navigation.replace({...view(),route:t==="note"?"notes":t==="merge"?"tag":t,id:"",scroll:0})
+}catch(err){document.getElementById("error").textContent=err.message==="VALIDATION_ERROR"?"入力内容を確認してください":err.message}});
+render();
