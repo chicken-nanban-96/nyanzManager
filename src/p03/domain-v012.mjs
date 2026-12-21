@@ -1,0 +1,77 @@
+// P03a synthetic-only model. No network, Drive, browser storage or production fallback.
+function createP03({now=()=>new Date().toISOString(),uuid=()=>crypto.randomUUID(),actor="fixture-admin",initialState=null}={}){
+ const clone=x=>JSON.parse(JSON.stringify(x)),types=["cat","hospital","visit"];
+ const date=s=>typeof s==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&!isNaN(Date.parse(s+"T00:00:00Z"))&&new Date(s+"T00:00:00Z").toISOString().slice(0,10)===s;
+ const partial=p=>{if(p===null)return true;if(!p||typeof p.estimated!=="boolean")return false;return p.precision==="unknown"?p.value===null:p.precision==="day"?date(p.value):p.precision==="month"?typeof p.value==="string"&&date(p.value+"-01"):p.precision==="year"?typeof p.value==="string"&&/^\d{4}$/.test(p.value)&&p.value!=="0000":false};
+ const plain=o=>o&&typeof o==="object"&&!Array.isArray(o);
+ const exact=(o,keys)=>plain(o)&&Object.keys(o).every(k=>keys.includes(k))&&keys.every(k=>Object.hasOwn(o,k));
+ const name=v=>typeof v==="string"&&v.trim().length>0&&v.length<=200;
+ const memo=v=>typeof v==="string"&&v.length<=50000;
+ const rich=s=>({editorSchemaVersion:1,doc:{type:"doc",content:s.split("\n").map(t=>({type:"paragraph",content:t?[{type:"text",text:t}]:[] }))}});
+ const text=r=>r?.doc?.content?.map(p=>(p.content||[]).map(x=>x.text||"").join("")).join("\n")||"";
+ const norm=s=>String(s??"").normalize("NFKC").toLowerCase();
+ const alive=r=>!r.deletedAt;
+ let state=initialState?clone(initialState):{generation:0,shards:{cat:[],hospital:[],visit:[]},history:[],conflicts:[],operations:{}},fault=false;
+ const get=(s,type,id)=>s.shards[type]?.find(r=>r.id===id);
+ const active=(s,type,id)=>{const r=get(s,type,id);return r&&alive(r)?r:null};
+ const fail=code=>({ok:false,code});
+ function validate(s,type,p,old){
+  if(type==="cat"){
+   if(!exact(p,["name","birth","arrival","death","memo"])||!name(p.name)||![p.birth,p.arrival,p.death].every(partial)||!memo(p.memo))return null;
+   return {...p,name:p.name.trim(),memo:rich(p.memo),color:old?.color||["#6b8975","#ba865c","#8794b2"][s.shards.cat.length%3],rank:old?.rank??s.shards.cat.length,photos:old?.photos||[],photoShape:old?.photoShape||"round"};
+  }
+  if(type==="hospital"){
+   if(!exact(p,["name","isPrimary","primaryDoctorName","memo"])||!name(p.name)||typeof p.isPrimary!=="boolean"||typeof p.primaryDoctorName!=="string"||p.primaryDoctorName.length>200||!memo(p.memo))return null;
+   return {...p,name:p.name.trim(),primaryDoctorName:p.primaryDoctorName.trim()||null,memo:rich(p.memo),attachments:[]};
+  }
+  if(type==="visit"){
+   if(!exact(p,["date","hospitalId","doctorKind","doctorName","cats","commonBody"])||!date(p.date)||!["primary","other","none"].includes(p.doctorKind)||typeof p.doctorName!=="string"||p.doctorName.length>200||!memo(p.commonBody)||!Array.isArray(p.cats)||p.cats.length===0||new Set(p.cats.map(c=>c?.catId)).size!==p.cats.length)return null;
+   const h=active(s,"hospital",p.hospitalId);if(!h)return null;
+   if(p.cats.some(c=>!exact(c,["catId","weightGrams","body"])||!active(s,"cat",c.catId)||!(c.weightGrams===null||Number.isSafeInteger(c.weightGrams)&&c.weightGrams>0)||!memo(c.body)))return null;
+   const doctor=p.doctorKind==="none"?null:{kind:p.doctorKind,nameSnapshot:p.doctorKind==="primary"?(old?.hospitalId===h.id&&old?.doctor?.kind==="primary"?old.doctor.nameSnapshot:h.primaryDoctorName):(p.doctorName.trim()||null)};
+   if(p.doctorKind==="primary"&&!doctor.nameSnapshot)return null;
+   return {date:{value:p.date,precision:"day",estimated:false},hospitalId:h.id,hospitalNameSnapshot:old?.hospitalId===h.id?old.hospitalNameSnapshot:h.name,doctor,cats:p.cats.map(c=>({...c,body:rich(c.body),attachments:[]})),commonBody:rich(p.commonBody),commonAttachments:[]};
+  }
+  return null;
+ }
+ function save(req){
+  if(!exact(req,["operationId","type","id","revision","payload"])||!types.includes(req.type)||typeof req.operationId!=="string"||!/^[a-zA-Z0-9_-]{1,100}$/.test(req.operationId)||!(req.id===null||typeof req.id==="string")||!Number.isSafeInteger(req.revision)||req.revision<0)return fail("VALIDATION_ERROR");
+  const signature=JSON.stringify({actor,req}),prior=Object.hasOwn(state.operations,req.operationId)?state.operations[req.operationId]:null;
+  if(Object.hasOwn(state.operations,req.operationId))return prior.signature===signature?clone(prior.result):fail("OPERATION_MISMATCH");
+  const next=clone(state),old=req.id===null?null:get(next,req.type,req.id);
+  if(req.id!==null&&(!old||!alive(old)))return fail("NOT_FOUND");
+  if(req.id===null&&req.revision!==0)return fail("VALIDATION_ERROR");
+  const fields=validate(next,req.type,req.payload,old);if(!fields)return fail("VALIDATION_ERROR");
+  const time=now();let result;
+  if(old&&old.revision!==req.revision){
+   const conflict={id:uuid(),type:req.type,recordId:old.id,baseRevision:req.revision,current:clone(old),draft:clone(req.payload),createdAt:time,createdBy:actor};
+   next.conflicts.push(conflict);result={ok:false,code:"CONFLICT",conflict};
+  }else{
+   const item={...fields,id:old?.id||uuid(),type:req.type,schemaVersion:1,revision:(old?.revision||0)+1,createdAt:old?.createdAt||time,createdBy:old?.createdBy||actor,updatedAt:time,updatedBy:actor,deletedAt:null,deletedBy:null,tagIds:old?.tagIds||[]};
+   if(old)next.history.push({recordId:old.id,type:req.type,before:clone(old),after:clone(item),at:time,actor});
+   next.shards[req.type]=next.shards[req.type].filter(r=>r.id!==item.id).concat(item);
+   if(req.type==="hospital"&&item.isPrimary)next.shards.hospital=next.shards.hospital.map(r=>{if(r.id===item.id||!r.isPrimary||!alive(r))return r;const changed={...r,isPrimary:false,revision:r.revision+1,updatedAt:time,updatedBy:actor};next.history.push({recordId:r.id,type:"hospital",before:clone(r),after:clone(changed),at:time,actor});return changed});
+   result={ok:true,code:"OK",item};
+  }
+  next.generation++;Object.defineProperty(next.operations,req.operationId,{value:{signature,result},enumerable:true,writable:true,configurable:true});
+  if(fault){fault=false;return fail("SIMULATED_WRITE_FAILURE")}
+  state=next;return clone(result);
+ }
+ const list=type=>types.includes(type)?clone(state.shards[type].filter(alive)):[];
+ const visits=(ids=[],q="")=>list("visit").filter(v=>(!ids.length||v.cats.some(c=>ids.includes(c.catId)))&&norm(q).trim().split(/\s+/).filter(Boolean).every(w=>norm([v.date.value,v.hospitalNameSnapshot,v.doctor?.nameSnapshot,text(v.commonBody),...v.cats.flatMap(c=>[get(state,"cat",c.catId)?.name,text(c.body)])].join(" ")).includes(w))).sort((a,b)=>b.date.value.localeCompare(a.date.value)||b.updatedAt.localeCompare(a.updatedAt)||b.id.localeCompare(a.id));
+ const latest=id=>{for(const v of visits([id])){const c=v.cats.find(c=>c.catId===id);if(c.weightGrams!==null)return {date:v.date.value,weightGrams:c.weightGrams}}return null};
+ const weight=s=>{s=norm(s).trim();if(!s)return null;if(!/^\d+(\.\d{1,3})?$/.test(s))throw Error("体重は小数第3位まで");const g=Math.round(Number(s)*1000);if(!Number.isSafeInteger(g)||g<=0)throw Error("体重は正の数値");return g};
+ return {mode:"SYNTHETIC_MEMORY_ONLY",save,list,visits,latest,text,weight,partial,snapshot:()=>clone(state),failNext:()=>{fault=true}};
+}
+function fixture(api){
+ const add=(type,payload,n)=>{const r=api.save({operationId:"seed-"+n,type,id:null,revision:0,payload});if(!r.ok)throw Error(r.code);return r.item};
+ const pd=(value,precision="day",estimated=false)=>({value,precision,estimated});
+ const a=add("cat",{name:"ソラ",birth:pd("2017","year",true),arrival:pd("2018-04","month"),death:null,memo:"架空のプロフィール"},1);
+ const b=add("cat",{name:"スミ",birth:null,arrival:null,death:pd("2025-06-10"),memo:"大切な思い出の記録（架空）"},2);
+ const c=add("cat",{name:"ムギ",birth:pd("2020-05-01"),arrival:null,death:null,memo:"架空のプロフィール"},3);
+ const h=add("hospital",{name:"サンプル動物病院",isPrimary:true,primaryDoctorName:"サンプル先生",memo:"架空の病院"},4);
+ add("visit",{date:"2026-12-01",hospitalId:h.id,doctorKind:"primary",doctorName:"",cats:[{catId:a.id,weightGrams:4300,body:"定期診察（架空）"},{catId:c.id,weightGrams:5100,body:"健康相談（架空）"}],commonBody:"2匹で受診"},5);
+ add("visit",{date:"2025-05-02",hospitalId:h.id,doctorKind:"other",doctorName:"",cats:[{catId:b.id,weightGrams:3900,body:"過去の診察（架空）"}],commonBody:""},6);
+ return {a,b,c,h};
+}
+export {createP03,fixture};
