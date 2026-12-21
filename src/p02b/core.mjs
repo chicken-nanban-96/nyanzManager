@@ -42,7 +42,7 @@ function createP02b(env){
    s.sessions=s.sessions.filter((session,index)=>!remove.has(index));
    if(u.state==="invited"){u.subject=c.sub;u.state="active";delete u.email;delete u.inviteExpires}
    const token=gen(s,"session");s.sessions.push({tokenHash:env.hash(token),userId:u.userId,last:t,expires:t+absolute});
-   return ok({user:own(u),session:token,expiresAt:t+absolute});
+   return ok({user:own(u),session:token,expiresAt:t+absolute,sessionPolicy:{version:"P02b-v0.3.1",ownActive:s.sessions.filter(x=>x.userId===u.userId).length,evicted:remove.size}});
   });
  }
  function authenticated(action,p,auth){

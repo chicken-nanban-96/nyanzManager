@@ -49,6 +49,7 @@ function testP02b(make,exchange){
  test("wrong nonce cannot evict existing sessions",()=>{const s=setup();for(let i=0;i<3;i++)s.login();const before=JSON.stringify(s.state.sessions);return !s.login({nonce:"wrong"}).ok&&JSON.stringify(s.state.sessions)===before});
  test("logout does not revoke other sessions",()=>{const s=setup(),a=s.login().data.session,b=s.login().data.session,m=s.login({sub:"sub-b"}).data.session;return s.req("session.logout",{},a).ok&&!s.req("session.me",{},a).ok&&s.req("session.me",{},b).ok&&s.req("session.me",{},m).ok});
  test("both users capped independently",()=>{const s=setup();for(let i=0;i<10;i++){s.shift(61);if(!s.login().ok||!s.login({sub:"sub-b"}).ok)return false}return s.state.sessions.length===6&&["a","b"].every(id=>s.state.sessions.filter(x=>x.userId===id).length===3)});
+ test("session policy evidence is own-only and reflects eviction",()=>{const s=setup();s.login({sub:"sub-b"});for(let i=0;i<3;i++)s.login();const r=s.login();return r.ok&&JSON.stringify(r.data.sessionPolicy)===JSON.stringify({version:"P02b-v0.3.1",ownActive:3,evicted:1})&&s.state.sessions.length===4});
  return out;
 }
 const r=testP02b(createP02b,directExchange);console.table(r);console.log(r.filter(x=>x.ok).length+"/"+r.length+" passed (mock transport/transaction/crypto; not GAS)");if(r.some(x=>!x.ok))process.exitCode=1;
