@@ -3,7 +3,7 @@
 // (login/revocation/logout) in any future server adapter; journal lock is separate.
 const plain=x=>!!x&&typeof x==="object"&&!Array.isArray(x),own=(x,k)=>Object.hasOwn(x,k),exact=(x,keys)=>plain(x)&&Object.keys(x).length===keys.length&&keys.every(k=>own(x,k));
 const id=x=>typeof x==="string"&&/^[A-Za-z0-9_-]{1,100}$/.test(x),revision=x=>Number.isSafeInteger(x)&&x>=0;
-const core=["cat","hospital","visit","chartNumber"],medical=["medicine","examinationType","appointmentPurpose","examination","concern","appointment","membership","examinationPlan","calendarEvent"],notes=["folder","tag","template","note"],types=[...core,...medical,...notes],actions=["record.list","record.get","record.create","record.update","settings.get","settings.update","operation.status"];
+const core=["cat","hospital","visit","chartNumber"],medical=["medicine","examinationType","appointmentPurpose","examination","concern","appointment","membership","examinationPlan","calendarEvent"],notes=["folder","tag","template","note"],types=[...core,...medical,...notes],actions=["record.list","record.get","record.create","record.update","settings.get","settings.update","operation.status","trash.list","trash.delete","trash.restore","relation.list","relation.link","relation.unlink","tags.get","tags.set","tags.merge","tags.remove","settings.mark","folder.remove","template.remove"];
 const ok=data=>({ok:true,code:"OK",data}),no=code=>({ok:false,code});
 const clone=x=>JSON.parse(JSON.stringify(x));
 function safe(x,depth=0){if(depth>40)return false;if(x===null||typeof x==="boolean")return true;if(typeof x==="number")return Number.isFinite(x);if(typeof x==="string")return x.length<=262144;if(Array.isArray(x))return x.length<=10000&&x.every(v=>safe(v,depth+1));return plain(x)&&Object.keys(x).length<=1000&&Object.keys(x).every(k=>!["__proto__","prototype","constructor"].includes(k)&&safe(x[k],depth+1))}
@@ -28,6 +28,52 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
     if(r.action==="record.get"){if(!exact(p,["target"])||!target(p.target))return no("VALIDATION_ERROR");const item=api.get(p.target.type,p.target.id);return item?ok({generation,item}):no("NOT_FOUND")}
     if(r.action==="settings.get"){if(!exact(p,[]))return no("VALIDATION_ERROR");return ok({generation,settings:api.settings()})}
     if(r.action==="operation.status"){if(!exact(p,["operationId"])||!id(p.operationId))return no("VALIDATION_ERROR");const prior=locate(s,p.operationId);return prior?.sig.actor===actor?ok({operationId:p.operationId,result:resultOf(prior.entry),generation}):no("NOT_FOUND")}
+    if(r.action==="trash.list"){if(!exact(p,[]))return no("VALIDATION_ERROR");return ok({generation,items:api.trash()})}
+    const ref=x=>exact(x,["type","id"])&&[...types,"benefitUse"].includes(x.type)&&id(x.id);
+    if(r.action==="relation.list"){if(!exact(p,["target"])||!ref(p.target))return no("VALIDATION_ERROR");const record=api.get(p.target.type,p.target.id);return record?ok({generation,items:api.relations(record)}):no("NOT_FOUND")}
+    if(r.action==="tags.get"){if(!exact(p,["target"])||!target(p.target)||!api.visible.includes(p.target.type))return no("VALIDATION_ERROR");const record=api.get(p.target.type,p.target.id);if(!record)return no("NOT_FOUND");return ok({generation,tagIds:api.recordTags(record),revision:record.type==="note"?record.revision:api.tagAssignment(record)?.revision??0})}
+    if(!["record.create","record.update","settings.update"].includes(r.action)){
+     if(!id(p.operationId))return no("VALIDATION_ERROR");
+     const rev=x=>revision(x)&&x>0,recordAt=(ref,revision)=>{const a=api.get(ref.type,ref.id);return a?{...a,revision}:null};
+     let kind,signature,run;
+     const op=p.operationId;
+     if(["trash.delete","trash.restore"].includes(r.action)){
+      if(!exact(p,["operationId","target","expectedRevision"])||!target(p.target)||!api.trashTypes.includes(p.target.type)||!rev(p.expectedRevision))return no("VALIDATION_ERROR");
+      const restore=r.action==="trash.restore",type=p.target.type,q={id:p.target.id,revision:p.expectedRevision,operationId:op};
+      kind=core.includes(type)?"domain":type==="note"?"notes":"medical";
+      signature=JSON.stringify(kind==="domain"?{actor,trash:restore,type,req:q}:{actor,request:{trash:restore,req:kind==="medical"?{...q,type}:q}});
+      run=()=>{const a=restore?api.trash().find(x=>x.type===type&&x.id===q.id):api.get(type,q.id);return a?api.trashChange({...a,revision:q.revision},restore,op):no("NOT_FOUND")};
+     }else if(r.action==="relation.link"){
+      if(!exact(p,["operationId","kind","from","to"])||!own(api.relationKinds,p.kind)||![p.from,p.to].every(x=>exact(x,["type","id","revision"])&&ref({type:x.type,id:x.id})&&rev(x.revision))||api.relationKinds[p.kind][0]!==p.from.type||api.relationKinds[p.kind][1]!==p.to.type)return no("VALIDATION_ERROR");
+      const from={type:p.from.type,id:p.from.id,revision:p.from.revision},to={type:p.to.type,id:p.to.id,revision:p.to.revision},req={operationId:op,kind:p.kind,from,to};
+      kind="medical";signature=JSON.stringify({actor,request:{link:req}});
+      run=()=>{const a=recordAt(from,from.revision),b=recordAt(to,to.revision);return a&&b?api.link(a,b,p.kind,op):no("NOT_FOUND")};
+     }else if(r.action==="relation.unlink"){
+      if(!exact(p,["operationId","id","expectedRevision"])||!id(p.id)||!rev(p.expectedRevision))return no("VALIDATION_ERROR");
+      kind="medical";const req={operationId:op,id:p.id,revision:p.expectedRevision};signature=JSON.stringify({actor,request:{unlink:req}});
+      run=()=>{const a=api.allRecords().find(x=>x.type==="relation"&&x.id===p.id&&!x.deletedAt);return a?api.unlink({...a,revision:p.expectedRevision},op):no("NOT_FOUND")};
+     }else if(r.action==="tags.set"){
+      if(!exact(p,["operationId","target","expectedRevision","tagIds"])||!target(p.target)||p.target.type==="note"||!api.visible.includes(p.target.type)||!revision(p.expectedRevision)||!Array.isArray(p.tagIds)||!p.tagIds.every(id)||new Set(p.tagIds).size!==p.tagIds.length)return no("VALIDATION_ERROR");
+      kind="notes";const req={operationId:op,revision:p.expectedRevision,target:{type:p.target.type,id:p.target.id},tagIds:p.tagIds};signature=JSON.stringify({actor,request:req});run=()=>api.setRecordTags(api.get(p.target.type,p.target.id),p.tagIds,p.expectedRevision,op);
+     }else if(r.action==="tags.merge"){
+      if(!exact(p,["operationId","sourceId","targetId","sourceRevision","targetRevision"])||!id(p.sourceId)||!id(p.targetId)||!rev(p.sourceRevision)||!rev(p.targetRevision)||p.sourceId===p.targetId)return no("VALIDATION_ERROR");
+      kind="notes";const req={sourceId:p.sourceId,targetId:p.targetId,sourceRevision:p.sourceRevision,targetRevision:p.targetRevision,operationId:op};signature=JSON.stringify({actor,request:req});
+      run=()=>api.mergeTags(recordAt({type:"tag",id:p.sourceId},p.sourceRevision),recordAt({type:"tag",id:p.targetId},p.targetRevision),op);
+     }else if(["tags.remove","folder.remove","template.remove"].includes(r.action)){
+      if(!exact(p,["operationId","id","expectedRevision"])||!id(p.id)||!rev(p.expectedRevision))return no("VALIDATION_ERROR");
+      const [type,method]=({"tags.remove":["tag","removeTag"],"folder.remove":["folder","removeFolder"],"template.remove":["template","removeTemplate"]})[r.action];
+      kind="notes";const req={id:p.id,revision:p.expectedRevision,operationId:op};signature=JSON.stringify({actor,request:req});run=()=>api[method](recordAt({type,id:p.id},p.expectedRevision),op);
+     }else if(r.action==="settings.mark"){
+      if(!exact(p,["operationId","expectedRevision","kind","target","enabled"])||!revision(p.expectedRevision)||!["favorite","pin"].includes(p.kind)||!target(p.target)||typeof p.enabled!=="boolean")return no("VALIDATION_ERROR");
+      kind="notes";const req={operationId:op,revision:p.expectedRevision,kind:p.kind,target:{type:p.target.type,id:p.target.id},enabled:p.enabled};signature=JSON.stringify({actor,request:req});run=()=>{const a=api.get(p.target.type,p.target.id);return a?api.setMark(a,p.kind,p.enabled,p.expectedRevision,op):no("NOT_FOUND")};
+     }else return no("NOT_IMPLEMENTED");
+     const prior=locate(s,op);
+     if(prior)return prior.kind===kind&&prior.entry.signature===signature?resultOf(prior.entry):no("OPERATION_MISMATCH");
+     const result=run();if(!result.ok)return no(result.code||"VALIDATION_ERROR");
+     const next=api.snapshot(),entry=locate(next,op);
+     if(!entry||entry.kind!==kind||entry.entry.signature!==signature)return no("INTEGRITY_ERROR");
+     const write=journal.commit(next,generation);return write.ok?resultOf(entry.entry):no(write.code||"MAINTENANCE");
+    }
     let req,kind,old=null;
     if(r.action==="settings.update"){
      if(!exact(p,["operationId","expectedRevision","patch"])||!id(p.operationId)||!revision(p.expectedRevision)||!plain(p.patch))return no("VALIDATION_ERROR");
