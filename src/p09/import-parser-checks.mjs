@@ -1,0 +1,32 @@
+function importChecks(path,inventory,scan,make){
+ const out=[];function test(name,fn){try{if(!fn())throw Error("assertion");out.push({name,ok:true})}catch(e){out.push({name,ok:false,error:e.message})}}
+ const entry=(path,byteSize=10,compressedBytes=10)=>({path,byteSize,compressedBytes,kind:"file",encrypted:false});
+ const sourceHash="a".repeat(64),raw="冒頭のメモ\r\n\r\n# 2026/12/01\r\nソラ 4.5kg\r\n![写真](Attachments/a.jpg)\r\n# 2026年12月2日？\nムギ\n![不足](Attachments/missing.pdf)\n",inv=inventory([entry("notes/record.md"),entry("notes/Attachments/a.jpg")]).data;
+ const parse=(extra={})=>scan({sourcePath:"notes/record.md",raw,inventory:inv,aliases:{ソラ:"cat-a",ムギ:"cat-c"},sourceHash,reviewedForSecrets:true,...extra});
+ const decision={kind:"unclassified",allowMissing:true,duplicateAcknowledged:false};
+ function setup(){let n=0;const j=make({uuid:()=>"id-"+ ++n}),c=parse().data.candidates,x=j.start({sourceHash,candidates:c});return {j,id:x.data.jobId,c}}
+ test("危険なパス拒否",()=>["../a","a/../b","/a","C:/a","a\\b","a//b","a/./b"].every(x=>path(x)===null));
+ test("Unicode正規化重複拒否",()=>inventory([entry("a/é"),entry("a/e\u0301")]).code==="AMBIGUOUS_PATH");
+ test("大小文字の曖昧な重複拒否",()=>inventory([entry("A.jpg"),entry("a.jpg")]).code==="AMBIGUOUS_PATH");
+ test("暗号化・symlink拒否",()=>!inventory([{...entry("a"),encrypted:true}]).ok&&!inventory([{...entry("b"),kind:"symlink"}]).ok);
+ test("展開容量と比率制限",()=>!inventory([entry("a",100000,1)],{maxRatio:100}).ok&&!inventory([entry("a",200,200)],{maxTotalBytes:100}).ok);
+ test("約1GBの目録は内容を読み込まず集計",()=>inventory(Array.from({length:1000},(_,i)=>entry("a/"+i,1024**2,1024**2))).data.totalBytes===1000*1024**2);
+ test("秘密区画レビュー必須",()=>parse({reviewedForSecrets:false}).code==="SECRET_REVIEW_REQUIRED");
+ test("原文・改行・順序を維持",()=>parse().data.candidates.map(x=>x.raw).join("")===raw);
+ test("冒頭は未整理・日付不明",()=>parse().data.candidates[0].date===null&&parse().data.candidates[0].flags.includes("DATE_REVIEW"));
+ test("猫・体重・添付位置候補",()=>{const c=parse().data.candidates[1];return c.date.value==="2026-12-01"&&c.catIds[0]==="cat-a"&&c.weights[0].grams===4500&&c.attachments[0].status==="found"&&raw.slice(c.attachments[0].offset,c.attachments[0].offset+c.attachments[0].length)===c.attachments[0].token});
+ test("疑問符・資料欠落を警告",()=>{const c=parse().data.candidates[2];return c.date.review&&c.flags.includes("ATTACHMENT_REVIEW")&&c.attachments[0].status==="missing"});
+ test("年なし日付は推測しない",()=>parse({raw:"# 12/1\n架空\n"}).data.candidates[0].date.precision==="unknown");
+ test("実在しない日付拒否",()=>parse({raw:"# 2025/02/29\n架空\n"}).data.candidates[0].date.value===null);
+ test("秘密除外区画を返さない",()=>{const r="除外対象\n# 2026/12/01\n架空\n";const x=parse({raw:r,excludedRanges:[{start:0,end:r.indexOf("#")}]});return x.ok&&!JSON.stringify(x).includes("除外対象")&&x.data.candidates[0].raw.startsWith("#")});
+ test("行途中の除外拒否",()=>parse({excludedRanges:[{start:1,end:4}]}).code==="INVALID_EXCLUSION");
+ test("リンクのパストラバーサル拒否",()=>parse({raw:"# 2026/12/01\n![x](%2e%2e/evil)\n"}).data.candidates[0].attachments[0].status==="unsafe");
+ test("同一ソースのジョブ再開",()=>{const s=setup();return s.j.start({sourceHash,candidates:s.c}).data.jobId===s.id});
+ test("未確認候補の取り込み拒否",()=>{const s=setup();return s.j.prepare(s.id,[s.c[0].key]).code==="REVIEW_REQUIRED"});
+ test("欠落許可を明示",()=>{const s=setup();return s.j.review(s.id,s.c[2].key,{...decision,allowMissing:false}).code==="MISSING_ATTACHMENT"});
+ test("再開時に同じ操作ID",()=>{const s=setup(),k=s.c[1].key;s.j.review(s.id,k,decision);const a=s.j.prepare(s.id,[k]),b=s.j.prepare(s.id,[k]);return a.data[0].operationId===b.data[0].operationId});
+ test("取り込み完了の冪等確認",()=>{const s=setup(),k=s.c[1].key;s.j.review(s.id,k,decision);const p=s.j.prepare(s.id,[k]).data[0];return s.j.acknowledge(s.id,k,p.operationId,"record1").ok&&s.j.acknowledge(s.id,k,p.operationId,"record1").ok&&s.j.acknowledge(s.id,k,p.operationId,"record2").code==="OPERATION_MISMATCH"});
+ test("同じ登録先への二重確認拒否",()=>{const s=setup(),keys=s.c.slice(0,2).map(c=>c.key);for(const k of keys)s.j.review(s.id,k,decision);const p=s.j.prepare(s.id,keys).data;s.j.acknowledge(s.id,keys[0],p[0].operationId,"record1");return s.j.acknowledge(s.id,keys[1],p[1].operationId,"record1").code==="DUPLICATE_DESTINATION"});
+ return out;
+}
+export {importChecks};
