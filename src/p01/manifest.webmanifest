@@ -1,0 +1,18 @@
+{
+  "id": "./",
+  "name": "Nyanz Manager P01 試験版",
+  "short_name": "Nyanz試験",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f7f6ef",
+  "theme_color": "#edf0e8",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
