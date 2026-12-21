@@ -1,0 +1,42 @@
+// Dedicated synthetic-only Drive port. No browser entry point. Never use an existing data root.
+function createDrivePort({properties,drive,lock,uuid,byteSize,ownerEmail,rootId,mode}){
+ const KEY={enable:"P03E_ENABLE",root:"P03E_ROOT_ID",head:"P03E_HEAD",auth:"P03E_AUTH",initialized:"P03E_INITIALIZED"};
+ const validId=x=>typeof x==="string"&&/^[A-Za-z0-9_-]{1,100}$/.test(x);
+ const guard=()=>{if(mode!=="SYNTHETIC_ONLY"||properties.get(KEY.enable)!=="SYNTHETIC_ONLY"||properties.get(KEY.root)!==rootId||!validId(rootId)||typeof ownerEmail!=="string"||!ownerEmail)throw Error("DISABLED")};
+ const privateOwned=o=>o&&o.owner===ownerEmail&&o.private===true&&Array.isArray(o.editors)&&!o.editors.length&&Array.isArray(o.viewers)&&!o.viewers.length;
+ let held=false,root=null;
+ function requireLock(){guard();if(!held)throw Error("LOCK_REQUIRED")}
+ function verifyRoot(){const r=drive.folder(rootId);if(!privateOwned(r)||r.id!==rootId||r.trashed||r.name!=="NyanzManager-P03e-SYNTHETIC")throw Error("UNSAFE_ROOT");return r}
+ function withLock(fn){guard();if(held||!lock.tryLock(3000))throw Error("BUSY");held=true;try{guard();root=verifyRoot();return fn()}finally{root=null;held=false;lock.releaseLock()}}
+ function checkFile(f,key){if(!privateOwned(f)||f.trashed||f.id!==key||f.mimeType!=="application/json"||!Array.isArray(f.parents)||f.parents.length!==1||f.parents[0]!==root.id||!/^p03e-[A-Za-z0-9_-]+\.json$/.test(f.name))throw Error("INTEGRITY_ERROR");return f}
+ function putBlob(value){requireLock();if(typeof value!=="string"||byteSize(value)>2*1024*1024)throw Error("SIZE_LIMIT");const id=uuid();if(!validId(id))throw Error("INTEGRITY_ERROR");const f=drive.createJson(root.id,"p03e-"+id+".json",value);if(!validId(f.id))throw Error("INTEGRITY_ERROR");checkFile(f,f.id);return f.id}
+ function getBlob(key){requireLock();if(!validId(key))throw Error("INTEGRITY_ERROR");const f=checkFile(drive.file(key),key);if(!Number.isSafeInteger(f.bytes)||f.bytes<0||f.bytes>2*1024*1024)throw Error("INTEGRITY_ERROR");const content=drive.readText(key);if(typeof content!=="string"||byteSize(content)!==f.bytes)throw Error("INTEGRITY_ERROR");return content}
+ function parse(key){const raw=properties.get(key);if(raw===null)return null;if(typeof raw!=="string"||byteSize(raw)>8000)throw Error("INTEGRITY_ERROR");try{return JSON.parse(raw)}catch{throw Error("INTEGRITY_ERROR")}}
+ function store(key,value){const text=JSON.stringify(value);if(byteSize(text)>8000)throw Error("SIZE_LIMIT");properties.set(key,text)}
+ function readHead(){requireLock();const h=parse(KEY.head);if(h===null&&properties.get(KEY.initialized)!==null)throw Error("INTEGRITY_ERROR");return h}
+ function writeHead(value){requireLock();if(!value||!Number.isSafeInteger(value.generation)||value.generation<0)throw Error("INTEGRITY_ERROR");
+ const old=readHead();if(old===null&&value.generation!==0||old!==null&&value.generation!==old.generation+1)throw Error("INTEGRITY_ERROR");
+ // Initialization marker first: if publication fails, stop rather than silently recreate.
+ if(old===null)properties.set(KEY.initialized,"YES");store(KEY.head,value)}
+ function readAuth(){requireLock();const s=parse(KEY.auth);if(!s)throw Error("INTEGRITY_ERROR");return s}
+ function writeAuth(s){requireLock();store(KEY.auth,s)}
+ return {withLock,putBlob,getBlob,readHead,writeHead,readAuth,writeAuth};
+}
+
+// GAS binding. Run only in a NEW manually configured test project. No doGet/doPost.
+function p03eGasDependencies_(){
+ const p=PropertiesService.getScriptProperties(),ownerEmail=Session.getEffectiveUser().getEmail();
+ const props={get:k=>p.getProperty(k),set:(k,v)=>p.setProperty(k,v)};
+ const email=u=>u?u.getEmail():"";
+ const meta=o=>({id:o.getId(),name:o.getName(),owner:email(o.getOwner()),private:o.getSharingAccess()===DriveApp.Access.PRIVATE,editors:o.getEditors().map(email).filter(x=>x!==ownerEmail),viewers:o.getViewers().map(email).filter(x=>x!==ownerEmail),trashed:o.isTrashed()});
+ const fileMeta=f=>{const parents=[],it=f.getParents();while(it.hasNext())parents.push(it.next().getId());return {...meta(f),parents,mimeType:f.getMimeType(),bytes:f.getSize()}};
+ const byteSize=s=>Utilities.newBlob(s,"application/json").getBytes().length;
+ const hex=s=>Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,s,Utilities.Charset.UTF_8).map(x=>(x&255).toString(16).padStart(2,"0")).join("");
+ const sessionHash=s=>Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,s,Utilities.Charset.UTF_8)).replace(/=+$/,"");
+ return {properties:props,ownerEmail,rootId:p.getProperty("P03E_ROOT_ID"),mode:p.getProperty("P03E_ENABLE"),lock:LockService.getScriptLock(),uuid:()=>Utilities.getUuid(),byteSize,hash:hex,sessionHash,now:()=>Math.floor(Date.now()/1000),drive:{
+ folder:id=>meta(DriveApp.getFolderById(id)),
+ file:id=>fileMeta(DriveApp.getFileById(id)),
+ createJson:(id,name,text)=>fileMeta(DriveApp.getFolderById(id).createFile(Utilities.newBlob(text,"application/json",name))),
+ readText:id=>DriveApp.getFileById(id).getBlob().getDataAsString("UTF-8")
+ }};
+}

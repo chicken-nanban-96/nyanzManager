@@ -1,4 +1,4 @@
-function createGateway({backend,makeDomain,hash,byteSize,uuid,now,mode}){
+function createGateway({backend,makeDomain,hash,sessionHash=hash,byteSize,uuid,now,mode}){
  if(mode!=="SYNTHETIC_ONLY")throw Error("DISABLED");
  const ok=data=>({ok:true,code:"OK",data}),no=code=>({ok:false,code}),own=(o,k)=>Object.prototype.hasOwnProperty.call(o,k);
  const plain=x=>x!==null&&typeof x==="object"&&!Array.isArray(x);
@@ -21,7 +21,7 @@ function createGateway({backend,makeDomain,hash,byteSize,uuid,now,mode}){
  function locked(fn){try{return backend.withLock(fn)}catch(e){return no(["BUSY","SIZE_LIMIT","INTEGRITY_ERROR","WRITE_FAILED"].includes(e.message)?e.message:"MAINTENANCE")}}
  function authenticate(token){if(typeof token!=="string"||!/^[A-Za-z0-9_-]{43}$/.test(token))return no("UNAUTHENTICATED");
  const t=now(),s=backend.readAuth();if(!plain(s)||!Array.isArray(s.sessions)||!Array.isArray(s.members)||!Number.isSafeInteger(t))return no("MAINTENANCE");
- const h=hash(token),sessions=s.sessions.filter(v=>v.tokenHash===h);if(sessions.length!==1)return no("SESSION_EXPIRED");const session=sessions[0];
+ const h=sessionHash(token),equal=(x,y)=>{if(typeof x!=="string"||typeof y!=="string"||x.length!==y.length)return false;let d=0;for(let i=0;i<x.length;i++)d|=x.charCodeAt(i)^y.charCodeAt(i);return d===0},sessions=s.sessions.filter(v=>equal(v.tokenHash,h));if(sessions.length!==1)return no("SESSION_EXPIRED");const session=sessions[0];
  if(!Number.isSafeInteger(session.last)||!Number.isSafeInteger(session.expires)||session.last>t||session.expires<=t||session.last+1800<=t)return no("SESSION_EXPIRED");
  const users=s.members.filter(u=>u.userId===session.userId);if(users.length!==1)return no("FORBIDDEN");const u=users[0];if(!id(u.userId)||u.state!=="active"||!["admin","member"].includes(u.role))return no("FORBIDDEN");
  // Refresh the same authoritative auth state under the same lock BEFORE record side effects.
