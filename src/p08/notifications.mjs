@@ -9,6 +9,7 @@ function createNotifications({members=["fixture-admin","fixture-member"],now=()=
  function getSettings(user){return settings.has(user)?ok(clone(settings.get(user))):fail("FORBIDDEN")}
  function set(user,kind,patch){if(!settings.has(user))return fail("FORBIDDEN");if(!has(kinds,kind)||!patch||typeof patch!=="object"||Array.isArray(patch)||Object.keys(patch).some(k=>!["app","push","leadMinutes"].includes(k)))return fail("INVALID_SETTING");
  const next={...settings.get(user)[kind],...patch};if(typeof next.app!=="boolean"||typeof next.push!=="boolean"||!Number.isInteger(next.leadMinutes)||next.leadMinutes<0||next.leadMinutes>525600||(!timed.has(kind)&&next.leadMinutes!==0))return fail("INVALID_SETTING");settings.get(user)[kind]=next;return ok(clone(next))}
+ function setMany(user,patches){if(!settings.has(user))return fail("FORBIDDEN");if(!patches||typeof patches!=="object"||Array.isArray(patches)||Object.keys(patches).some(k=>!has(kinds,k)))return fail("INVALID_SETTING");const before=clone(settings.get(user));for(const [k,p] of Object.entries(patches)){const r=set(user,k,p);if(!r.ok){settings.set(user,before);return r}}return getSettings(user)}
  function reset(user){if(!settings.has(user))return fail("FORBIDDEN");settings.set(user,defaults());return getSettings(user)}
  // Internal scheduler only. Input is synthetic, already-authorized event candidates.
  function generate(events){if(!Array.isArray(events))return fail("INVALID_EVENTS");const t=now();if(!Number.isFinite(t))return fail("INVALID_TIME");
@@ -20,7 +21,7 @@ function createNotifications({members=["fixture-admin","fixture-member"],now=()=
  function list(user,unreadOnly=false){if(!inbox.has(user))return fail("FORBIDDEN");const all=[...inbox.get(user).values()].filter(n=>n.delivery.appState==="available");return ok({items:clone(all.filter(n=>!unreadOnly||!n.readAt).reverse()),unreadCount:all.filter(n=>!n.readAt).length})}
  function mark(user,id){if(!inbox.has(user))return fail("FORBIDDEN");const n=[...inbox.get(user).values()].find(n=>n.id===id&&n.delivery.appState==="available");if(!n)return fail("NOT_FOUND");n.readAt??=new Date(now()).toISOString();return ok(clone(n))}
  function markAll(user){if(!inbox.has(user))return fail("FORBIDDEN");for(const n of inbox.get(user).values())if(n.delivery.appState==="available")n.readAt??=new Date(now()).toISOString();return list(user)}
- return {getSettings,set,reset,generate,list,mark,markAll};
+ return {getSettings,set,setMany,reset,generate,list,mark,markAll};
 }
 
 function calendarIcs({id,title,start,end,allDay=false,stamp="2026-12-21T00:00:00Z"}){
