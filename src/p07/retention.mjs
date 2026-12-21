@@ -12,11 +12,14 @@ function createRetention({uuid=()=>crypto.randomUUID(),now=()=>new Date().toISOS
  let state={generation:0,records:[],history:[],conflicts:[],settings:{},ops:{}},originals=new Map(),busy=false,fault=false;
  const target=(s,x)=>s.records.find(r=>r.id===x);
  const validRecord=r=>exact(r,["id","type","revision","title","body","attachmentIds","refs","deletedAt","deletedBy"])&&id(r.id)&&types.includes(r.type)&&Number.isSafeInteger(r.revision)&&r.revision>0&&typeof r.title==="string"&&safe(r.body)&&Array.isArray(r.attachmentIds)&&r.attachmentIds.every(id)&&new Set(r.attachmentIds).size===r.attachmentIds.length&&Array.isArray(r.refs)&&r.refs.every(id)&&new Set(r.refs).size===r.refs.length&&(r.deletedAt===null?r.deletedBy===null:typeof r.deletedAt==="string"&&actorOK(r.deletedBy));
- async function seed(records,media=[],settings={},conflicts=[]){
-  if(state.generation||!Array.isArray(records)||!records.every(validRecord)||new Set(records.map(r=>r.id)).size!==records.length||!safe(settings)||!safe(conflicts))return no("VALIDATION_ERROR");
+ function archiveMedia(value){const out=new Set();function walk(x){if(!x||typeof x!=="object")return;if(typeof x.attachmentId==="string")out.add(x.attachmentId);if(Array.isArray(x.attachmentIds))for(const id of x.attachmentIds)out.add(id);for(const v of Object.values(x))walk(v)}walk(value);return [...out]}
+ function validHistory(history,records){return Array.isArray(history)&&history.every(h=>obj(h)&&id(h.recordId)&&records.some(r=>r.id===h.recordId)&&[h.before,h.after].every(r=>r===null||validRecord(r)&&r.id===h.recordId)&&!!h.after&&safe(h))}
+ async function seed(records,media=[],settings={},conflicts=[],history=[]){
+  if(state.generation||!Array.isArray(records)||!records.every(validRecord)||new Set(records.map(r=>r.id)).size!==records.length||!safe(settings)||!Array.isArray(conflicts)||!safe(conflicts)||!validHistory(history,records))return no("VALIDATION_ERROR");
   const m=new Map();for(const x of media){if(!id(x.id)||m.has(x.id)||!(x.bytes instanceof Uint8Array)||!x.bytes.length)return no("VALIDATION_ERROR");m.set(x.id,{id:x.id,bytes:new Uint8Array(x.bytes),sha256:await hash(x.bytes)})}
   if(records.some(r=>r.attachmentIds.some(x=>!m.has(x))||r.refs.some(x=>!records.some(y=>y.id===x))))return no("INVALID_REFERENCE");
-  originals=m;state={generation:1,records:clone(records),history:[],conflicts:clone(conflicts),settings:clone(settings),ops:{}};return ok({generation:1})
+  if(archiveMedia([history,conflicts]).some(x=>!m.has(x)))return no("INVALID_REFERENCE");
+  originals=m;state={generation:1,records:clone(records),history:clone(history),conflicts:clone(conflicts),settings:clone(settings),ops:{}};return ok({generation:1})
  }
  function change(actor,req,kind){
   if(!actorOK(actor))return no("UNAUTHENTICATED");
@@ -61,6 +64,7 @@ function createRetention({uuid=()=>crypto.randomUUID(),now=()=>new Date().toISOS
    const parsed=Object.fromEntries(fixed.map(p=>[p.slice(5,-5),JSON.parse(decode(e.get(p)))]));
    if(!safe(parsed)||!Array.isArray(parsed.records)||!parsed.records.every(validRecord)||new Set(parsed.records.map(x=>x.id)).size!==parsed.records.length||!Array.isArray(parsed.history)||!Array.isArray(parsed.conflicts)||!obj(parsed.settings))return no("INVALID_BACKUP");
    if(parsed.records.some(r=>r.refs.some(x=>!parsed.records.some(y=>y.id===x))||r.attachmentIds.some(x=>!e.has("media/"+x+".bin"))))return no("INVALID_REFERENCE");
+   if(!validHistory(parsed.history,parsed.records)||archiveMedia([parsed.history,parsed.conflicts]).some(x=>!e.has("media/"+x+".bin")))return no("INVALID_REFERENCE");
    return ok({parsed,manifest:clone(m)});
   }catch{return no("INVALID_BACKUP")}
  }
@@ -75,7 +79,7 @@ function createRetention({uuid=()=>crypto.randomUUID(),now=()=>new Date().toISOS
   if(actor!==A)return no("FORBIDDEN");if(busy)return no("BUSY");busy=true;
   try{const p=await previewRestore(actor,bundle,selection);if(!p.ok)return p;if(expectedGeneration!==state.generation)return no("STALE_GENERATION");if(!p.data.canRestore)return no("COLLISION");
    const v=await verify(bundle);if(!v.ok)return v;const data=v.data.parsed,rows=data.records.filter(r=>p.data.selected.includes(r.id)),next=clone(state),media=new Map(originals);
-   const needed=new Set(rows.flatMap(r=>r.attachmentIds));if(selection===null)for(const k of bundle.entries.keys())if(k.startsWith("media/"))needed.add(k.slice(6,-4));
+   const needed=new Set([...rows.flatMap(r=>r.attachmentIds),...archiveMedia([data.history.filter(h=>p.data.selected.includes(h.recordId)),data.conflicts.filter(h=>p.data.selected.includes(h.recordId))])]);if(selection===null)for(const k of bundle.entries.keys())if(k.startsWith("media/"))needed.add(k.slice(6,-4));
    for(const id of needed){const b=bundle.entries.get("media/"+id+".bin"),h=await hash(b),old=media.get(id);if(old&&old.sha256!==h)return no("COLLISION");media.set(id,{id,bytes:new Uint8Array(b),sha256:h})}
    next.records.push(...clone(rows));if(selection===null){if(state.records.length||state.history.length||state.conflicts.length||Object.keys(state.settings).length)return no("FULL_RESTORE_REQUIRES_EMPTY");next.history=clone(data.history);next.conflicts=clone(data.conflicts);next.settings=clone(data.settings)}
    else{next.history.push(...clone(data.history.filter(h=>p.data.selected.includes(h.recordId))));next.conflicts.push(...clone(data.conflicts.filter(h=>p.data.selected.includes(h.recordId))))}
