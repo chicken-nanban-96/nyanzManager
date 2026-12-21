@@ -1,0 +1,35 @@
+import {generateKeyPairSync,sign} from 'node:crypto';
+import assert from 'node:assert/strict';
+import {createAuth} from './auth-core.mjs';
+import {random,digest,equal,referenceVerifier} from './reference-verifier.mjs';
+const pair=generateKeyPairSync('rsa',{modulusLength:2048}), rogue=generateKeyPairSync('rsa',{modulusLength:2048});
+const clientId='synthetic-client-id', base=1800000000, results=[];
+const members={clientId,list:[{userId:'demo-admin',displayName:'Admin fixture',role:'admin',state:'active',subject:'sub-a',email:'',theme:'sage'},{userId:'demo-member',displayName:'Member fixture',role:'member',state:'active',subject:'sub-b',email:'',theme:'dark'},{userId:'demo-invite',displayName:'Invited fixture',role:'member',state:'invited',email:'fixture-invite@gmail.com',inviteExpires:base+600,theme:'light'}]};
+const verifyAssertion=referenceVerifier([{kid:'trusted',pem:pair.publicKey.export({type:'spki',format:'pem'})}]);
+const encode=x=>Buffer.from(JSON.stringify(x)).toString('base64url');
+const jwt=(p,h={alg:'RS256',kid:'trusted',typ:'JWT'},key=pair.privateKey)=>{const x=encode(h)+'.'+encode(p);return x+'.'+sign('RSA-SHA256',Buffer.from(x),key).toString('base64url')};
+function setup(){let t=base;const a=createAuth({verifyAssertion,random,digest,equal,now:()=>t,members});const shift=n=>t+=n;
+ const prepare=(over={},header,key)=>{const proof=random(),r=a.challenge(digest(proof));assert(r.ok);const c=r.data;const claims={iss:'https://accounts.google.com',aud:clientId,iat:t,exp:t+3600,sub:'sub-a',nonce:c.nonce,email:'fixture-admin@gmail.com',email_verified:true,...over};return {challengeId:c.challengeId,proof,idToken:jwt(claims,header,key)}};
+ const login=async(over={})=>{const r=await a.login(prepare(over));assert(r.ok,JSON.stringify(r));return r.data.session};return {a,shift,prepare,login}}
+async function test(name,fn){try{await fn();results.push({name,ok:true})}catch(e){results.push({name,ok:false,error:e.message})}}
+const reject=async (s,p)=>assert.equal((await s.a.login(p)).ok,false);
+await test('valid RSA signature and admin login',async()=>{const s=setup();assert.equal(s.a.request({action:'session.me',auth:await s.login()}).data.user.role,'admin')});
+await test('forged signature',async()=>{const s=setup();await reject(s,s.prepare({},undefined,rogue.privateKey))});
+await test('tampered payload',async()=>{const s=setup(),p=s.prepare();const [h,,sig]=p.idToken.split('.');p.idToken=h+'.'+encode({sub:'evil'})+'.'+sig;await reject(s,p)});
+for(const [name,over] of [['wrong audience',{aud:'other'}],['multiple audience',{aud:[clientId,'other']}],['wrong azp',{azp:'other'}],['wrong issuer',{iss:'https://example.invalid'}],['expired',{exp:base-1}],['future iat',{iat:base+120}],['missing sub',{sub:''}],['unverified email',{email_verified:false}],['wrong nonce',{nonce:'wrong'}],['unknown subject',{sub:'unknown'}]])await test(name,async()=>{const s=setup();await reject(s,s.prepare(over))});
+for(const [name,h] of [['alg none',{alg:'none',kid:'trusted'}],['unknown key',{alg:'RS256',kid:'other'}],['external key URL',{alg:'RS256',kid:'trusted',jku:'https://example.invalid'}]])await test(name,async()=>{const s=setup();await reject(s,s.prepare({},h))});
+await test('proof mismatch',async()=>{const s=setup();await reject(s,{...s.prepare(),proof:random()})});
+await test('expired challenge',async()=>{const s=setup(),p=s.prepare();s.shift(301);await reject(s,p)});
+await test('one-time challenge replay',async()=>{const s=setup(),p=s.prepare();assert((await s.a.login(p)).ok);await reject(s,p)});
+await test('concurrent replay',async()=>{const s=setup(),p=s.prepare();assert.equal((await Promise.all([s.a.login(p),s.a.login(p)])).filter(r=>r.ok).length,1)});
+await test('invite binds once to subject',async()=>{const s=setup(),p=s.prepare({sub:'sub-invited',email:'fixture-invite@gmail.com'});assert((await s.a.login(p)).ok);await reject(s,s.prepare({sub:'different',email:'fixture-invite@gmail.com'}))});
+await test('member denied admin access',async()=>{const s=setup();assert.equal(s.a.request({action:'admin.members',auth:await s.login({sub:'sub-b'})}).code,'FORBIDDEN')});
+await test('member cannot spoof actor or role',async()=>{const s=setup(),auth=await s.login({sub:'sub-b'});assert.equal(s.a.request({action:'settings.get',auth,payload:{userId:'demo-admin',role:'admin'}}).ok,false);assert.equal(s.a.request({action:'settings.get',auth}).data.theme,'dark')});
+await test('admin cannot read other settings',async()=>{const s=setup();assert.equal(s.a.request({action:'settings.get',auth:await s.login(),payload:{userId:'demo-member'}}).ok,false)});
+await test('absent and fake sessions',async()=>{const s=setup();assert.equal(s.a.request({action:'record.list'}).ok,false);assert.equal(s.a.request({action:'record.list',auth:random()}).ok,false)});
+await test('logout revokes session',async()=>{const s=setup(),auth=await s.login();assert(s.a.request({action:'session.logout',auth}).ok);assert.equal(s.a.request({action:'session.me',auth}).ok,false)});
+await test('idle timeout',async()=>{const s=setup(),auth=await s.login();s.shift(1800);assert.equal(s.a.request({action:'session.me',auth}).ok,false)});
+await test('absolute timeout even with activity',async()=>{const s=setup(),auth=await s.login();for(let n=0;n<16;n++){s.shift(1700);assert(s.a.request({action:'session.me',auth}).ok)}s.shift(1600);assert.equal(s.a.request({action:'session.me',auth}).ok,false)});
+await test('revocation invalidates existing session and login',async()=>{const s=setup(),auth=await s.login({sub:'sub-b'});assert(s.a.revokeForTest('demo-member'));assert.equal(s.a.request({action:'record.list',auth}).ok,false);await reject(s,s.prepare({sub:'sub-b'}));assert(!s.a.revokeForTest('demo-admin'))});
+await test('unknown / destructive action unavailable',async()=>{const s=setup(),auth=await s.login();for(const action of ['admin.revoke','trash.purge','attachment.read','record.update'])assert.equal(s.a.request({action,auth}).ok,false)});
+console.table(results);console.log(results.filter(x=>x.ok).length+"/"+results.length+" passed (Node reference; synthetic RSA keys, no Google/GAS)");if(results.some(x=>!x.ok))process.exitCode=1;
