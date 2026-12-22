@@ -40,6 +40,19 @@ try{
  await test("下書きの正式保存・原子的削除・実DOM反映",async()=>{await c.click('#edit-form button[type=submit]');await c.ready("!document.querySelector('#edit-form')&&document.querySelector('#view').textContent.includes("+JSON.stringify(title)+")");await c.click('[data-action="go"][data-value="drafts"]');await c.ready("document.querySelector('#view').textContent.includes('下書きなし')")});
  const d=await tab(debug);
  await test("別利用者が共有メモを閲覧・JavaScript例外なし",async()=>{await d.role("member");await d.click('[data-action="go"][data-value="menu"]');await d.click('[data-action="go"][data-value="notes"]');await d.ready("document.querySelector('#view').textContent.includes("+JSON.stringify(title)+")");assert.deepEqual([...a.errors,...b.errors,...c.errors,...d.errors],[])});
- console.table(rows);console.log("Connected browser checks: "+rows.length+"/6 passed");
+ const migrationRaw="# 2026/12/22 架空移行\nブラウザから原文登録\n\n";
+ await test("実ブラウザで架空Markdown読込・個別承認・登録",async()=>{
+  await c.click('[data-action="go"][data-value="menu"]');await c.click('[data-action="go"][data-value="migration"]');
+  await c.evaluate("(()=>{const dt=new DataTransfer();dt.items.add(new File(["+JSON.stringify(migrationRaw)+"],'fixture.md',{type:'text/markdown'}));document.querySelector('#migration-file').files=dt.files;window.confirm=()=>true;return true})()");
+  await c.click('[data-action="loadConnectedImport"]');await c.ready("!!document.querySelector('.migration-raw')&&!document.querySelector('#view').inert");
+  assert.equal(await c.evaluate("document.querySelector('.migration-raw').textContent"),migrationRaw);
+  assert.equal(await c.evaluate("document.querySelectorAll('[data-action=commitConnectedImport]').length"),0);
+  await c.click('[data-action="reviewConnectedImport"]');await c.click('[data-action="commitConnectedImport"]');
+  await c.ready("document.querySelector('#view').textContent.includes('登録したメモを開く')&&!document.querySelector('#view').inert");
+ });
+ await test("移行した原文を別利用者の実画面で閲覧",async()=>{
+  const e=await tab(debug);await e.role("member");await e.click('[data-action="go"][data-value="menu"]');await e.click('[data-action="go"][data-value="notes"]');await e.ready("document.querySelector('#view').textContent.includes('ブラウザから原文登録')");assert.deepEqual([...a.errors,...b.errors,...c.errors,...d.errors,...e.errors],[]);
+ });
+ console.table(rows);console.log("Connected browser checks: "+rows.length+"/8 passed");
 }catch(e){console.error(e.message);process.exitCode=1}
 finally{for(const s of sockets)s.close();chrome.kill();await Promise.race([new Promise(ok=>chrome.once("exit",ok)),sleep(1500)]);await host.close();await rm(dir,{recursive:true,force:true}).catch(()=>{})}
