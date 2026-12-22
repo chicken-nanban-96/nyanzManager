@@ -9,7 +9,7 @@ function createStorage({digest,encode,uuid,chunkBytes=8*1024*1024}){
  const hash=async b=>{const h=await digest(copy(b));if(typeof h!=="string"||!/^[0-9a-f]{64}$/.test(h))throw Error("HASH");return h};
  const json=x=>encode(JSON.stringify(x));
  const entries=new Map(),uploads=new Map(),originals=new Map(),operations=new Map();
- const allowedShards=new Set(["cat","hospital","visit","history","conflict","locator","search","operations","attachmentLinks"]);
+ const allowedShards=new Set(["cat","hospital","visit","chartNumber","history","conflict","locator","search","operations","attachmentLinks"]);
  const initial={schemaVersion:1,generation:0,operationId:null,shards:[],attachmentIds:[]};
  let current=initial,locked=false,fault=null;
  const manifests=new Map([[0,initial]]);
