@@ -231,3 +231,5 @@ GitHub Actions（Node 22、read-only、秘密/デプロイなし）初回23/24�
 
 ## サーバー側通知の生成ステップ（架空データ専用）
 src/p03e/notification-scheduler.mjs の runSyntheticNotificationTick を追加。既存モデルの予約・日付確定の検査予定・会員期限/未利用特典・記念日候補を使い、journalの確定済みsnapshotから本人別設定と通知台帳を復元し、通知部分のみ世代CASで確定。時刻は1 tickで固定、通知0件なら書き込まない、競合/応答不明時の即再送なし、次回の重複防止は永続dedupe台帳に委ねる。元記録、個人設定、下書き、資料を変更しない。外部APIやGAS trigger・Push配信への接続はまだなし。経過確認/他人の更新・バックアップ/容量通知の自動候補生成は未実装。tests/p03e-scheduler-checks.mjs 6項目と全体回帰に登録、commit 1d9da2ff600fc7a115cb6bbcd04cb8ab718f37c7。実行結果は別記。既存GAS/公開試験版v0.1.33未変更。本データ禁止。
+
+CI run 50948214021 / job 157280872108（commit 1d9da2ff600fc7a115cb6bbcd04cb8ab718f37c7）で通知scheduler 6/6、全回帰26/26試験群、構文0、生成GAS一致、実Chrome 6/6の成功をログで確認。
