@@ -14,18 +14,20 @@ const no=code=>({ok:false,code});
 const authActions=["session.challenge","session.login","session.me","session.logout","admin.members"];
 const anonymous=["session.challenge","session.login"];
 const volatileMedia=["media.begin","media.chunk","media.finish","media.discard"];
-function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,now=()=>Date.now(),allowVolatileMedia=false,authPolicy="FIXTURE"}){
+function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,now=()=>Date.now(),allowVolatileMedia=false,authPolicy="FIXTURE",reuseParts=false}){
  if(mode!=="SYNTHETIC_ONLY"||!["FIXTURE","GOOGLE_BOUND"].includes(authPolicy)||!port||!authEnv||[hash,hashBytes,byteSize,uuid,now,authEnv.hash,authEnv.equal].some(f=>typeof f!=="function"))throw Error("DISABLED");
- let requestHeld=false,journalHeld=false;
+ let requestHeld=false,journalHeld=false,requestCache=null,cachedUnits=0;
  const requireRequest=()=>{if(!requestHeld)throw Error("LOCK_REQUIRED")};
  function withRequest(fn){
   if(requestHeld)throw Error("BUSY");
-  return port.withLock(()=>{requestHeld=true;try{return fn()}finally{requestHeld=false}});
+  return port.withLock(()=>{requestHeld=true;requestCache=new Map();cachedUnits=0;try{return fn()}finally{requestCache.clear();requestCache=null;cachedUnits=0;requestHeld=false}});
  }
  const backend={
   withLock(fn){requireRequest();if(journalHeld)throw Error("BUSY");journalHeld=true;try{return fn()}finally{journalHeld=false}},
   putBlob(v){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return port.putBlob(v)},
-  getBlob(k){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return port.getBlob(k)},
+  // Immutable JSON blobs: reuse only within the same physical lock. Every request starts cold.
+  // New writes still require an actual Drive read-back; never cache an unverified put.
+  getBlob(k){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");if(requestCache.has(k))return requestCache.get(k);const raw=port.getBlob(k);if(typeof raw==="string"&&cachedUnits+raw.length<=4*1024*1024){requestCache.set(k,raw);cachedUnits+=raw.length}return raw},
   readHead(){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return port.readHead()},
   writeHead(v){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return port.writeHead(v)}
  };
@@ -58,7 +60,7 @@ function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,n
   requireRequest();const old=port.readAuth();checkAuth(old);const next=clone(old),result=fn(next);checkAuth(next);
   if(JSON.stringify(old)!==JSON.stringify(next))port.writeAuth(next);return result;
  }});
- const journal=createSnapshotJournal({backend,mode,hash,hashBytes,byteSize,detectMedia});
+ const journal=createSnapshotJournal({backend,mode,hash,hashBytes,byteSize,detectMedia,reuseParts});
  const staging=typeof port.readStageHead==="function"&&typeof port.writeStageHead==="function"?createStagingStore({port,mode,hash,byteSize,detectMedia}):null;
  const gateway=createCommandGateway({auth,journal,mode,byteSize,detectMedia,staging,now,withRequestLock(fn){requireRequest();return fn()},makeData:(initialState,actor,mediaLookup)=>createDemoData({initialState,actor,mediaLookup,uuid,now:()=>new Date(now()).toISOString()})});
  // Owner-only method. Never exposed through the request router.

@@ -1,7 +1,7 @@
 async function serverChecks({createSyntheticServer,createCommandClient,createConnectedData,createDrivePort,makeBrowserFactory,source,rich,hash,hashBytes,byteSize}){
  const rows=[],test=async(name,fn)=>{try{rows.push({name,ok:!!(await fn())})}catch(e){rows.push({name,ok:false,error:e.message})}};
  function setup(persistent=true){
-  let held=false,lockCount=0,seq=0,fault="",time=Date.parse("2026-12-21T12:00:00Z");const owner="fixture@example.invalid",rootId="synthetic-root",props=new Map([["P03E_ENABLE","SYNTHETIC_ONLY"],["P03E_ROOT_ID",rootId]]),files=new Map(),admin="a".repeat(43),member="b".repeat(43);
+  let held=false,lockCount=0,readCount=0,seq=0,fault="",time=Date.parse("2026-12-21T12:00:00Z");const owner="fixture@example.invalid",rootId="synthetic-root",props=new Map([["P03E_ENABLE","SYNTHETIC_ONLY"],["P03E_ROOT_ID",rootId]]),files=new Map(),admin="a".repeat(43),member="b".repeat(43);
   const assert=()=>{if(!held)throw Error("LOCK_REQUIRED")};
   const auth={seq:0,challenges:[],members:[{userId:"fixture-admin",role:"admin",state:"active",displayName:"架空管理者"},{userId:"fixture-member",role:"member",state:"active",displayName:"架空利用者"}],sessions:[{tokenHash:hash(admin),userId:"fixture-admin",last:time/1000,expires:time/1000+28800},{tokenHash:hash(member),userId:"fixture-member",last:time/1000,expires:time/1000+28800}]};
   props.set("P03E_AUTH",JSON.stringify(auth));
@@ -9,17 +9,18 @@ async function serverChecks({createSyntheticServer,createCommandClient,createCon
   const makePort=()=>createDrivePort({mode:"SYNTHETIC_ONLY",ownerEmail:owner,rootId,byteSize,uuid:()=>"blob-"+ ++seq,
    properties:{get:k=>props.get(k)??null,set(k,v){assert();if(fault===k){fault="";throw Error("WRITE_FAILED")}props.set(k,v)}},
    lock:{tryLock(){if(held)return false;held=true;lockCount++;return true},releaseLock(){assert();held=false}},
-   drive:{folder(id){assert();return {...meta,id,name:"NyanzManager-P03e-SYNTHETIC"}},file(id){assert();return files.get(id)?.meta},createJson(parent,name,text){assert();if(fault==="blob"){fault="";throw Error("WRITE_FAILED")}const id="file-"+ ++seq,m={...meta,id,name,parents:[parent],mimeType:"application/json",bytes:byteSize(text)};files.set(id,{meta:m,text});return m},readText(id){assert();return files.get(id)?.text}}
+   drive:{folder(id){assert();return {...meta,id,name:"NyanzManager-P03e-SYNTHETIC"}},file(id){assert();return files.get(id)?.meta},createJson(parent,name,text){assert();if(fault==="blob"){fault="";throw Error("WRITE_FAILED")}const id="file-"+ ++seq,m={...meta,id,name,parents:[parent],mimeType:"application/json",bytes:byteSize(text)};files.set(id,{meta:m,text});return m},readText(id){assert();readCount++;return files.get(id)?.text}}
   });
   const make=()=>{const port=makePort();if(!persistent){delete port.readStageHead;delete port.writeStageHead}return createSyntheticServer({mode:"SYNTHETIC_ONLY",port,hash,hashBytes,byteSize,uuid:()=>"fixture-"+ ++seq,now:()=>time,authEnv:{config:{clientId:"fixture-client",redirectUri:"https://example.invalid"},hash,equal:(a,b)=>a===b,derive:()=>("q"+String(++seq).padStart(42,"0")),exchange:()=>{throw Error("TEST_ONLY")}}})};
   let server=make();const init=server.initializeFixtures();if(!init.ok)throw Error(init.code);
   const send=(action,payload={},token=admin)=>JSON.parse(server.handle(JSON.stringify({apiVersion:1,requestId:"req-"+ ++seq,action,auth:token,payload})));
   const client=(token=admin,transport=body=>server.handle(body))=>createCommandClient({send:transport,getToken:()=>token,requestId:()=>"req-"+ ++seq,byteSize});
-  return {send,client,admin,member,props,files,make,raw:body=>JSON.parse(server.handle(body)),restart:()=>{server=make()},init:()=>server.initializeFixtures(),count:()=>lockCount,held:()=>held,fault:k=>fault=k,advance:n=>time+=n};
+  return {send,client,admin,member,props,files,make,raw:body=>JSON.parse(server.handle(body)),restart:()=>{server=make()},init:()=>server.initializeFixtures(),count:()=>lockCount,reads:()=>readCount,held:()=>held,fault:k=>fault=k,advance:n=>time+=n};
  }
  const card={operationId:"card",type:"chartNumber",fields:{catId:"cat-a",hospitalId:"hospital-a",number:"0012"}};
  await test("初期化は所有者専用・再初期化拒否",()=>{const x=setup();return x.init().code==="ALREADY_INITIALIZED"&&x.send("initializeFixtures").code==="NOT_IMPLEMENTED"&&!x.held()});
  await test("通信1回につき物理ロック1回・再生成しても共有記録保持",()=>{const x=setup(),before=x.count(),a=x.send("record.create",card,x.member);if(!a.ok)throw Error(a.code);if(x.count()!==before+1||x.held())return false;x.restart();const b=x.send("record.get",{target:{type:"chartNumber",id:a.data.id}});return b.ok&&b.data.item.number==="0012"&&b.data.item.createdBy==="fixture-member"});
+ await test("同じ要求内の不変blob再読を省略し、次の要求では破損を再検査",()=>{const x=setup(),before=x.reads();const z=x.send("record.create",card);if(!z.ok||x.reads()-before>11)return false;const head=JSON.parse(x.props.get("P03E_HEAD"));x.files.get(head.manifest.key).text="damaged";return x.send("view.load").code==="INTEGRITY_ERROR"});
  await test("ログアウトと記録操作は同一ロック・再生成後も失効",()=>{const x=setup(),a=x.send("session.logout",{},x.member);x.restart();return a.ok&&x.send("record.create",card,x.member).code==="SESSION_EXPIRED"&&x.send("session.me").ok});
  await test("無効主体・他環境・破損認証は停止",()=>{const x=setup(),s=JSON.parse(x.props.get("P03E_AUTH"));s.members[1].userId="real-member";x.props.set("P03E_AUTH",JSON.stringify(s));return x.send("session.me").code==="MAINTENANCE"&&x.send("record.list",{type:"cat"}).code==="MAINTENANCE"&&!x.held()});
  await test("保存途中の失敗から再試行・同じoperationIdで一件のみ",()=>{const x=setup();x.fault("blob");const a=x.send("record.create",card);if(a.code!=="WRITE_FAILED")throw Error(a.code);x.restart();const b=x.send("record.create",card),c=x.send("record.create",card);return b.ok&&c.ok&&b.data.id===c.data.id&&x.send("record.list",{type:"chartNumber"}).data.items.filter(r=>r.number==="0012").length===1});
