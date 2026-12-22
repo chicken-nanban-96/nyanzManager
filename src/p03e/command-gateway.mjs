@@ -3,7 +3,7 @@
 // (login/revocation/logout) in any future server adapter; journal lock is separate.
 const plain=x=>!!x&&typeof x==="object"&&!Array.isArray(x),own=(x,k)=>Object.hasOwn(x,k),exact=(x,keys)=>plain(x)&&Object.keys(x).length===keys.length&&keys.every(k=>own(x,k));
 const id=x=>typeof x==="string"&&/^[A-Za-z0-9_-]{1,100}$/.test(x),revision=x=>Number.isSafeInteger(x)&&x>=0;
-const core=["cat","hospital","visit","chartNumber"],medical=["medicine","examinationType","appointmentPurpose","examination","concern","appointment","membership","examinationPlan","calendarEvent"],notes=["folder","tag","template","note"],types=[...core,...medical,...notes],actions=["record.list","record.get","record.create","record.update","settings.get","settings.update","operation.status","trash.list","trash.delete","trash.restore","relation.list","relation.link","relation.unlink","tags.get","tags.set","tags.merge","tags.remove","settings.mark","folder.remove","template.remove","concern.append","concern.editEntry","benefit.list","benefit.use","plan.createRecord","appointment.createVisit","notification.list","notification.settings.get","notification.settings.update","notification.settings.reset","notification.mark","notification.markAll","media.begin","media.chunk","media.finish","media.discard","media.info","media.read","draft.list","draft.get","draft.save","draft.remove"];
+const core=["cat","hospital","visit","chartNumber"],medical=["medicine","examinationType","appointmentPurpose","examination","concern","appointment","membership","examinationPlan","calendarEvent"],notes=["folder","tag","template","note"],types=[...core,...medical,...notes],actions=["record.list","record.get","record.create","record.update","settings.get","settings.update","operation.status","trash.list","trash.delete","trash.restore","relation.list","relation.link","relation.unlink","tags.get","tags.set","tags.merge","tags.remove","settings.mark","folder.remove","template.remove","concern.append","concern.editEntry","benefit.list","benefit.use","plan.createRecord","appointment.createVisit","notification.list","notification.settings.get","notification.settings.update","notification.settings.reset","notification.mark","notification.markAll","media.begin","media.chunk","media.finish","media.discard","media.info","media.read","draft.list","draft.get","draft.save","draft.remove","draft.submit"];
 const ok=data=>({ok:true,code:"OK",data}),no=code=>({ok:false,code});
 const clone=x=>JSON.parse(JSON.stringify(x));
 function safe(x,depth=0){if(depth>40)return false;if(x===null||typeof x==="boolean")return true;if(typeof x==="number")return Number.isFinite(x);if(typeof x==="string")return x.length<=262144;if(Array.isArray(x))return x.length<=10000&&x.every(v=>safe(v,depth+1));return plain(x)&&Object.keys(x).length<=1000&&Object.keys(x).every(k=>!["__proto__","prototype","constructor"].includes(k)&&safe(x[k],depth+1))}
@@ -26,14 +26,14 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
     const u=a.data?.user,actor=u?.userId;
     // No arbitrary user-ID substitution, no role supplied by caller.
     if(!((actor==="fixture-admin"&&u.role==="admin")||(actor==="fixture-member"&&u.role==="member")))return no("FORBIDDEN");
-    const p=r.payload,read=journal.readCurrent();if(!read.ok)return read;
+    let p=r.payload,submitted=null;const read=journal.readCurrent();if(!read.ok)return read;
     const {snapshot:s,generation,media=[]}=read.data,committed=new Map(media.map(m=>[m.id,m])),t=now();
     for(const [key,m] of pending)if(committed.has(key)||t-m.touched>3600000)pending.delete(key);
     const draftState=s.drafts||{generation:0,owners:{"fixture-admin":{},"fixture-member":{}}};
-    const privateRefs=new Set(),sharedRefs=new Set(),ownRefs=new Set();
-    function refs(x,out){if(!x||typeof x!=="object")return;if(typeof x.attachmentId==="string")out.add(x.attachmentId);for(const v of Object.values(x))refs(v,out)}
+    const sharedRefs=new Set(),ownRefs=new Set();
+    function refs(x,out){if(!x||typeof x!=="object")return;if(own(x,"attachmentId"))out.add(x.attachmentId);for(const v of Object.values(x))refs(v,out)}
     for(const [k,v] of Object.entries(s))if(k!=="drafts")refs(v,sharedRefs);
-    for(const [a,v] of Object.entries(draftState.owners))refs(v,a===actor?ownRefs:privateRefs);
+    refs(draftState.owners[actor],ownRefs);
     const allowed=key=>sharedRefs.has(key)||ownRefs.has(key);
     const ownPending=key=>{const m=pending.get(key);return m?.actor===actor?m:null};
     const lookup=key=>(allowed(key)?committed.get(key):null)||(ownPending(key)?.ready?ownPending(key):null);
@@ -77,6 +77,13 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
      if(!id(p.id)||["__proto__","constructor","prototype"].includes(p.id))return no("VALIDATION_ERROR");
      const old=own(rows,p.id)?rows[p.id]:null;
      if(r.action==="draft.get")return !exact(p,["id"])?no("VALIDATION_ERROR"):old?ok(old):no("NOT_FOUND");
+     if(r.action==="draft.submit"){
+      if(!exact(p,["id","expectedRevision","operationId"])||!revision(p.expectedRevision)||!id(p.operationId))return no("VALIDATION_ERROR");
+      if(!old)return no("NOT_FOUND");if(old.revision!==p.expectedRevision)return no("CONFLICT");
+      const v=old.value;if(!exact(v,["action","payload"])||!["record.create","record.update"].includes(v.action)||!plain(v.payload)||v.payload.operationId!==p.operationId)return no("VALIDATION_ERROR");
+      if(locate(s,p.operationId))return no("OPERATION_MISMATCH");
+      submitted={id:old.id};r={...r,action:v.action,payload:v.payload};p=v.payload;
+     }else{
      const save=r.action==="draft.save";
      if(!exact(p,save?["id","expectedRevision","value"]:["id","expectedRevision"])||!revision(p.expectedRevision)||save&&(!plain(p.value)||byteSize(JSON.stringify(p.value))>32768))return no("VALIDATION_ERROR");
      if((old?.revision||0)!==p.expectedRevision)return no("CONFLICT");
@@ -84,9 +91,10 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
      if(save&&!old&&Object.keys(rows).length>=30)return no("DRAFT_LIMIT");
      if(save){const ids=new Set();refs(p.value,ids);for(const key of ids)if(!["sample-photo","sample-pdf","sample-video"].includes(key)&&!lookup(key))return no("MEDIA_NOT_CONNECTED")}
      const drafts=clone(draftState),target=drafts.owners[actor];drafts.generation++;
-     if(save)target[p.id]={id:p.id,revision:p.expectedRevision+1,value:clone(p.value),updatedAt:new Date(t).toISOString()};else delete target[p.id];
+     if(save)target[p.id]={id:p.id,revision:drafts.generation,value:clone(p.value),updatedAt:new Date(t).toISOString()};else delete target[p.id];
      const write=journal.commit({...s,drafts},generation,lookup);
      return write.ok?ok(save?target[p.id]:{id:p.id}):no(write.code);
+     }
     }
     const api=makeData(s,actor,lookup);
     if(r.action==="record.list"){if(!exact(p,["type"])||!types.includes(p.type))return no("VALIDATION_ERROR");return ok({generation,items:api.list(p.type)})}
@@ -215,6 +223,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
     if(!result.ok&&result.code!=="CONFLICT")return no(result.code||"VALIDATION_ERROR");
     const entry=locate(next,p.operationId);
     if(!entry||entry.kind!==kind||entry.entry.signature!==signature)return no("INTEGRITY_ERROR");
+    if(submitted&&result.ok){next.drafts=clone(draftState);next.drafts.generation++;delete next.drafts.owners[actor][submitted.id]}
     const write=journal.commit(next,generation,lookup);if(!write.ok)return no(write.code||"MAINTENANCE");
     return resultOf(entry.entry);
    })
