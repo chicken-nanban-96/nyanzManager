@@ -13,7 +13,7 @@ function p03gServer_(d,{http=false}={}){
   if(http&&(p.get("P03G_HTTP_ENABLE")!=="SYNTHETIC_ONLY"||p.get("P03G_INIT")!=="COMPLETE"))throw Error("DISABLED");
   return fn();
  })};
- return createP03gServer_({mode:"SYNTHETIC_ONLY",authPolicy:"GOOGLE_BOUND",reuseParts:true,port,hash:d.hash,hashBytes:d.hashBytes,byteSize:d.byteSize,uuid:d.uuid,now:d.nowMs,authEnv:{config,hash:d.sessionHash,equal:(a,b)=>{if(typeof a!=="string"||typeof b!=="string"||a.length!==b.length)return false;let n=0;for(let i=0;i<a.length;i++)n|=a.charCodeAt(i)^b.charCodeAt(i);return n===0},derive:x=>d.derive(x,config.seed),exchange:(code,verifier)=>p03gDirectExchange_({fetch:d.fetch,decode:d.decode},config,code,verifier)}});
+ return createP03gServer_({mode:"SYNTHETIC_ONLY",authPolicy:"GOOGLE_BOUND",reuseParts:true,compact:true,port,hash:d.hash,hashBytes:d.hashBytes,byteSize:d.byteSize,uuid:d.uuid,now:d.nowMs,authEnv:{config,hash:d.sessionHash,equal:(a,b)=>{if(typeof a!=="string"||typeof b!=="string"||a.length!==b.length)return false;let n=0;for(let i=0;i<a.length;i++)n|=a.charCodeAt(i)^b.charCodeAt(i);return n===0},derive:x=>d.derive(x,config.seed),exchange:(code,verifier)=>p03gDirectExchange_({fetch:d.fetch,decode:d.decode},config,code,verifier)}});
 }
 function p03gInitialize_(d){
  const p=d.properties,port=createDrivePort(d),gmail=x=>typeof x==="string"&&x.length<=254&&/^[a-z0-9._+%-]+@gmail\.com$/.test(x);
@@ -54,7 +54,11 @@ function p03gLiveDeps_(){
 }
 function p03gJson_(s){return ContentService.createTextOutput(s).setMimeType(ContentService.MimeType.JSON)}
 function doGet(){return p03gJson_(JSON.stringify({apiVersion:1,ok:false,code:"P03G_SYNTHETIC_ONLY"}))}
-function doPost(e){try{return p03gJson_(p03gRequest_(p03gLiveDeps_(),e))}catch{return p03gJson_(JSON.stringify({apiVersion:1,requestId:null,ok:false,code:"MAINTENANCE"}))}}
+function doPost(e){
+ const start=Date.now();let action="other";
+ try{const raw=e?.postData?.contents;if(typeof raw==="string"&&raw.length<=524288){const a=JSON.parse(raw)?.action;if(["session.challenge","session.login","session.logout","view.load","record.create","record.update","draft.save","draft.list","draft.submit","operation.status"].includes(a))action=a}}catch{}
+ try{return p03gJson_(p03gRequest_(p03gLiveDeps_(),e))}catch{return p03gJson_(JSON.stringify({apiVersion:1,requestId:null,ok:false,code:"MAINTENANCE"}))}finally{console.log(JSON.stringify({action,durationMs:Date.now()-start}))}
+}
 function initializeP03g(){const r=p03gInitialize_(p03gLiveDeps_());console.log(JSON.stringify(r));return r}
 // Owner-only emergency stop. First disable HTTP under the same physical lock,
 // then invalidate every challenge/session. Preserve all records and member bindings.
