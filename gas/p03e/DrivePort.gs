@@ -1,6 +1,6 @@
 // Dedicated synthetic-only Drive port. No browser entry point. Never use an existing data root.
 function createDrivePort({properties,drive,lock,uuid,byteSize,ownerEmail,rootId,mode}){
- const KEY={enable:"P03E_ENABLE",root:"P03E_ROOT_ID",head:"P03E_HEAD",auth:"P03E_AUTH",initialized:"P03E_INITIALIZED"};
+ const KEY={enable:"P03E_ENABLE",root:"P03E_ROOT_ID",head:"P03E_HEAD",auth:"P03E_AUTH",initialized:"P03E_INITIALIZED",stage:"P03E_STAGE_HEAD",stageInitialized:"P03E_STAGE_INITIALIZED"};
  const validId=x=>typeof x==="string"&&/^[A-Za-z0-9_-]{1,100}$/.test(x);
  const guard=()=>{if(mode!=="SYNTHETIC_ONLY"||properties.get(KEY.enable)!=="SYNTHETIC_ONLY"||properties.get(KEY.root)!==rootId||!validId(rootId)||typeof ownerEmail!=="string"||!ownerEmail)throw Error("DISABLED")};
  const privateOwned=o=>o&&o.owner===ownerEmail&&o.private===true&&Array.isArray(o.editors)&&!o.editors.length&&Array.isArray(o.viewers)&&!o.viewers.length;
@@ -20,7 +20,9 @@ function createDrivePort({properties,drive,lock,uuid,byteSize,ownerEmail,rootId,
  if(old===null)properties.set(KEY.initialized,"YES");store(KEY.head,value)}
  function readAuth(){requireLock();const s=parse(KEY.auth);if(!s)throw Error("INTEGRITY_ERROR");return s}
  function writeAuth(s){requireLock();store(KEY.auth,s)}
- return {withLock,putBlob,getBlob,readHead,writeHead,readAuth,writeAuth};
+ function readStageHead(){requireLock();const h=parse(KEY.stage);if(h===null&&properties.get(KEY.stageInitialized)!==null)throw Error("INTEGRITY_ERROR");return h}
+ function writeStageHead(value){requireLock();const old=readStageHead();if(!value||!Number.isSafeInteger(value.generation)||value.generation!==(old?old.generation+1:1))throw Error("INTEGRITY_ERROR");if(old===null)properties.set(KEY.stageInitialized,"YES");store(KEY.stage,value)}
+ return {withLock,putBlob,getBlob,readHead,writeHead,readAuth,writeAuth,readStageHead,writeStageHead};
 }
 
 // GAS binding. Run only in a NEW manually configured test project. No doGet/doPost.
