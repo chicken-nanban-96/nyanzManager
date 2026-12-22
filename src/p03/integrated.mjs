@@ -4,13 +4,13 @@ function createIntegrated({makeDomain,makeStorage,digest,encode,decode,uuid,now,
  const storage=makeStorage({digest,encode,uuid,chunkBytes});
  let busy=false;
  const validActor=a=>["fixture-admin","fixture-member"].includes(a);
- const empty=()=>({generation:0,shards:{cat:[],hospital:[],visit:[]},history:[],conflicts:[],operations:{}});
+ const empty=()=>({generation:0,shards:{cat:[],hospital:[],visit:[],chartNumber:[]},history:[],conflicts:[],operations:{}});
  async function load(){
   const r=await storage.read();if(!r.ok)return r;
   const m=r.data.manifest;if(!m.generation)return ok({state:empty(),links:[],generation:0});
   try{
    const parse=k=>JSON.parse(decode(r.data.shards[k])).records;
-   const state={generation:m.generation,shards:{cat:parse("cat"),hospital:parse("hospital"),visit:parse("visit")},history:parse("history"),conflicts:parse("conflict"),operations:Object.fromEntries(parse("operations").map(x=>[x.id,x.value]))};
+   const state={generation:m.generation,shards:{cat:parse("cat"),hospital:parse("hospital"),visit:parse("visit"),chartNumber:r.data.shards.chartNumber?parse("chartNumber"):[]},history:parse("history"),conflicts:parse("conflict"),operations:Object.fromEntries(parse("operations").map(x=>[x.id,x.value]))};
    const links=parse("attachmentLinks");
    if(links.some(x=>!state.shards.visit.some(v=>v.id===x.visitId)&&!state.history.some(h=>h.recordId===x.visitId)))return no("INTEGRITY_ERROR");
    return ok({state,links,generation:m.generation});
