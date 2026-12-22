@@ -82,7 +82,7 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
  async function acknowledgeUnknown(){if(held)return no("BUSY");if(!pending)return no("NOT_FOUND");held=true;const e=epoch;try{const r=await refreshInner(e);if(r.ok){pending=null;status("ready")}return r}finally{held=false}}
  const settings=()=>requireModel().settings(),op=()=>uuid();
  const resultItem=z=>z.ok?{...z,item:z.data}:z;
- async function submitDraft(id,revision,action,payload,form){const z=await drafts.save(id,revision,{action,payload,form});if(!z.ok)return z;if(z.refreshRequired)return {...no("REFRESH_REQUIRED"),draftSaved:true};return drafts.submit(id,z.data.revision,payload.operationId)}
+ async function submitDraft(id,revision,action,payload,form){const z=await drafts.save(id,revision,{action,payload,form});if(!z.ok)return z;if(z.refreshRequired)return {...no("REFRESH_REQUIRED"),draftSaved:true,draftRevision:z.data.revision};const result=await drafts.submit(id,z.data.revision,payload.operationId);return {...result,draftRevision:z.data.revision}}
  const save=(type,fields,old=null,operationId=op())=>write(old?"record.update":"record.create",old?{operationId,target:ref(old),expectedRevision:old.revision,fields}:{operationId,type,fields}).then(resultItem);
  const targetCommand=(action,r,extra={},operationId=op())=>write(action,{operationId,target:ref(r),expectedRevision:r.revision,...extra});
  const idCommand=(action,r,extra={},operationId=op())=>write(action,{operationId,id:r.id,expectedRevision:r.revision,...extra});
