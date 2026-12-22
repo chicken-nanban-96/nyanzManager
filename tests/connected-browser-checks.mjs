@@ -1,0 +1,45 @@
+// Real Chrome DOM with loopback synthetic data only; no npm dependencies.
+import assert from "node:assert/strict";
+import {spawn} from "node:child_process";
+import {mkdtemp,readFile,rm} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {setTimeout as sleep} from "node:timers/promises";
+import {startConnectedHost} from "./local-connected-host.mjs";
+const host=await startConnectedHost(),dir=await mkdtemp(join(tmpdir(),"nyanz-browser-"));
+const chrome=spawn(process.env.CHROME_BIN||"google-chrome",["--headless=new","--disable-gpu","--no-sandbox","--disable-dev-shm-usage","--disable-background-networking","--no-first-run","--no-default-browser-check","--remote-debugging-port=0","--remote-debugging-address=127.0.0.1","--user-data-dir="+dir,"about:blank"],{stdio:"ignore"});
+let launchError=null;chrome.on("error",e=>{launchError=e});const sockets=[],rows=[];
+async function wait(fn,label,ms=12000){const deadline=Date.now()+ms;let error;while(Date.now()<deadline){if(launchError)throw launchError;try{const x=await fn();if(x)return x}catch(e){error=e}await sleep(80)}throw Error(label+(error?": "+error.message:""))}
+async function tab(debug){
+ const target=await (await fetch(debug+"/json/new?about:blank",{method:"PUT"})).json(),ws=new WebSocket(target.webSocketDebuggerUrl);sockets.push(ws);
+ await new Promise((ok,bad)=>{ws.addEventListener("open",ok,{once:true});ws.addEventListener("error",bad,{once:true})});
+ let seq=0;const pending=new Map(),errors=[];
+ ws.addEventListener("message",e=>{const r=JSON.parse(e.data);if(r.id&&pending.has(r.id)){const p=pending.get(r.id);pending.delete(r.id);clearTimeout(p.timer);r.error?p.bad(Error(r.error.message)):p.ok(r.result)}else if(r.method==="Runtime.exceptionThrown")errors.push(r.params.exceptionDetails?.exception?.description||r.params.exceptionDetails?.text)});
+ const cmd=(method,params={})=>new Promise((ok,bad)=>{const id=++seq,timer=setTimeout(()=>{pending.delete(id);bad(Error("CDP timeout "+method))},10000);pending.set(id,{ok,bad,timer});ws.send(JSON.stringify({id,method,params}))});
+ const evaluate=async expression=>{const r=await cmd("Runtime.evaluate",{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(r.exceptionDetails.exception?.description||r.exceptionDetails.text);return r.result.value};
+ await cmd("Runtime.enable");await cmd("Page.enable");await cmd("Emulation.setDeviceMetricsOverride",{width:390,height:844,deviceScaleFactor:1,mobile:true});
+ await cmd("Page.navigate",{url:host.origin+"/app/connected-local.html"});
+ const ready=condition=>wait(()=>evaluate(condition),"DOM condition: "+condition);
+ const click=async selector=>{const q=JSON.stringify(selector);await ready("!!document.querySelector("+q+")&&!document.querySelector("+q+").closest('[inert]')&&!document.querySelector("+q+").disabled");await evaluate("document.querySelector("+q+").click(); true")};
+ const set=async(selector,value)=>{const q=JSON.stringify(selector);await ready("!!document.querySelector("+q+")");await evaluate("(()=>{const e=document.querySelector("+q+");e.value="+JSON.stringify(value)+";e.dispatchEvent(new Event('input',{bubbles:true}));return true})()")};
+ const role=async r=>{await click("#fixture-"+r);await ready("!!document.querySelector('.shell-title') && !document.querySelector('#view').inert")};
+ return {evaluate,ready,click,set,role,errors};
+}
+const test=async(name,fn)=>{await fn();rows.push({name,ok:true});console.log("PASS "+name)};
+try{
+ const ports=await wait(async()=>{const s=await readFile(join(dir,"DevToolsActivePort"),"utf8");return s.split("\n")[0]},"Chrome debugging startup");
+ const debug="http://127.0.0.1:"+ports;
+ const a=await tab(debug);
+ await test("実Chrome・モバイル幅で接続起動",async()=>{await a.role("admin");assert.equal(await a.evaluate("document.querySelectorAll('.catcard').length"),3);assert.equal(await a.evaluate("document.documentElement.scrollWidth<=window.innerWidth"),true)});
+ const title="架空ブラウザ試験メモ",body="下書きから本文を復元";
+ await test("実DOMのメモ入力と明示的な下書き保存",async()=>{await a.click('[data-action="go"][data-value="add"]');await a.click('[data-action="new"][data-value="note"]');await a.set('#edit-form [name="title"]',title);await a.set('[data-rich="body"] textarea',body);await a.click('[data-rich="body"] .rich-mark input');await a.click('[data-action="persistDraft"]');await a.ready("document.querySelector('#notice').textContent.includes('下書きをサーバーに保存しました')&&!document.querySelector('#view').inert")});
+ const b=await tab(debug);
+ await test("別利用者の実画面で下書き非公開",async()=>{await b.role("member");await b.click('[data-action="go"][data-value="drafts"]');await b.ready("document.querySelector('#view').textContent.includes('下書きなし')");assert.equal(await b.evaluate("document.querySelectorAll('[data-action=resumeDraft]').length"),0)});
+ const c=await tab(debug);
+ await test("別ブラウザページの本人下書き復元・本文・装飾",async()=>{await c.role("admin");await c.click('[data-action="go"][data-value="drafts"]');await c.click('[data-action="resumeDraft"]');await c.ready("!!document.querySelector('#edit-form')&&!document.querySelector('#edit-form').hidden");assert.equal(await c.evaluate("document.querySelector('#edit-form [name=title]').value"),title);assert.equal(await c.evaluate("document.querySelector('[data-rich=body] textarea').value"),body);assert.equal(await c.evaluate("document.querySelector('[data-rich=body] .rich-mark input').checked"),true)});
+ await test("下書きの正式保存・原子的削除・実DOM反映",async()=>{await c.click('#edit-form button[type=submit]');await c.ready("!document.querySelector('#edit-form')&&document.querySelector('#view').textContent.includes("+JSON.stringify(title)+")");await c.click('[data-action="go"][data-value="drafts"]');await c.ready("document.querySelector('#view').textContent.includes('下書きなし')")});
+ const d=await tab(debug);
+ await test("別利用者が共有メモを閲覧・JavaScript例外なし",async()=>{await d.role("member");await d.click('[data-action="go"][data-value="menu"]');await d.click('[data-action="go"][data-value="notes"]');await d.ready("document.querySelector('#view').textContent.includes("+JSON.stringify(title)+")");assert.deepEqual([...a.errors,...b.errors,...c.errors,...d.errors],[])});
+ console.table(rows);console.log("Connected browser checks: "+rows.length+"/6 passed");
+}catch(e){console.error(e.message);process.exitCode=1}
+finally{for(const s of sockets)s.close();chrome.kill();await Promise.race([new Promise(ok=>chrome.once("exit",ok)),sleep(1500)]);await host.close();await rm(dir,{recursive:true,force:true}).catch(()=>{})}
