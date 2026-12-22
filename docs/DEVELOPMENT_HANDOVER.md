@@ -217,3 +217,7 @@ gas/p03f/Code.gsを再生成、BackupSmoke.gs（生成元）追加。runP03fAllS
 
 ## Node.js実回帰完了・実GAS試験ゲート
 GitHub Actions（Node 22、read-only、秘密/デプロイなし）初回23/24試験群。旧P03c統合のstorage-v012にchartNumberシャードが未登録でseedが失敗していたため、許容シャード・empty/loadを修正（旧manifestのchartNumber欠落は空配列互換）。後続記録保存後の診察券番号保持の回帰を追加。commit 103ca1eee052dabaf8344f36619804b6c032743b の実Node CI run 50939306227 / job 157251123462で24/24試験群合格、構文エラー0、生成GAS一致確認合格、実Node SHA-256を使用。初回失敗解消。実GAS Utilities/Drive/実ブラウザとは別。次の保存・保全実接続ゲートは gas/p03f/OWNER_SMOKE.md の新規専用3rootとrunP03fAllSmoke（14+5項目）。接続可能ツールにApps Script/Drive操作がないため所有者実行が必要。実データ・既存GAS・公開試験版は変更しない。定期通知/Push・実移行・HTTP認証/実DOM・本番安全性等の未完項目は別工程。
+
+
+## 2026-12-22 P03f 実GAS・Drive所有者試験（再開を含む全19項目の合格結果）
+所有者が新規試験専用GASと3つの非公開専用rootを作成し、Webデプロイなしで実行。初回runP03fAllSmokeは保存試験6/14合格、共有取得・再送の複合項目で不合格、7項目未実施、認証後始末成功、バックアップ未着手。原因は未特定。既存試験状態を保持し、gas/p03f/diagnostic/Code.gs（eb6d7d8e850b062463f56f7e701ca53ff36d733d）で読み取り専用診断：snapshotReadable/operationFound/operationSuccessful/recordFound/numberCorrect/recordMatches/getMatches/replayMatchesすべてtrue、getCode/replayCode OK、writesBlocked 0。gas/p03f/continuation/Code.gs（4e58ddbe075f89f73b1f3fdbae7a7e7cb5ef5e9b）で世代1の検証済みcheckpoint限定・一度限りの再開を追加（代替digest模擬11/11）。実GAS runP03fResume 9/9合格（ログアウト後SESSION_EXPIREDは期待結果）、runP03fBackupOnly 5/5合格（約3分33秒）。初回と再開を合わせ保存14/14、保全5/5の合格結果が揃った。連続一回の19/19成功ではなく、初回の失敗原因は引き続き要調査。所有者が3つのENABLEプロパティ削除を報告、試験用状態・ファイル・その他プロパティは保持。新規GASのみ、本番・公開試験版v0.1.33・既存デプロイは未変更。本データ禁止。診断・再開用全量は個別試験成果物で標準生成Code.gsとは別。次: 実HTTP/Google OAuth・認可設計と接続ホスト・実ブラウザUI、通知スケジューラ/Push、Appleメモ移行、定期保全/容量性能/権限評価。所有者操作が不要な作業は先行して進め、必要時だけまとめて案内する。
