@@ -1,0 +1,10 @@
+import {createHash} from "node:crypto";
+import {readFileSync} from "node:fs";
+import {createIndependentBackup} from "../src/p03e/snapshot-backup.mjs";
+import {createSnapshotJournal} from "../src/p03e/snapshot-journal.mjs";
+import {createDemoData} from "../src/app/data.mjs";
+import {detectMedia} from "../src/app/media.mjs";
+import {backupChecks} from "../src/p03e/backup-checks.mjs";
+const createDrivePort=new Function(readFileSync(new URL("../gas/p03e/DrivePort.gs",import.meta.url),"utf8")+"\nreturn createDrivePort;")();
+const hash=v=>createHash("sha256").update(v).digest("hex");
+const rows=backupChecks({createIndependentBackup,createSnapshotJournal,createDemoData,detectMedia,createDrivePort,hash,hashBytes:hash,byteSize:v=>Buffer.byteLength(v,"utf8")});console.table(rows);if(rows.some(r=>!r.ok))process.exitCode=1;
