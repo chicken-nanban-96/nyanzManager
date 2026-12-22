@@ -225,3 +225,5 @@ GitHub Actions（Node 22、read-only、秘密/デプロイなし）初回23/24�
 
 ## 接続モード実HTTP・実ブラウザ試験
 ローカル試験専用 tests/local-connected-host.mjs / src/app/connected-local.mjs を追加。127.0.0.1限定、固定2 fixture主体・乱数トークン/ハッシュ保持、同一origin POST・サイズ/Content-Type/Host検証、no-store/CSP、実データ・Drive/GAS/OAuthなし、終了時全状態消去。公開試験版v0.1.33は未変更。実Node HTTPテスト6/6と全25/25試験群、構文0、GAS生成物一致確認合格（commit d2055f0a931f57e9b79306f1a4ce02c0841ffcce / run 50947238556 / job 157277644412）。実Chrome CDPモバイル幅の試験を追加（依存npmなし、CIの一時profile）。初回は第2ページ起動で停止、document.readyStateとtabのforeground化で試験準備競合を解消。再試験 run 50947707308 / job 157279197524 は起動・実DOM下書き保存・他利用者の下書き非公開・別ページ本人復元（本文/装飾）まで4/6通過、正式保存ボタン後の遷移で停止。uiEventのclickラッパーがdata-actionなしのネイティブsubmitボタンでも先にinert/UI busyにする不具合の疑いがあり、無関係なclickをロック前に除外（f7c457f6af94f80a63950628c4ddd68cdab9355a）。修正後の実Chrome試験結果は別記。試験方法 docs/CONNECTED_LOCAL_TEST.md。実GAS HTTP・OAuth・Safari/iPhone・本番容量/権限は未検証。
+
+修正後 commit f7c457f6af94f80a63950628c4ddd68cdab9355a / CI run 50947899067 / job 157279834490 は生成GAS一致、全25/25回帰群、構文0、実Chrome CDP 6/6合格。ネイティブsubmitを無関係clickラッパーの先行inertから除外して正式保存と下書き削除、別利用者共有閲覧まで成功。実Chromeで390px幅、架空メモの装飾復元確認。ブラウザ実添付・Safari/iPhone、Google OAuth/実HTTP GAS、通知配信・移行は残る。公開試験版v0.1.33、GASの配備は未変更。
