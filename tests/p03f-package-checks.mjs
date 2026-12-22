@@ -1,0 +1,11 @@
+import {createHash} from "node:crypto";
+import {readFileSync} from "node:fs";
+import {fileURLToPath} from "node:url";
+import {join} from "node:path";
+import {buildGasBundle} from "../src/p03e/gas-bundle.mjs";
+import {gasPackageChecks} from "../src/p03e/gas-package-checks.mjs";
+const root=fileURLToPath(new URL("../",import.meta.url)),read=p=>readFileSync(join(root,p),"utf8"),bundle=buildGasBundle(read);
+if(bundle!==read("gas/p03f/Code.gs"))throw Error("P03f bundle is stale");
+const hash=v=>createHash("sha256").update(v).digest("hex");
+const rows=gasPackageChecks({bundle,hash,hashBytes:hash,sessionHash:v=>createHash("sha256").update(v).digest("base64url"),byteSize:v=>Buffer.byteLength(v,"utf8")});
+console.table(rows);if(rows.some(x=>!x.ok))process.exitCode=1;
