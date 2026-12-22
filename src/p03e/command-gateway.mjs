@@ -33,7 +33,13 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
     const draftState=s.drafts||{generation:0,owners:{"fixture-admin":{},"fixture-member":{}}};
     const sharedRefs=new Set(),ownRefs=new Set();
     function refs(x,out){if(!x||typeof x!=="object")return;if(own(x,"attachmentId"))out.add(x.attachmentId);for(const v of Object.values(x))refs(v,out)}
-    for(const [k,v] of Object.entries(s))if(k!=="drafts")refs(v,sharedRefs);
+    // Only formally shared records and their history grant household access.
+    // Conflict copies and operation results are not published records.
+    for(const [k,records] of [["domain","shards"],["medical","records"],["notes","records"]]){
+     refs(s[k][records],sharedRefs);refs(s[k].history,sharedRefs);
+     for(const c of s[k].conflicts)if(c.actor===actor)refs(c,ownRefs);
+     for(const e of Object.values(s[k][k==="domain"?"operations":"ops"]))if(JSON.parse(e.signature).actor===actor)refs(e.result,ownRefs);
+    }
     refs(draftState.owners[actor],ownRefs);
     const allowed=key=>sharedRefs.has(key)||ownRefs.has(key);
     const ownPending=key=>{const m=pending.get(key);return m?.actor===actor?m:null};
@@ -74,7 +80,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
     }
     if(r.action.startsWith("draft.")){
      const rows=draftState.owners[actor];
-     if(r.action==="draft.list")return exact(p,[])?ok({items:Object.values(rows)}):no("VALIDATION_ERROR");
+     if(r.action==="draft.list")return exact(p,[])?ok({generation,items:Object.values(rows)}):no("VALIDATION_ERROR");
      if(!id(p.id)||["__proto__","constructor","prototype"].includes(p.id))return no("VALIDATION_ERROR");
      const old=own(rows,p.id)?rows[p.id]:null;
      if(r.action==="draft.get")return !exact(p,["id"])?no("VALIDATION_ERROR"):old?ok(old):no("NOT_FOUND");
