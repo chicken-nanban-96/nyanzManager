@@ -17,6 +17,7 @@ async function integrationChecks(make,domain,storage,digest){
  await test("同じ操作IDで別利用者拒否",async()=>{const {api,v}=await setup();await api.save(A,v);return (await api.save(B,v)).code==="OPERATION_MISMATCH"});
  await test("競合時に本文と原本を両方保持",async()=>{const {api,v}=await setup();const first=await api.save(A,v);const edit={...v,id:first.item.id,revision:1,operationId:"edit"};await api.save(A,edit);const m=await api.stage(B,bytes);const r=await api.save(B,{...edit,operationId:"conflict",payload:{...v.payload,commonBody:"別の内容"}},[m.data.id]);const x=await api.read(A);return r.code==="CONFLICT"&&x.data.conflicts[0].draft.commonBody==="別の内容"&&x.data.records.visit[0].revision===2&&x.data.links[0].conflictId===r.conflict.id&&(await api.download(A,m.data.id)).ok});
  await test("未認証モデル拒否",async()=>{const {api,v}=await setup();return (await api.read("stranger")).code==="UNAUTHENTICATED"&&(await api.save("stranger",v)).code==="UNAUTHENTICATED"});
+ await test("診察券番号の追加・後続保存後の再取得",async()=>{const {api,c,h,v}=await setup();const r=await api.save(A,{type:"chartNumber",id:null,revision:0,operationId:"chart",payload:{catId:c.id,hospitalId:h.id,number:"0042"}});if(!r.ok||!(await api.save(B,v)).ok)return false;const x=await api.read(A);return x.ok&&x.data.records.chartNumber.length===1&&x.data.records.chartNumber[0].id===r.item.id&&x.data.records.chartNumber[0].number==="0042"});
  return out;
 }
 export {integrationChecks};
