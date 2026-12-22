@@ -2,10 +2,11 @@ import {detectMedia} from "./media.mjs";
 const no=code=>({ok:false,code}),max=12*1024*1024,chunk=65536;
 const hex=b=>Array.from(b,x=>x.toString(16).padStart(2,"0")).join("");
 function createConnectedMedia({run,uuid,makeURL=(b,mime)=>URL.createObjectURL(new Blob([b],{type:mime})),revokeURL=u=>URL.revokeObjectURL(u)}){
- const known=new Map(),cache=new Map(),urls=new Map();let epoch=0;
- function clear(){epoch++;for(const u of urls.values())revokeURL(u);known.clear();cache.clear();urls.clear()}
- function evict(id){if(urls.has(id))revokeURL(urls.get(id));urls.delete(id);cache.delete(id);known.delete(id)}
- function install(rows){for(const m of rows)known.set(m.id,m)}
+ const known=new Map(),cache=new Map(),urls=new Map(),published=new Set();let epoch=0;
+ function clear(){epoch++;for(const u of urls.values())revokeURL(u);known.clear();cache.clear();urls.clear();published.clear()}
+ function evict(id){if(urls.has(id))revokeURL(urls.get(id));urls.delete(id);cache.delete(id);known.delete(id);published.delete(id)}
+ function install(rows){for(const m of rows){known.set(m.id,m);published.add(m.id)}}
+ function reconcile(rows){const visible=new Set(rows.map(m=>m.id));for(const id of published)if(!visible.has(id))evict(id);install(rows)}
  function get(id){const m=known.get(id);return m?{...m}:null}
  function url(id){return urls.get(id)||null}
  function bytes(id){const b=cache.get(id);return b?new Uint8Array(b):null}
@@ -35,10 +36,10 @@ function createConnectedMedia({run,uuid,makeURL=(b,mime)=>URL.createObjectURL(ne
    const m=info.data;if(m.id!==id||!Number.isSafeInteger(m.size)||m.size<1||m.size>max)return no("INVALID_MEDIA");
    const b=new Uint8Array(m.size);
    for(let offset=0;offset<b.length;offset+=chunk){const n=Math.min(chunk,b.length-offset),z=await call("media.read",{id,offset,length:n});if(!z.ok)return z;const p=z.data;if(p.id!==id||p.offset!==offset||typeof p.hex!=="string"||p.hex.length!==2*n||!/^[0-9a-f]+$/.test(p.hex)||p.eof!==(offset+n===b.length))return no("INVALID_MEDIA");for(let i=0;i<n;i++)b[offset+i]=parseInt(p.hex.slice(2*i,2*i+2),16)}
-   const t=detectMedia(b);if(!t||t.mime!==m.mime||t.ext!==m.ext||e!==epoch)return no("INVALID_MEDIA");remember(m,b);return info;
+   const t=detectMedia(b);if(!t||t.mime!==m.mime||t.ext!==m.ext||e!==epoch)return no("INVALID_MEDIA");remember(m,b);published.add(id);return info;
   });
  }
  async function info(id){return run(async call=>{const r=await call("media.info",{id});if(r.ok)install([r.data]);return r})}
- return {add,load,info,install,get,url,bytes,clear,evict};
+ return {add,load,info,install,reconcile,get,url,bytes,clear,evict};
 }
 export {createConnectedMedia};
