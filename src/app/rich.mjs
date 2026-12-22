@@ -9,21 +9,21 @@ function createRichCodec(lookup){
  return {validate:v=>!!v&&typeof v==="object"&&!Array.isArray(v)&&Object.keys(v).length===2&&Array.isArray(v.attachments)&&v.attachments.every(a=>a&& (Object.hasOwn(fixtures,a.attachmentId)||!!lookup(a.attachmentId)))&&validateRich(v.value,v.attachments),plain:plainText,isImage:id=>id==="sample-photo"||!!lookup(id)?.mime.startsWith("image/")}
 }
 const richCodec=createRichCodec(id=>mediaStore.get(id));
-function editableDoc(value,attachments=[]){
+function editableDoc(value,attachments=[],lookup=null){
  const doc=typeof value==="string"?fromText(value):value??fromText("");
- const packet={value:doc,attachments};if(!validate(packet))throw Error("未対応の本文形式");
+ const packet={value:doc,attachments};if(!(lookup?createRichCodec(lookup).validate(packet):validate(packet)))throw Error("未対応の本文形式");
  // This first editor supports paragraph/text/attachment nodes and the four basic marks only.
  if(doc.doc.content.some(p=>p.type!=="paragraph"||p.attrs||p.content.some(n=>!["text","attachment"].includes(n.type)||n.marks?.some(m=>!marks.includes(m.type)))))throw Error("この本文は現在の編集機能では編集できません");
  return copy(packet)
 }
-function packetFromRows(rows,uuid){
+function packetFromRows(rows,uuid,lookup=null){
  const attachments=[],content=[];
  for(const p of rows){const nodes=[];for(const n of p.nodes){
  if(n.kind==="text"){if(n.text)nodes.push({type:"text",text:n.text,...(n.marks.length?{marks:n.marks.map(type=>({type}))}:{})})}
  else {const id=n.id||uuid();attachments.push({id,attachmentId:n.attachmentId,placement:"inline",displayMode:n.displayMode||"card",previewSize:n.previewSize||"medium",displayName:n.displayName||fixtureName(n.attachmentId),...(n.description?{description:n.description}:{})});nodes.push({type:"attachment",attrs:{useId:id}})}
  }content.push({type:"paragraph",content:nodes})}
  const packet={value:{editorSchemaVersion:1,doc:{type:"doc",content}},attachments};
- if(!validate(packet))throw Error("本文または資料の入力内容を確認してください");
+ if(!(lookup?createRichCodec(lookup).validate(packet):validate(packet)))throw Error("本文または資料の入力内容を確認してください");
  return packet
 }
 export {createRichCodec,fixtures,fixtureName,marks,richCodec,editableDoc,packetFromRows,mediaStore};
