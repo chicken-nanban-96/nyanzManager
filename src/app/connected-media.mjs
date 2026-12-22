@@ -1,0 +1,44 @@
+import {detectMedia} from "./media.mjs";
+const no=code=>({ok:false,code}),max=12*1024*1024,chunk=65536;
+const hex=b=>Array.from(b,x=>x.toString(16).padStart(2,"0")).join("");
+function createConnectedMedia({run,uuid,makeURL=(b,mime)=>URL.createObjectURL(new Blob([b],{type:mime})),revokeURL=u=>URL.revokeObjectURL(u)}){
+ const known=new Map(),cache=new Map(),urls=new Map();let epoch=0;
+ function clear(){epoch++;for(const u of urls.values())revokeURL(u);known.clear();cache.clear();urls.clear()}
+ function evict(id){if(urls.has(id))revokeURL(urls.get(id));urls.delete(id);cache.delete(id);known.delete(id)}
+ function install(rows){for(const m of rows)known.set(m.id,m)}
+ function get(id){const m=known.get(id);return m?{...m}:null}
+ function url(id){return urls.get(id)||null}
+ function bytes(id){const b=cache.get(id);return b?new Uint8Array(b):null}
+ function remember(m,b){if(!m||!Number.isSafeInteger(m.size)||m.size!==b.length||m.size<1||m.size>max)throw Error("INVALID_MEDIA");if(urls.has(m.id))revokeURL(urls.get(m.id));known.set(m.id,m);cache.set(m.id,b);urls.set(m.id,makeURL(b,m.mime))}
+ async function add(file,{imageOnly=false}={}){
+  const e=epoch;
+  if(!file||!Number.isSafeInteger(file.size)||file.size<1||file.size>max||typeof file.arrayBuffer!=="function")return no("FILE_SIZE");
+  let b;try{b=new Uint8Array(await file.arrayBuffer())}catch{return no("READ_FAILED")}
+  if(e!==epoch)return no("CANCELLED");
+  const t=detectMedia(b);if(b.length!==file.size||!t||imageOnly&&!t.mime.startsWith("image/")||file.type&&file.type!=="application/octet-stream"&&file.type!==t.mime)return no("MEDIA_TYPE");
+  const name=String(file.name||"sample."+t.ext).replace(/[\x00-\x1f\x7f\\/]/g,"_").slice(0,180)||"sample."+t.ext,uploadId=uuid();
+  return run(async call=>{
+   const retry=async(action,p)=>{const z=await call(action,p);return z.code==="OUTCOME_UNKNOWN"?call(action,p):z};
+   let z=await retry("media.begin",{uploadId,name,mime:t.mime,size:b.length});if(!z.ok)return z;
+   const id=z.data.id;
+   // Always replay the exact bytes from offset zero, even if part was received.
+   for(let offset=0;offset<b.length;offset+=chunk){z=await retry("media.chunk",{id,offset,hex:hex(b.subarray(offset,offset+chunk))});if(!z.ok)return z}
+   z=await retry("media.finish",{id});if(!z.ok)return z;if(e!==epoch)return no("CANCELLED");
+   if(z.data.id!==id||z.data.size!==b.length||z.data.mime!==t.mime)return no("INVALID_MEDIA");
+   remember(z.data,b);return z;
+  });
+ }
+ async function load(id){
+  const e=epoch;
+  return run(async call=>{
+   const info=await call("media.info",{id});if(!info.ok){evict(id);return info}
+   const m=info.data;if(m.id!==id||!Number.isSafeInteger(m.size)||m.size<1||m.size>max)return no("INVALID_MEDIA");
+   const b=new Uint8Array(m.size);
+   for(let offset=0;offset<b.length;offset+=chunk){const n=Math.min(chunk,b.length-offset),z=await call("media.read",{id,offset,length:n});if(!z.ok)return z;const p=z.data;if(p.id!==id||p.offset!==offset||typeof p.hex!=="string"||p.hex.length!==2*n||!/^[0-9a-f]+$/.test(p.hex)||p.eof!==(offset+n===b.length))return no("INVALID_MEDIA");for(let i=0;i<n;i++)b[offset+i]=parseInt(p.hex.slice(2*i,2*i+2),16)}
+   const t=detectMedia(b);if(!t||t.mime!==m.mime||t.ext!==m.ext||e!==epoch)return no("INVALID_MEDIA");remember(m,b);return info;
+  });
+ }
+ async function info(id){return run(async call=>{const r=await call("media.info",{id});if(r.ok)install([r.data]);return r})}
+ return {add,load,info,install,get,url,bytes,clear,evict};
+}
+export {createConnectedMedia};
