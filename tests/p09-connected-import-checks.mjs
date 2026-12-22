@@ -1,0 +1,42 @@
+import assert from "node:assert/strict";
+import {deflateRawSync} from "node:zlib";
+import {randomUUID} from "node:crypto";
+import {crc32} from "../src/app/zip.mjs";
+import {readImportZip} from "../src/p09/import-archive.mjs";
+import {createConnectedImport} from "../src/app/connected-import.mjs";
+import {createConnectedData} from "../src/app/connected-data.mjs";
+import {createCommandClient} from "../src/app/command-client.mjs";
+import {startConnectedHost} from "./local-connected-host.mjs";
+const enc=s=>Buffer.from(s,"utf8");
+function zip(entries,{descriptor=false}={}){
+ let offset=0;const locals=[],centrals=[];
+ for(const x of entries){
+  const name=enc(x.path),raw=Buffer.from(x.raw),method=x.method??8,packed=method===8?deflateRawSync(raw):raw,crc=crc32(raw),flags=0x800|(descriptor?8:0);
+  const l=Buffer.alloc(30);l.writeUInt32LE(0x04034b50);l.writeUInt16LE(20,4);l.writeUInt16LE(flags,6);l.writeUInt16LE(method,8);if(!descriptor){l.writeUInt32LE(crc,14);l.writeUInt32LE(packed.length,18);l.writeUInt32LE(raw.length,22)}l.writeUInt16LE(name.length,26);
+  const dd=Buffer.alloc(descriptor?16:0);if(descriptor){dd.writeUInt32LE(0x08074b50);dd.writeUInt32LE(crc,4);dd.writeUInt32LE(packed.length,8);dd.writeUInt32LE(raw.length,12)}
+  const c=Buffer.alloc(46);c.writeUInt32LE(0x02014b50);c.writeUInt16LE(0x314,4);c.writeUInt16LE(20,6);c.writeUInt16LE(flags,8);c.writeUInt16LE(method,10);c.writeUInt32LE(crc,16);c.writeUInt32LE(packed.length,20);c.writeUInt32LE(raw.length,24);c.writeUInt16LE(name.length,28);c.writeUInt32LE(x.external??(x.path.endsWith("/")?0x41ed0010:0x81a40000),38);c.writeUInt32LE(offset,42);
+  locals.push(l,name,packed,dd);centrals.push(c,name);offset+=l.length+name.length+packed.length+dd.length;
+ }
+ const central=Buffer.concat(centrals),end=Buffer.alloc(22);end.writeUInt32LE(0x06054b50);end.writeUInt16LE(entries.length,8);end.writeUInt16LE(entries.length,10);end.writeUInt32LE(central.length,12);end.writeUInt32LE(offset,16);return Buffer.concat([...locals,central,end]);
+}
+const raw="# 2026/12/22 架空の観察\r\n猫 4.3kg\r\n\r\n  空白を保持\r\n",raw2="# 2026/12/23 架空資料\n![資料](資料.pdf)\n",secret="# 2026/12/24 除外\npassword: SYNTHETIC_ONLY_EXCLUDE\n";
+const archive=zip([{path:"猫/",raw:"",method:0},{path:"猫/記録.md",raw:raw+raw2+secret},{path:"猫/資料.pdf",raw:"%PDF-fixture",method:0}],{descriptor:true});
+const file=(name,bytes)=>({name,size:bytes.length,arrayBuffer:async()=>Uint8Array.from(bytes).buffer});
+const tests=[];const test=async(name,fn)=>{try{await fn();tests.push({name,ok:true})}catch(e){tests.push({name,ok:false,error:e.message})}};
+await test("UTF-8名・stored/deflate・descriptor・原文バイト一致",async()=>{const m=await readImportZip(archive);assert.equal(m.size,2);assert.equal(Buffer.from(m.get("猫/記録.md").bytes).toString(),raw+raw2+secret);assert.equal(Buffer.from(m.get("猫/資料.pdf").bytes).toString(),"%PDF-fixture")});
+await test("危険パス・大小文字重複・symlink拒否",async()=>{for(const entries of [[{path:"../bad.md",raw:"x"}],[{path:"a.md",raw:"x"},{path:"A.md",raw:"y"}],[{path:"link.md",raw:"x",external:0xa1ff0000}],[{path:"a",raw:"x"},{path:"a/b.md",raw:"y"}]])await assert.rejects(()=>readImportZip(zip(entries)))});
+await test("CRC破損・展開比率超過・切断拒否",async()=>{const x=zip([{path:"a.md",raw:"test",method:0}]);x[34]^=1;await assert.rejects(()=>readImportZip(x));await assert.rejects(()=>readImportZip(zip([{path:"a.md",raw:"x".repeat(50000)}])));await assert.rejects(()=>readImportZip(archive.subarray(0,archive.length-3)))});
+const h=await startConnectedHost(),post=(path,body)=>fetch(h.origin+path,{method:"POST",headers:{"Content-Type":"application/json",Origin:h.origin},body});
+async function client(role,observe=()=>{}){const s=await(await post("/fixture/session",JSON.stringify({role}))).json();return createCommandClient({send:async b=>{observe(JSON.parse(b));return (await post("/fixture/command",b)).text()},getToken:()=>s.token,requestId:randomUUID,byteSize:Buffer.byteLength})}
+try{
+ let sent=[];const c=await client("admin",r=>sent.push(r)),d=createConnectedData({client:c,uuid:randomUUID});assert.equal((await d.refresh()).ok,true);
+ const i=createConnectedImport(d);let first,second;
+ await test("候補は端末内のみ・秘密情報疑いは内容を保持しない",async()=>{const n=sent.length,z=await i.load(file("試験.zip",archive));assert.equal(z.ok,true,z.code);assert.equal(sent.length,n);const rows=i.list().candidates;assert.equal(rows.length,3);[first,second]=rows;assert.equal(first.raw,raw);assert.equal(second.raw,raw2);assert.equal(rows[2].state,"blocked");assert.equal(JSON.stringify(rows).includes("SYNTHETIC_ONLY_EXCLUDE"),false);assert.equal(second.requiresTextOnly,true);assert.equal(second.attachments[0].status,"found")});
+ await test("承認前登録拒否・添付原本未移行の確認必須",async()=>{const n=sent.length;assert.equal((await i.commit(first.id)).code,"REVIEW_REQUIRED");assert.equal(i.review(first.id).code,"SECRET_REVIEW_REQUIRED");assert.equal(i.review(second.id,{confirmed:true}).code,"ATTACHMENT_REVIEW_REQUIRED");assert.equal(i.review("blocked-2",{confirmed:true}).code,"NOT_REVIEWABLE");assert.equal(sent.length,n)});
+ let record;
+ await test("個別承認後のみ原文をHTTP経由保存・CRLF/空白保持",async()=>{assert.equal(i.review(first.id,{confirmed:true}).ok,true);const r=await i.commit(first.id);assert.equal(r.ok,true,r.code);record=r.data.id;assert.equal(d.body(d.get("note",record)),raw);assert.equal(sent.filter(r=>r.action==="record.create").length,1);assert.equal(sent.some(r=>JSON.stringify(r).includes("SYNTHETIC_ONLY_EXCLUDE")),false)});
+ await test("再読込・別ZIP名でも同じ記録、別利用者の二重登録拒否",async()=>{const fresh=createConnectedData({client:c,uuid:randomUUID});assert.equal((await fresh.refresh()).ok,true);const m=createConnectedImport(fresh);assert.equal((await m.load(file("別名.zip",archive))).ok,true);const id=m.list().candidates[0].id;assert.equal(id,first.id);m.review(id,{confirmed:true});assert.equal((await m.commit(id)).data.id,record);const b=createConnectedData({client:await client("member"),uuid:randomUUID});assert.equal((await b.refresh()).ok,true);const j=createConnectedImport(b);assert.equal((await j.load(file("試験.zip",archive))).ok,true);j.review(id,{confirmed:true});assert.equal((await j.commit(id)).code,"OPERATION_MISMATCH");assert.equal(b.list("note").filter(n=>b.body(n)===raw).length,1)});
+ await test("欠落確認後は原文リンクのみ保持・候補消去で登録済み不変",async()=>{assert.equal(i.review(second.id,{confirmed:true,allowTextOnly:true}).ok,true);const r=await i.commit(second.id);assert.equal(r.ok,true,r.code);assert.equal(d.body(d.get("note",r.data.id)),raw2);assert.equal(d.get("note",r.data.id).attachments.length,0);i.clear();assert.equal(i.list(),null);assert.equal(d.body(d.get("note",record)),raw)});
+ await test("不正UTF-8・未対応拡張子・切断時の読込拒否",async()=>{assert.equal((await i.load(file("a.md",Buffer.from([0xff])))).ok,false);assert.equal((await i.load(file("a.html",enc("x")))).code,"IMPORT_FILE_TYPE");d.disconnect();assert.equal((await i.load(file("a.md",enc(raw)))).code,"REFRESH_REQUIRED")});
+}finally{await h.close()}
+console.table(tests);if(tests.some(x=>!x.ok))process.exitCode=1;
