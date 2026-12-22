@@ -27,7 +27,7 @@ if(!allowed||!cleaned||!validGoogleConfig(config)){
  if(callback)run(async()=>{
   msg("認証応答を確認しています。");const r=await flow.complete(search);
   if(!r.ok){msg("ログインが拒否されたか、認証の有効期限が切れました。");return}
-  token=r.session;const z=await mountConnectedApp({client,onChange:s=>{if(s.phase==="disconnected"){token=null;logout.hidden=true}}});
+  token=r.session;msg("本人確認が完了しました。データを読み込んでいます。");const z=await mountConnectedApp({client,onChange:s=>{if(s.phase==="disconnected"){token=null;logout.hidden=true}}});
   if(!z.ok){if(token)await client.call("session.logout",{});clear();msg("保存サーバーへ接続できませんでした。");return}
   model=z.data;logout.hidden=false;msg("本人確認・架空データ接続に成功しました。");
  });

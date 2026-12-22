@@ -107,12 +107,12 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
     // A single-generation, read-only view. Never return operation ledgers,
     // other users' settings, private drafts or conflict payloads.
     if(r.action==="view.load"){
-     if(!exact(p,[]))return no("VALIDATION_ERROR");
+     if(!exact(p,[])&&!(exact(p,["includeDrafts"])&&p.includeDrafts===true))return no("VALIDATION_ERROR");
      const part=(x,key)=>({generation:x.generation,[key]:x[key],history:x.history});
      const notification=s.notifications;
      const visibleMedia=new Set(),shared={domain:part(s.domain,"shards"),medical:part(s.medical,"records"),notes:part(s.notes,"records")};
      refs(shared,visibleMedia);refs(draftState.owners[actor],visibleMedia);
-     return ok(clone({generation,actor,shared,settings:s.notes.settings[actor],notification:{generation:notification.generation,sequence:notification.sequence,settings:notification.settings[actor],inbox:notification.inbox[actor]},media:media.filter(m=>visibleMedia.has(m.id)).map(meta)}));
+     return ok(clone({generation,actor,shared,settings:s.notes.settings[actor],notification:{generation:notification.generation,sequence:notification.sequence,settings:notification.settings[actor],inbox:notification.inbox[actor]},media:media.filter(m=>visibleMedia.has(m.id)).map(meta),...(p.includeDrafts===true?{drafts:{generation,items:Object.values(draftState.owners[actor])}}:{})}));
     }
     const api=makeData(s,actor,lookup);
     if(r.action==="record.list"){if(!exact(p,["type"])||!types.includes(p.type))return no("VALIDATION_ERROR");return ok({generation,items:api.list(p.type)})}

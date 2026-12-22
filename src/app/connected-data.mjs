@@ -6,7 +6,7 @@ const readMethods=["list","get","ids","title","date","text","body","matches","me
 const ref=r=>({type:r.type,id:r.id}),revRef=r=>({...ref(r),revision:r.revision});
 function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onChange=()=>{},mediaOptions={}}){
  if(!client||typeof client.call!=="function"||typeof uuid!=="function")throw Error("INVALID_CONFIG");
- let model=null,projection=null,phase="disconnected",lastCode=null,held=false,epoch=0,pending=null,draftRows=[];
+ let model=null,projection=null,phase="disconnected",lastCode=null,held=false,epoch=0,pending=null,draftRows=[],combinedView=true;
  const state=()=>({phase,lastCode,generation:projection?.generation??null,actor:projection?.actor??null,pending:pending?{action:pending.action,operationId:pending.payload.operationId??null}:null});
  function notify(){try{onChange(state())}catch{}}
  function status(p,code=null){phase=p;lastCode=code;notify()}
@@ -21,7 +21,7 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
   // The other user's local placeholder settings contain no actual other-user data.
   const initialState={schemaVersion:2,mode:"SYNTHETIC_ONLY",domain:{...s.domain,conflicts:[],operations:{}},medical:{...s.medical,conflicts:[],ops:{}},notes:{...s.notes,conflicts:[],ops:{},settings:{[a]:v.settings,[b]:{...clone(v.settings),favorites:[],notePins:[],searchHistory:[],savedSearches:[]}}},notifications:{generation:n.generation,sequence:n.sequence,settings:{[a]:n.settings,[b]:clone(n.settings)},inbox:{[a]:n.inbox,[b]:[]}}};
   const next=createDemoData({uuid,now,actor:a,initialState,mediaLookup:id=>meta.get(id)});
-  model=next;projection=clone(v);media.reconcile(v.media);
+  model=next;projection=clone(v);delete projection.drafts;media.reconcile(v.media);
  }
  const expired=z=>["UNAUTHENTICATED","SESSION_EXPIRED","FORBIDDEN"].includes(z.code);
  async function auxiliary(fn){
@@ -39,13 +39,14 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
   submit:(id,expectedRevision,operationId)=>write("draft.submit",{id,expectedRevision,operationId}).then(resultItem)
  };
  async function refreshInner(e){
-  // View and private drafts are separate requests. Publish only a matching
-  // snapshot generation, never a mixture produced during a concurrent save.
+  // New servers return private drafts and the shared view in one verified generation.
+  // Older deployments explicitly reject the option; retain their two-read fallback.
   for(let attempt=0;attempt<3;attempt++){
-   const z=await client.call("view.load");
+   let z=await client.call("view.load",combinedView?{includeDrafts:true}:{});
    if(e!==epoch)return no("CANCELLED");
+   if(combinedView&&!z.ok&&z.code==="VALIDATION_ERROR"){combinedView=false;z=await client.call("view.load");if(e!==epoch)return no("CANCELLED")}
    if(!z.ok){if(expired(z)){disconnect();return z}status("stale",z.code);return z}
-   const dr=await client.call("draft.list",{});if(e!==epoch)return no("CANCELLED");
+   const dr=combinedView?{ok:true,data:z.data?.drafts}:await client.call("draft.list",{});if(e!==epoch)return no("CANCELLED");
    if(!dr.ok){if(expired(dr)){disconnect();return dr}status("stale",dr.code);return dr}
    if(!Number.isSafeInteger(dr.data?.generation)){status("stale","INVALID_DRAFT_LIST");return no("INVALID_DRAFT_LIST")}
    if(dr.data.generation!==z.data?.generation)continue;
