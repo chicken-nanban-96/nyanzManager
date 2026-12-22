@@ -55,7 +55,7 @@ function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,n
    if(!unauth&&(typeof r.auth!=="string"||!/^[A-Za-z0-9_-]{43}$/.test(r.auth)))return reply(no("UNAUTHENTICATED"));
    const result=withRequest(()=>{
     if(authActions.includes(r.action))return auth.dispatch(r);
-    if(!allowVolatileMedia&&volatileMedia.includes(r.action))return no("STAGING_NOT_CONNECTED");
+    if(!allowVolatileMedia&&volatileMedia.includes(r.action)){const a=auth.dispatch({apiVersion:1,action:"session.me",auth:r.auth,payload:{}});return a.ok?no("STAGING_NOT_CONNECTED"):a}
     return gateway.dispatch(r);
    });
    return reply(result);
