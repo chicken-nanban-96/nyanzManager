@@ -1,15 +1,16 @@
 // Connected read model and explicit async writes. Never falls back to demo data.
 import {createDemoData} from "./data.mjs";
+import {createConnectedMedia} from "./connected-media.mjs";
 const clone=x=>JSON.parse(JSON.stringify(x)),plain=x=>!!x&&typeof x==="object"&&!Array.isArray(x),no=code=>({ok:false,code}),actorIds=["fixture-admin","fixture-member"];
 const readMethods=["list","get","ids","title","date","text","body","matches","medicalList","search","folderName","noteQuery","calendar","calendarPartial","catMaterials","allRecords","trash","partialPlans","exportCalendar","relations","compatible","planStatus","concernParts","concernExcerpt","historyFor","folderImpact","tagImpact","recordTags","tagAssignment","latest","remaining","benefitUses"];
 const ref=r=>({type:r.type,id:r.id}),revRef=r=>({...ref(r),revision:r.revision});
-function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onChange=()=>{}}){
+function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onChange=()=>{},mediaOptions={}}){
  if(!client||typeof client.call!=="function"||typeof uuid!=="function")throw Error("INVALID_CONFIG");
  let model=null,projection=null,phase="disconnected",lastCode=null,held=false,epoch=0,pending=null;
  const state=()=>({phase,lastCode,generation:projection?.generation??null,actor:projection?.actor??null,pending:pending?{action:pending.action,operationId:pending.payload.operationId??null}:null});
  function notify(){try{onChange(state())}catch{}}
  function status(p,code=null){phase=p;lastCode=code;notify()}
- function disconnect(){epoch++;model=null;projection=null;pending=null;status("disconnected")}
+ function disconnect(){epoch++;media.clear();model=null;projection=null;pending=null;status("disconnected")}
  function requireModel(){if(!model)throw Error("NOT_CONNECTED");return model}
  function install(v){
   if(!plain(v)||!actorIds.includes(v.actor)||!Number.isSafeInteger(v.generation)||v.generation<0||!plain(v.shared)||!plain(v.settings)||!plain(v.notification)||!Array.isArray(v.media))throw Error("INVALID_VIEW");
@@ -20,9 +21,23 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
   // The other user's local placeholder settings contain no actual other-user data.
   const initialState={schemaVersion:2,mode:"SYNTHETIC_ONLY",domain:{...s.domain,conflicts:[],operations:{}},medical:{...s.medical,conflicts:[],ops:{}},notes:{...s.notes,conflicts:[],ops:{},settings:{[a]:v.settings,[b]:{...clone(v.settings),favorites:[],notePins:[],searchHistory:[],savedSearches:[]}}},notifications:{generation:n.generation,sequence:n.sequence,settings:{[a]:n.settings,[b]:clone(n.settings)},inbox:{[a]:n.inbox,[b]:[]}}};
   const next=createDemoData({uuid,now,actor:a,initialState,mediaLookup:id=>meta.get(id)});
-  model=next;projection=clone(v);
+  model=next;projection=clone(v);media.install(v.media);
  }
  const expired=z=>["UNAUTHENTICATED","SESSION_EXPIRED","FORBIDDEN"].includes(z.code);
+ async function auxiliary(fn){
+  if(held)return no("BUSY");if(!model||phase!=="ready"||pending)return no("REFRESH_REQUIRED");
+  held=true;const e=epoch;
+  const call=async(a,p)=>{if(e!==epoch)return no("CANCELLED");const z=await client.call(a,p);if(e!==epoch)return no("CANCELLED");if(expired(z))disconnect();return z};
+  try{return await fn(call)}catch{return no("OUTCOME_UNKNOWN")}finally{held=false}
+ }
+ const media=createConnectedMedia({run:auxiliary,uuid,...mediaOptions});
+ const drafts={
+  list:()=>auxiliary(call=>call("draft.list",{})),
+  get:id=>auxiliary(call=>call("draft.get",{id})),
+  save:(id,expectedRevision,value)=>write("draft.save",{id,expectedRevision,value}),
+  remove:(id,expectedRevision)=>write("draft.remove",{id,expectedRevision}),
+  submit:(id,expectedRevision,operationId)=>write("draft.submit",{id,expectedRevision,operationId}).then(resultItem)
+ };
  async function refreshInner(e){
   const z=await client.call("view.load");
   if(e!==epoch)return no("CANCELLED");
@@ -103,7 +118,7 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
   setMany:(actor,patches)=>actor===projection?.actor?write("notification.settings.update",{expectedGeneration:projection.notification.generation,patches}):Promise.resolve(no("FORBIDDEN")),
   reset:actor=>actor===projection?.actor?write("notification.settings.reset",{expectedGeneration:projection.notification.generation}):Promise.resolve(no("FORBIDDEN"))
  };
- const api={mode:"CONNECTED_SYNTHETIC_ONLY",refresh,disconnect,state,write,resolveUnknown,acknowledgeUnknown,settings,notifications,...methods};
+ const api={mode:"CONNECTED_SYNTHETIC_ONLY",refresh,disconnect,state,write,resolveUnknown,acknowledgeUnknown,settings,notifications,media,drafts,...methods};
  for(const k of readMethods)api[k]=(...args)=>requireModel()[k](...args);
  for(const k of ["actor","otherActor","names","visible","trashTypes","relationKinds"])Object.defineProperty(api,k,{get:()=>requireModel()[k],enumerable:true});
  return api;
