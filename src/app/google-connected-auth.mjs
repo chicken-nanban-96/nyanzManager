@@ -33,7 +33,7 @@ function createGoogleFlow({config,client,storage,random=()=>b64(crypto.getRandom
    const r=await client.call("session.challenge",{codeChallenge});if(!r.ok)return r;
    const c=r.data,t=now();
    if(!c||c.clientId!==config.clientId||c.redirectUri!==REDIRECT||!opaque(c.state)||!opaque(c.nonce)||!Number.isSafeInteger(c.expiresAt)||c.expiresAt<=t||c.expiresAt>t+360)return no("INVALID_CHALLENGE");
-   storage.setItem(KEY,JSON.stringify({state:c.state,verifier,expiresAt:c.expiresAt}));
+   storage.setItem(KEY,JSON.stringify({state:c.state,verifier,expiresAt:c.expiresAt,...(c.inlineView===true?{inlineView:true}:{})}));
    const q=new URLSearchParams({client_id:config.clientId,redirect_uri:REDIRECT,response_type:"code",scope:"openid email",state:c.state,nonce:c.nonce,code_challenge:codeChallenge,code_challenge_method:"S256",access_type:"online",prompt:"select_account"});
    return {ok:true,url:"https://accounts.google.com/o/oauth2/v2/auth?"+q};
   }catch{clear();return no("LOGIN_START_FAILED")}
@@ -45,10 +45,10 @@ function createGoogleFlow({config,client,storage,random=()=>b64(crypto.getRandom
    const q=new URLSearchParams(search),state=q.get("state"),code=q.get("code"),error=q.get("error"),t=now();
    if(!p||!opaque(p.state)||!opaque(p.verifier)||!Number.isSafeInteger(p.expiresAt)||p.expiresAt<=t||q.getAll("state").length!==1||!opaque(state)||state!==p.state)return no("STATE_MISMATCH");
    if(error||q.getAll("code").length!==1||typeof code!=="string"||!code||code.length>2048||/[\x00-\x20\x7f]/.test(code))return no("LOGIN_REJECTED");
-   const r=await client.call("session.login",{state,code,verifier:p.verifier});if(!r.ok)return r;
+   const r=await client.call("session.login",{state,code,verifier:p.verifier},p.inlineView===true?{includeView:true}:{});if(!r.ok)return r;
    const d=r.data,u=d?.user;
    if(!opaque(d?.session)||!Number.isSafeInteger(d.expiresAt)||d.expiresAt<=t||!((u?.userId==="fixture-admin"&&u.role==="admin")||(u?.userId==="fixture-member"&&u.role==="member")))return no("INVALID_SESSION");
-   return {ok:true,session:d.session,user:{userId:u.userId,role:u.role}};
+   return {ok:true,session:d.session,user:{userId:u.userId,role:u.role},...(p.inlineView===true&&r.view?.actor===u.userId?{view:r.view}:{})};
   }catch{return no("LOGIN_FAILED")}
  }
  return {begin,complete,clear};

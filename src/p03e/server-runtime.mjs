@@ -14,6 +14,7 @@ const no=code=>({ok:false,code});
 const authActions=["session.challenge","session.login","session.me","session.logout","admin.members"];
 const anonymous=["session.challenge","session.login"];
 const volatileMedia=["media.begin","media.chunk","media.finish","media.discard"];
+const inlineActions=["session.login","record.create","record.update","settings.update","trash.delete","trash.restore","relation.link","relation.unlink","tags.set","tags.merge","tags.remove","settings.mark","folder.remove","template.remove","concern.append","concern.editEntry","benefit.use","plan.createRecord","appointment.createVisit","notification.settings.update","notification.settings.reset","notification.mark","notification.markAll","draft.save","draft.remove","draft.submit","note.duplicate","record.move","settings.moveFavorite","settings.rememberSearch","cat.appearance"];
 function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,now=()=>Date.now(),allowVolatileMedia=false,authPolicy="FIXTURE",reuseParts=false,compact=false}){
  if(mode!=="SYNTHETIC_ONLY"||!["FIXTURE","GOOGLE_BOUND"].includes(authPolicy)||!port||!authEnv||[hash,hashBytes,byteSize,uuid,now,authEnv.hash,authEnv.equal].some(f=>typeof f!=="function"))throw Error("DISABLED");
  let requestHeld=false,journalHeld=false,requestCache=null,cachedUnits=0;
@@ -74,12 +75,22 @@ function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,n
    let r;try{r=JSON.parse(body)}catch{return reply(no("VALIDATION_ERROR"))}
    if(!plain(r)||!ident(r.requestId))return reply(no("VALIDATION_ERROR"));requestId=r.requestId;
    const unauth=anonymous.includes(r.action),keys=unauth?["apiVersion","requestId","action","payload"]:["apiVersion","requestId","action","auth","payload"];
+   const inline=own(r,"includeView");if(inline){if(r.includeView!==true||!inlineActions.includes(r.action))return reply(no("VALIDATION_ERROR"));keys.push("includeView")}
    if(r.apiVersion!==1||typeof r.action!=="string"||!plain(r.payload)||Object.keys(r).length!==keys.length||!keys.every(k=>own(r,k)))return reply(no("VALIDATION_ERROR"));
+   if(inline)delete r.includeView;
    if(!unauth&&(typeof r.auth!=="string"||!/^[A-Za-z0-9_-]{43}$/.test(r.auth)))return reply(no("UNAUTHENTICATED"));
    const result=withRequest(()=>{
-    if(authActions.includes(r.action))return auth.dispatch(r);
-    if(!staging&&!allowVolatileMedia&&volatileMedia.includes(r.action)){const a=auth.dispatch({apiVersion:1,action:"session.me",auth:r.auth,payload:{}});return a.ok?no("STAGING_NOT_CONNECTED"):a}
-    return gateway.dispatch(r);
+    let z;
+    if(authActions.includes(r.action))z=auth.dispatch(r);
+    else if(!staging&&!allowVolatileMedia&&volatileMedia.includes(r.action)){const a=auth.dispatch({apiVersion:1,action:"session.me",auth:r.auth,payload:{}});return a.ok?no("STAGING_NOT_CONNECTED"):a}
+    else z=gateway.dispatch(r);
+    // Announce optional protocol only after a successful request.
+    if(r.action==="session.challenge"&&z.ok)z={...z,data:{...z.data,inlineView:true}};
+    if(!inline||!(z.ok||["CONFLICT","STALE_REVISION","STALE_NOTIFICATION_GENERATION","STALE_GENERATION"].includes(z.code)))return z;
+    // Same physical lock and request-local verified blob cache. Never repeat the mutation.
+    // Preserve confirmed mutation/login result even if projection construction fails.
+    const token=r.action==="session.login"?z.data?.session:r.auth;
+    try{const v=gateway.dispatch({apiVersion:1,requestId:r.requestId,action:"view.load",auth:token,payload:{includeDrafts:true}});return v.ok?{...z,view:v.data}:{...z,viewCode:v.code}}catch{return {...z,viewCode:"MAINTENANCE"}}
    });
    return reply(result);
   }catch(e){return reply(no(e.message==="BUSY"?"BUSY":"MAINTENANCE"))}

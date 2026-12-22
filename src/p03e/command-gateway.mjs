@@ -28,11 +28,19 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
     if(!((actor==="fixture-admin"&&u.role==="admin")||(actor==="fixture-member"&&u.role==="member")))return no("FORBIDDEN");
     let p=r.payload,submitted=null;const read=journal.readCurrent();if(!read.ok)return read;
     const {snapshot:s,generation,media=[]}=read.data,committed=new Map(media.map(m=>[m.id,m])),t=now();
+    const draftState=s.drafts||{generation:0,owners:{"fixture-admin":{},"fixture-member":{}}};
+    function refs(x,out){if(!x||typeof x!=="object")return;if(own(x,"attachmentId"))out.add(x.attachmentId);for(const v of Object.values(x))refs(v,out)}
+    if(r.action==="view.load"){
+     if(!exact(p,[])&&!(exact(p,["includeDrafts"])&&p.includeDrafts===true))return no("VALIDATION_ERROR");
+     const part=(x,key)=>({generation:x.generation,[key]:x[key],history:x.history});
+     const notification=s.notifications;
+     const visibleMedia=new Set(),shared={domain:part(s.domain,"shards"),medical:part(s.medical,"records"),notes:part(s.notes,"records")};
+     refs(shared,visibleMedia);refs(draftState.owners[actor],visibleMedia);
+     return ok(clone({generation,actor,shared,settings:s.notes.settings[actor],notification:{generation:notification.generation,sequence:notification.sequence,settings:notification.settings[actor],inbox:notification.inbox[actor]},media:media.filter(m=>visibleMedia.has(m.id)).map(meta),...(p.includeDrafts===true?{drafts:{generation,items:Object.values(draftState.owners[actor])},inlineView:true}:{})}));
+    }
     const staged=staging?.open(),pending=staged?.pending||volatilePending,persist=()=>{if(staged)staged.save()};
     for(const [key,m] of pending)if(committed.has(key)||t-m.touched>3600000)pending.delete(key);
-    const draftState=s.drafts||{generation:0,owners:{"fixture-admin":{},"fixture-member":{}}};
     const sharedRefs=new Set(),ownRefs=new Set();
-    function refs(x,out){if(!x||typeof x!=="object")return;if(own(x,"attachmentId"))out.add(x.attachmentId);for(const v of Object.values(x))refs(v,out)}
     // Only formally shared records and their history grant household access.
     // Conflict copies and operation results are not published records.
     for(const [k,records] of [["domain","shards"],["medical","records"],["notes","records"]]){
@@ -106,14 +114,6 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
     const consumeDraft=(next,result)=>{if(submitted&&result.ok){next.drafts=clone(draftState);next.drafts.generation++;delete next.drafts.owners[actor][submitted.id]}};
     // A single-generation, read-only view. Never return operation ledgers,
     // other users' settings, private drafts or conflict payloads.
-    if(r.action==="view.load"){
-     if(!exact(p,[])&&!(exact(p,["includeDrafts"])&&p.includeDrafts===true))return no("VALIDATION_ERROR");
-     const part=(x,key)=>({generation:x.generation,[key]:x[key],history:x.history});
-     const notification=s.notifications;
-     const visibleMedia=new Set(),shared={domain:part(s.domain,"shards"),medical:part(s.medical,"records"),notes:part(s.notes,"records")};
-     refs(shared,visibleMedia);refs(draftState.owners[actor],visibleMedia);
-     return ok(clone({generation,actor,shared,settings:s.notes.settings[actor],notification:{generation:notification.generation,sequence:notification.sequence,settings:notification.settings[actor],inbox:notification.inbox[actor]},media:media.filter(m=>visibleMedia.has(m.id)).map(meta),...(p.includeDrafts===true?{drafts:{generation,items:Object.values(draftState.owners[actor])}}:{})}));
-    }
     const api=makeData(s,actor,lookup);
     if(r.action==="record.list"){if(!exact(p,["type"])||!types.includes(p.type))return no("VALIDATION_ERROR");return ok({generation,items:api.list(p.type)})}
     if(r.action==="record.get"){if(!exact(p,["target"])||!target(p.target))return no("VALIDATION_ERROR");const item=api.get(p.target.type,p.target.id);return item?ok({generation,item}):no("NOT_FOUND")}

@@ -6,7 +6,7 @@ const readMethods=["list","get","ids","title","date","text","body","matches","me
 const ref=r=>({type:r.type,id:r.id}),revRef=r=>({...ref(r),revision:r.revision});
 function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onChange=()=>{},mediaOptions={}}){
  if(!client||typeof client.call!=="function"||typeof uuid!=="function")throw Error("INVALID_CONFIG");
- let model=null,projection=null,phase="disconnected",lastCode=null,held=false,epoch=0,pending=null,draftRows=[],combinedView=true;
+ let model=null,projection=null,phase="disconnected",lastCode=null,held=false,epoch=0,pending=null,draftRows=[],combinedView=true,inlineView=false;
  const state=()=>({phase,lastCode,generation:projection?.generation??null,actor:projection?.actor??null,pending:pending?{action:pending.action,operationId:pending.payload.operationId??null}:null});
  function notify(){try{onChange(state())}catch{}}
  function status(p,code=null){phase=p;lastCode=code;notify()}
@@ -21,7 +21,7 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
   // The other user's local placeholder settings contain no actual other-user data.
   const initialState={schemaVersion:2,mode:"SYNTHETIC_ONLY",domain:{...s.domain,conflicts:[],operations:{}},medical:{...s.medical,conflicts:[],ops:{}},notes:{...s.notes,conflicts:[],ops:{},settings:{[a]:v.settings,[b]:{...clone(v.settings),favorites:[],notePins:[],searchHistory:[],savedSearches:[]}}},notifications:{generation:n.generation,sequence:n.sequence,settings:{[a]:n.settings,[b]:clone(n.settings)},inbox:{[a]:n.inbox,[b]:[]}}};
   const next=createDemoData({uuid,now,actor:a,initialState,mediaLookup:id=>meta.get(id)});
-  model=next;projection=clone(v);delete projection.drafts;media.reconcile(v.media);
+  model=next;projection=clone(v);delete projection.drafts;inlineView=v.inlineView===true;media.reconcile(v.media);
  }
  const expired=z=>["UNAUTHENTICATED","SESSION_EXPIRED","FORBIDDEN"].includes(z.code);
  async function auxiliary(fn){
@@ -38,6 +38,9 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
   remove:(id,expectedRevision)=>write("draft.remove",{id,expectedRevision}),
   submit:(id,expectedRevision,operationId)=>write("draft.submit",{id,expectedRevision,operationId}).then(resultItem)
  };
+ function acceptInline(v){
+  try{if(!plain(v)||v.drafts?.generation!==v.generation||!Array.isArray(v.drafts?.items))throw Error("INVALID_VIEW");install(v);draftRows=clone(v.drafts.items);status(pending?"unknown":"ready");return {ok:true,code:"OK",data:v}}catch(err){media.clear();model=null;projection=null;draftRows=[];status("stale",err.message);return no(err.message)}
+ }
  async function refreshInner(e){
   // New servers return private drafts and the shared view in one verified generation.
   // Older deployments explicitly reject the option; retain their two-read fallback.
@@ -55,22 +58,22 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
   }
   status("stale","STALE_VIEW");return no("STALE_VIEW");
  }
- async function refresh(){
+ async function refresh(initialView=null){
   if(held)return no("BUSY");held=true;const e=epoch;status("loading");
-  try{return await refreshInner(e)}finally{held=false}
+  try{if(initialView!==null){const z=acceptInline(initialView);if(z.ok)return z}return await refreshInner(e)}finally{held=false}
  }
  async function write(action,payload){
   if(held)return no("BUSY");
   if(!model||phase!=="ready"||pending)return no("REFRESH_REQUIRED");
   held=true;const e=epoch;status("saving");
   try{
-   const z=await client.call(action,payload);if(e!==epoch)return no("CANCELLED");
+   const z=await client.call(action,payload,inlineView?{includeView:true}:{});if(e!==epoch)return no("CANCELLED");
    if(expired(z)){disconnect();return z}
    if(z.code==="OUTCOME_UNKNOWN"){pending={action,payload:clone(payload)};status("unknown",z.code);return z}
    // Re-read on known success or conflict. A failed refresh never converts a
    // confirmed mutation into a retryable failure.
    if(z.ok||["CONFLICT","STALE_REVISION","STALE_NOTIFICATION_GENERATION","STALE_GENERATION"].includes(z.code)){
-    const r=await refreshInner(e);if(!r.ok)return {...z,refreshRequired:true,refreshCode:r.code};
+    const r=Object.hasOwn(z,"view")?acceptInline(z.view):await refreshInner(e);if(!r.ok)return {...z,refreshRequired:true,refreshCode:r.code};
    }else status("ready",z.code);
    return z;
   }finally{held=false}
