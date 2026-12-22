@@ -1,0 +1,42 @@
+function backupChecks({createDemoData,createSnapshotJournal,createIndependentBackup,createDrivePort,detectMedia,hash,hashBytes,byteSize}){
+ const rows=[],test=(name,fn)=>{try{rows.push({name,ok:!!fn()})}catch(e){rows.push({name,ok:false,error:e.message})}};
+ let seq=0;const uuid=()=>"fixture-"+ ++seq,now=()=>"2026-12-21T12:00:00Z",owner="fixture@example.invalid";
+ function setup(){
+  let held=false;
+  function port(rootId,keyPrefix,expectedRootName,filePrefix){
+   const props=new Map([[keyPrefix+"ENABLE","SYNTHETIC_ONLY"],[keyPrefix+"ROOT_ID",rootId]]),files=new Map();let failure=null;
+   const meta=(id,name)=>({id,name,owner,private:true,editors:[],viewers:[],trashed:false});
+   const assert=()=>{if(!held)throw Error("LOCK_REQUIRED")};
+   const empty=()=>files.size===0;
+   const p=createDrivePort({mode:"SYNTHETIC_ONLY",ownerEmail:owner,rootId,keyPrefix,expectedRootName,filePrefix,byteSize,uuid,
+    properties:{get:k=>props.get(k)??null,set(k,v){assert();if(failure===k){failure=null;throw Error("WRITE_FAILED")}props.set(k,v)}},
+    lock:{tryLock(){if(held)return false;held=true;return true},releaseLock(){assert();held=false}},
+    drive:{folder:id=>meta(id,expectedRootName),file:id=>files.get(id)?.meta,createJson(parent,name,text){assert();if(failure==="blob"){failure=null;throw Error("WRITE_FAILED")}const id=uuid(),m={...meta(id,name),parents:[parent],mimeType:"application/json",bytes:byteSize(text)};files.set(id,{meta:m,text});return m},readText:id=>files.get(id)?.text}
+   });
+   const journal=createSnapshotJournal({mode:"SYNTHETIC_ONLY",backend:{...p,withLock:fn=>p.withLock(()=>{if(p.readHead()===null&&!empty())throw Error("UNSAFE_ROOT");return fn()})},hash,hashBytes,byteSize,detectMedia});
+   return {p,journal,props,files,empty,fail:k=>failure=k,head:()=>JSON.parse(props.get(keyPrefix+"HEAD")||"null")};
+  }
+  const src=port("source","P03E_","NyanzManager-P03e-SYNTHETIC","p03e-"),arc=port("archive","P03E_BACKUP_","NyanzManager-P03e-Backup-SYNTHETIC","p03e-backup-"),dst=port("restore","P03E_RESTORE_","NyanzManager-P03e-Restore-SYNTHETIC","p03e-restore-");
+  const original={id:"local-fixture-admin-backup",name:"fixture.jpg",mime:"image/jpeg",ext:"jpg",bytes:Uint8Array.from([255,216,255,0,255,217])};
+  const seed=createDemoData({uuid,now}),a=createDemoData({uuid,now,initialState:seed.snapshot(),mediaLookup:id=>id===original.id?original:null});
+  const body={value:{editorSchemaVersion:1,doc:{type:"doc",content:[{type:"paragraph",content:[{type:"attachment",attrs:{useId:"fixture-use"}}]}]}},attachments:[{id:"fixture-use",attachmentId:original.id,placement:"inline",displayMode:"card",previewSize:"medium"}]};
+  const fields={title:"架空バックアップ",scope:{mode:"none",catIds:[]},hospitalId:null,folderId:null,tagIds:[],body};
+  const r=a.save("note",fields,null,"backup-note");if(!r.ok)throw Error(r.code);
+  if(!a.save("note",{...fields,body:"更新済み"},r.item,"backup-note-update").ok)throw Error("UPDATE");
+  const snapshot=a.snapshot();snapshot.drafts={generation:1,owners:{"fixture-admin":{},"fixture-member":{draft:{id:"draft",revision:1,value:{attachmentId:original.id,text:"架空下書き"},updatedAt:now()}}}};
+  const z=src.journal.initialize(snapshot,id=>id===original.id?original:null);if(!z.ok)throw Error(z.code);
+  src.props.set("P03E_AUTH","DO-NOT-BACK-UP-AUTH");
+  const archive=createIndependentBackup({mode:"SYNTHETIC_ONLY",sourceId:"source",archiveId:"archive",archivePort:arc.p,emptyArchive:arc.empty,hash,hashBytes,byteSize,detectMedia,now});
+  const update=()=>{const x=src.journal.readCurrent(),d=createDemoData({uuid,now,initialState:x.data.snapshot});const r=d.save("chartNumber",{catId:"cat-a",hospitalId:"hospital-a",number:"0042"},null,"backup-next");if(!r.ok)throw Error(r.code);const z=src.journal.commit(d.snapshot(),x.data.generation);if(!z.ok)throw Error(z.code);return z};
+  return {src,arc,dst,archive,original,update,held:()=>held};
+ }
+ test("別領域バックアップ・履歴/下書き/原本/個人設定/操作台帳保持、認証除外",()=>{const x=setup(),r=x.archive.capture(x.src.journal);if(!r.ok)throw Error(r.code);const v=x.archive.verify(),z=x.archive.restoreIsolated({destinationId:"restore",destinationJournal:x.dst.journal});if(!z.ok)throw Error(z.code);const a=x.src.journal.readCurrent().data,b=x.dst.journal.readCurrent().data;return v.ok&&r.data.originals===1&&z.data.snapshotHash===r.data.snapshotHash&&JSON.stringify(a.snapshot)===JSON.stringify(b.snapshot)&&String(b.media[0].bytes)===String(x.original.bytes)&&b.snapshot.notes.history.length>0&&b.snapshot.notes.ops["backup-note"]&&b.snapshot.drafts.owners["fixture-member"].draft.value.text==="架空下書き"&&![...x.arc.files.values(),...x.dst.files.values()].some(v=>v.text.includes("DO-NOT-BACK-UP-AUTH"))&&!x.held()});
+ test("同世代再実行で重複なし・次世代バックアップ・元データ変更なし",()=>{const x=setup(),a=x.archive.capture(x.src.journal),n=x.arc.files.size;if(!a.ok||!x.archive.capture(x.src.journal).ok||x.arc.files.size!==n)return false;x.update();const before=x.src.head(),b=x.archive.capture(x.src.journal);return b.ok&&b.data.sourceGeneration===1&&b.data.backupGeneration===1&&x.arc.files.size>n&&JSON.stringify(before)===JSON.stringify(x.src.head())&&x.archive.verify().ok});
+ test("保存領域が壊れても独立バックアップから復元",()=>{const x=setup(),a=x.archive.capture(x.src.journal);if(!a.ok)return false;x.src.files.clear();if(x.src.journal.readCurrent().ok)return false;const r=x.archive.restoreIsolated({destinationId:"restore",destinationJournal:x.dst.journal});return r.ok&&r.data.snapshotHash===a.data.snapshotHash&&x.dst.journal.readCurrent().ok});
+ test("元/バックアップ領域への復元・使用済み復元先拒否",()=>{const x=setup();if(!x.archive.capture(x.src.journal).ok)return false;if(x.archive.restoreIsolated({destinationId:"source",destinationJournal:x.src.journal}).code!=="UNSAFE_ROOT"||x.archive.restoreIsolated({destinationId:"archive",destinationJournal:x.dst.journal}).code!=="UNSAFE_ROOT")return false;if(!x.archive.restoreIsolated({destinationId:"restore",destinationJournal:x.dst.journal}).ok)return false;const h=x.dst.head();return x.archive.restoreIsolated({destinationId:"restore",destinationJournal:x.dst.journal}).code==="ALREADY_INITIALIZED"&&JSON.stringify(h)===JSON.stringify(x.dst.head())});
+ test("非空の未初期化バックアップ・復元領域を拒否",()=>{const x=setup();x.arc.files.set("unrelated",{text:"existing"});if(x.archive.capture(x.src.journal).code!=="ROOT_NOT_EMPTY"||x.arc.files.size!==1)return false;const y=setup();if(!y.archive.capture(y.src.journal).ok)return false;y.dst.files.set("unrelated",{text:"existing"});return !y.archive.restoreIsolated({destinationId:"restore",destinationJournal:y.dst.journal}).ok&&y.dst.files.size===1});
+ test("途中の保存失敗では前のバックアップを保持・再試行可能",()=>{const x=setup(),a=x.archive.capture(x.src.journal);if(!a.ok)return false;x.update();x.arc.fail("blob");if(x.archive.capture(x.src.journal).code!=="WRITE_FAILED"||x.archive.verify().data.snapshotHash!==a.data.snapshotHash)return false;x.arc.fail("P03E_BACKUP_HEAD");const b=x.archive.capture(x.src.journal);return b.code==="OUTCOME_UNKNOWN"&&x.archive.verify().data.sourceGeneration===0&&x.archive.capture(x.src.journal).data.sourceGeneration===1});
+ test("原本/manifest改変を拒否し復元先に書き込まない",()=>{const x=setup();if(!x.archive.capture(x.src.journal).ok)return false;const m=JSON.parse(x.arc.files.get(x.arc.head().manifest.key).text),f=x.arc.files.get(m.media[0].chunks[0].key);f.text=f.text.replace("ffd8","0000");return x.archive.verify().code==="INTEGRITY_ERROR"&&!x.archive.restoreIsolated({destinationId:"restore",destinationJournal:x.dst.journal}).ok&&x.dst.files.size===0});
+ return rows;
+}
+export {backupChecks};
