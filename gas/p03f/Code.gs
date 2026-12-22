@@ -200,7 +200,13 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
     const draftState=s.drafts||{generation:0,owners:{"fixture-admin":{},"fixture-member":{}}};
     const sharedRefs=new Set(),ownRefs=new Set();
     function refs(x,out){if(!x||typeof x!=="object")return;if(own(x,"attachmentId"))out.add(x.attachmentId);for(const v of Object.values(x))refs(v,out)}
-    for(const [k,v] of Object.entries(s))if(k!=="drafts")refs(v,sharedRefs);
+    // Only formally shared records and their history grant household access.
+    // Conflict copies and operation results are not published records.
+    for(const [k,records] of [["domain","shards"],["medical","records"],["notes","records"]]){
+     refs(s[k][records],sharedRefs);refs(s[k].history,sharedRefs);
+     for(const c of s[k].conflicts)if(c.actor===actor)refs(c,ownRefs);
+     for(const e of Object.values(s[k][k==="domain"?"operations":"ops"]))if(JSON.parse(e.signature).actor===actor)refs(e.result,ownRefs);
+    }
     refs(draftState.owners[actor],ownRefs);
     const allowed=key=>sharedRefs.has(key)||ownRefs.has(key);
     const ownPending=key=>{const m=pending.get(key);return m?.actor===actor?m:null};
@@ -241,7 +247,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
     }
     if(r.action.startsWith("draft.")){
      const rows=draftState.owners[actor];
-     if(r.action==="draft.list")return exact(p,[])?ok({items:Object.values(rows)}):no("VALIDATION_ERROR");
+     if(r.action==="draft.list")return exact(p,[])?ok({generation,items:Object.values(rows)}):no("VALIDATION_ERROR");
      if(!id(p.id)||["__proto__","constructor","prototype"].includes(p.id))return no("VALIDATION_ERROR");
      const old=own(rows,p.id)?rows[p.id]:null;
      if(r.action==="draft.get")return !exact(p,["id"])?no("VALIDATION_ERROR"):old?ok(old):no("NOT_FOUND");
@@ -1357,8 +1363,8 @@ const no=code=>({ok:false,code});
 const authActions=["session.challenge","session.login","session.me","session.logout","admin.members"];
 const anonymous=["session.challenge","session.login"];
 const volatileMedia=["media.begin","media.chunk","media.finish","media.discard"];
-function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,now=()=>Date.now(),allowVolatileMedia=false}){
- if(mode!=="SYNTHETIC_ONLY"||!port||!authEnv||[hash,hashBytes,byteSize,uuid,now,authEnv.hash,authEnv.equal].some(f=>typeof f!=="function"))throw Error("DISABLED");
+function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,now=()=>Date.now(),allowVolatileMedia=false,authPolicy="FIXTURE"}){
+ if(mode!=="SYNTHETIC_ONLY"||!["FIXTURE","GOOGLE_BOUND"].includes(authPolicy)||!port||!authEnv||[hash,hashBytes,byteSize,uuid,now,authEnv.hash,authEnv.equal].some(f=>typeof f!=="function"))throw Error("DISABLED");
  let requestHeld=false,journalHeld=false;
  const requireRequest=()=>{if(!requestHeld)throw Error("LOCK_REQUIRED")};
  function withRequest(fn){
@@ -1372,11 +1378,30 @@ function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,n
   readHead(){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return port.readHead()},
   writeHead(v){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return port.writeHead(v)}
  };
+ // GOOGLE_BOUND is a dedicated synthetic-only OAuth integration candidate:
+ // unlike the owner smoke, every active principal must have a verified subject.
+ const bound=authPolicy==="GOOGLE_BOUND",cfg=authEnv.config;
+ if(bound&&(!cfg||typeof cfg.clientId!=="string"||!/^[0-9]+-[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$/.test(cfg.clientId)||typeof cfg.redirectUri!=="string"||!/^https:\/\/[A-Za-z0-9.-]+\/[A-Za-z0-9_./-]+$/.test(cfg.redirectUri)||typeof authEnv.derive!=="function"||typeof authEnv.exchange!=="function"))throw Error("DISABLED");
+ const opaque=x=>typeof x==="string"&&/^[A-Za-z0-9_-]{43}$/.test(x),digest=x=>opaque(x)||!bound&&typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
+ const subject=x=>typeof x==="string"&&/^[A-Za-z0-9_-]{1,255}$/.test(x);
+ const email=x=>typeof x==="string"&&x.length<=254&&/^[a-z0-9._+%-]+@gmail\.com$/.test(x);
+ const ts=x=>Number.isSafeInteger(x)&&x>=0,unique=a=>new Set(a).size===a.length;
  const checkAuth=s=>{
-  if(!plain(s)||!Number.isSafeInteger(s.seq)||s.seq<0||!Array.isArray(s.challenges)||!Array.isArray(s.sessions)||!Array.isArray(s.members)||s.members.length!==2)throw Error("STATE");
+  if(!plain(s)||!ts(s.seq)||!Array.isArray(s.challenges)||s.challenges.length>8||!Array.isArray(s.sessions)||s.sessions.length>32||!Array.isArray(s.members)||s.members.length!==2)throw Error("STATE");
   for(const [id,role] of [["fixture-admin","admin"],["fixture-member","member"]]){
    if(s.members.filter(u=>plain(u)&&u.userId===id&&u.role===role).length!==1)throw Error("STATE");
   }
+  for(const u of s.members){
+   if(!["invited","active","disabled"].includes(u.state)||typeof u.displayName!=="string"||!u.displayName.trim()||u.displayName.length>100||own(u,"subject")&&!subject(u.subject))throw Error("STATE");
+   if(u.state==="invited"&&(own(u,"subject")||!email(u.email)||!ts(u.inviteExpires)))throw Error("STATE");
+   if(bound&&u.state==="active"&&(!subject(u.subject)||own(u,"email")||own(u,"inviteExpires")))throw Error("STATE");
+  }
+  if(!unique(s.members.filter(u=>u.subject).map(u=>u.subject))||!unique(s.members.filter(u=>u.state==="invited").map(u=>u.email)))throw Error("STATE");
+  for(const c of s.challenges)if(!plain(c)||!digest(c.stateHash)||!opaque(c.nonce)||!opaque(c.codeChallenge)||!ts(c.expires))throw Error("STATE");
+  if(!unique(s.challenges.map(c=>c.stateHash)))throw Error("STATE");
+  for(const x of s.sessions)if(!plain(x)||!digest(x.tokenHash)||!ts(x.last)||!ts(x.expires)||x.last>=x.expires||!s.members.some(u=>u.userId===x.userId&&u.state!=="invited"))throw Error("STATE");
+  if(!unique(s.sessions.map(x=>x.tokenHash)))throw Error("STATE");
+  if(own(s,"window")&&(!plain(s.window)||!ts(s.window.start)||!ts(s.window.count)||s.window.count>12))throw Error("STATE");
  };
  const auth=createP02b({...authEnv,now:()=>Math.floor(now()/1000),uuid,tx(fn){
   requireRequest();const old=port.readAuth();checkAuth(old);const next=clone(old),result=fn(next);checkAuth(next);
