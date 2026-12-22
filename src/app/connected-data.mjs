@@ -21,7 +21,7 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
   // The other user's local placeholder settings contain no actual other-user data.
   const initialState={schemaVersion:2,mode:"SYNTHETIC_ONLY",domain:{...s.domain,conflicts:[],operations:{}},medical:{...s.medical,conflicts:[],ops:{}},notes:{...s.notes,conflicts:[],ops:{},settings:{[a]:v.settings,[b]:{...clone(v.settings),favorites:[],notePins:[],searchHistory:[],savedSearches:[]}}},notifications:{generation:n.generation,sequence:n.sequence,settings:{[a]:n.settings,[b]:clone(n.settings)},inbox:{[a]:n.inbox,[b]:[]}}};
   const next=createDemoData({uuid,now,actor:a,initialState,mediaLookup:id=>meta.get(id)});
-  model=next;projection=clone(v);media.install(v.media);
+  model=next;projection=clone(v);media.reconcile(v.media);
  }
  const expired=z=>["UNAUTHENTICATED","SESSION_EXPIRED","FORBIDDEN"].includes(z.code);
  async function auxiliary(fn){
@@ -39,12 +39,20 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
   submit:(id,expectedRevision,operationId)=>write("draft.submit",{id,expectedRevision,operationId}).then(resultItem)
  };
  async function refreshInner(e){
-  const z=await client.call("view.load");
-  if(e!==epoch)return no("CANCELLED");
-  if(!z.ok){if(expired(z)){disconnect();return z}status("stale",z.code);return z}
-  const dr=await client.call("draft.list",{});if(e!==epoch)return no("CANCELLED");if(!dr.ok){if(expired(dr)){disconnect();return dr}status("stale",dr.code);return dr}
-  try{if(!Array.isArray(dr.data?.items))throw Error("INVALID_DRAFT_LIST");install(z.data);draftRows=clone(dr.data.items)}catch(err){model=null;projection=null;status("stale",err.message);return no(err.message)}
-  status(pending?"unknown":"ready");return z;
+  // View and private drafts are separate requests. Publish only a matching
+  // snapshot generation, never a mixture produced during a concurrent save.
+  for(let attempt=0;attempt<3;attempt++){
+   const z=await client.call("view.load");
+   if(e!==epoch)return no("CANCELLED");
+   if(!z.ok){if(expired(z)){disconnect();return z}status("stale",z.code);return z}
+   const dr=await client.call("draft.list",{});if(e!==epoch)return no("CANCELLED");
+   if(!dr.ok){if(expired(dr)){disconnect();return dr}status("stale",dr.code);return dr}
+   if(!Number.isSafeInteger(dr.data?.generation)){status("stale","INVALID_DRAFT_LIST");return no("INVALID_DRAFT_LIST")}
+   if(dr.data.generation!==z.data?.generation)continue;
+   try{if(!Array.isArray(dr.data.items))throw Error("INVALID_DRAFT_LIST");install(z.data);draftRows=clone(dr.data.items)}catch(err){media.clear();model=null;projection=null;draftRows=[];status("stale",err.message);return no(err.message)}
+   status(pending?"unknown":"ready");return z;
+  }
+  status("stale","STALE_VIEW");return no("STALE_VIEW");
  }
  async function refresh(){
   if(held)return no("BUSY");held=true;const e=epoch;status("loading");
