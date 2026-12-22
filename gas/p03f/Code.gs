@@ -1393,13 +1393,13 @@ const authActions=["session.challenge","session.login","session.me","session.log
 const anonymous=["session.challenge","session.login"];
 const volatileMedia=["media.begin","media.chunk","media.finish","media.discard"];
 const inlineActions=["session.login","record.create","record.update","settings.update","trash.delete","trash.restore","relation.link","relation.unlink","tags.set","tags.merge","tags.remove","settings.mark","folder.remove","template.remove","concern.append","concern.editEntry","benefit.use","plan.createRecord","appointment.createVisit","notification.settings.update","notification.settings.reset","notification.mark","notification.markAll","draft.save","draft.remove","draft.submit","note.duplicate","record.move","settings.moveFavorite","settings.rememberSearch","cat.appearance"];
-function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,now=()=>Date.now(),allowVolatileMedia=false,authPolicy="FIXTURE",reuseParts=false,compact=false,deferMedia=false,cacheAuth=false}){
+function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,now=()=>Date.now(),allowVolatileMedia=false,authPolicy="FIXTURE",reuseParts=false,compact=false,deferMedia=false,cacheAuth=false,cacheHead=false}){
  if(mode!=="SYNTHETIC_ONLY"||!["FIXTURE","GOOGLE_BOUND"].includes(authPolicy)||!port||!authEnv||[hash,hashBytes,byteSize,uuid,now,authEnv.hash,authEnv.equal].some(f=>typeof f!=="function"))throw Error("DISABLED");
- let requestHeld=false,journalHeld=false,requestCache=null,cachedUnits=0,requestAuth=null;
+ let requestHeld=false,journalHeld=false,requestCache=null,cachedUnits=0,requestAuth=null,requestHead=undefined;
  const requireRequest=()=>{if(!requestHeld)throw Error("LOCK_REQUIRED")};
  function withRequest(fn){
   if(requestHeld)throw Error("BUSY");
-  return port.withLock(()=>{requestHeld=true;requestCache=new Map();cachedUnits=0;requestAuth=null;try{return fn()}finally{requestCache.clear();requestCache=null;cachedUnits=0;requestAuth=null;requestHeld=false}});
+  return port.withLock(()=>{requestHeld=true;requestCache=new Map();cachedUnits=0;requestAuth=null;requestHead=undefined;try{return fn()}finally{requestCache.clear();requestCache=null;cachedUnits=0;requestAuth=null;requestHead=undefined;requestHeld=false}});
  }
  const backend={
   withLock(fn){requireRequest();if(journalHeld)throw Error("BUSY");journalHeld=true;try{return fn()}finally{journalHeld=false}},
@@ -1407,8 +1407,10 @@ function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,n
   // Immutable JSON blobs: reuse only within the same physical lock. Every request starts cold.
   // New writes still require an actual Drive read-back; never cache an unverified put.
   getBlob(k){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");if(requestCache.has(k))return requestCache.get(k);const raw=port.getBlob(k);if(typeof raw==="string"&&cachedUnits+raw.length<=4*1024*1024){requestCache.set(k,raw);cachedUnits+=raw.length}return raw},
-  readHead(){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return port.readHead()},
-  writeHead(v){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return port.writeHead(v)}
+  readHead(){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");if(cacheHead&&requestHead!==undefined)return clone(requestHead);const h=port.readHead();if(cacheHead)requestHead=clone(h);return h},
+  // Port still checks prior generation. Invalidate BEFORE write, including ambiguous failures;
+  // the next read is always a real persisted head read-back, never the proposed value.
+  writeHead(v){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");requestHead=undefined;return port.writeHead(v)}
  };
  // GOOGLE_BOUND is a dedicated synthetic-only OAuth integration candidate:
  // unlike the owner smoke, every active principal must have a verified subject.
@@ -1553,19 +1555,20 @@ return {createIndependentBackup};
 })();
 
 // Dedicated synthetic-only Drive port. No browser entry point. Never use an existing data root.
-function createDrivePort({properties,drive,lock,uuid,byteSize,ownerEmail,rootId,mode,keyPrefix="P03F_",expectedRootName="NyanzManager-P03f-SYNTHETIC",filePrefix="p03f-",fastGuard=false}){
+function createDrivePort({properties,drive,lock,uuid,byteSize,ownerEmail,rootId,mode,keyPrefix="P03F_",expectedRootName="NyanzManager-P03f-SYNTHETIC",filePrefix="p03f-",fastGuard=false,reuseCreatedMeta=false}){
  if(!/^[A-Z][A-Z0-9_]{2,50}_$/.test(keyPrefix)||!/^NyanzManager-[A-Za-z0-9-]+-SYNTHETIC$/.test(expectedRootName)||!/^p[a-z0-9-]+-$/.test(filePrefix))throw Error("INVALID_CONFIG");
  const KEY=Object.fromEntries(Object.entries({enable:"ENABLE",root:"ROOT_ID",head:"HEAD",auth:"AUTH",initialized:"INITIALIZED",stage:"STAGE_HEAD",stageInitialized:"STAGE_INITIALIZED"}).map(([k,v])=>[k,keyPrefix+v]));
  const validId=x=>typeof x==="string"&&/^[A-Za-z0-9_-]{1,100}$/.test(x);
  const guard=()=>{if(mode!=="SYNTHETIC_ONLY"||properties.get(KEY.enable)!=="SYNTHETIC_ONLY"||properties.get(KEY.root)!==rootId||!validId(rootId)||typeof ownerEmail!=="string"||!ownerEmail)throw Error("DISABLED")};
  const privateOwned=o=>o&&o.owner===ownerEmail&&o.private===true&&Array.isArray(o.editors)&&!o.editors.length&&Array.isArray(o.viewers)&&!o.viewers.length;
- let held=false,root=null;
+ let held=false,root=null,createdMeta=null;
  function requireLock(){if(!held)throw Error("LOCK_REQUIRED");if(!fastGuard)guard()}
  function verifyRoot(){const r=drive.folder(rootId);if(!privateOwned(r)||r.id!==rootId||r.trashed||r.name!==expectedRootName)throw Error("UNSAFE_ROOT");return r}
- function withLock(fn){guard();if(held||!lock.tryLock(3000))throw Error("BUSY");held=true;try{guard();root=verifyRoot();return fn()}finally{root=null;held=false;lock.releaseLock()}}
+ function withLock(fn){guard();if(held||!lock.tryLock(3000))throw Error("BUSY");held=true;createdMeta=new Map();try{guard();root=verifyRoot();return fn()}finally{createdMeta.clear();createdMeta=null;root=null;held=false;lock.releaseLock()}}
  function checkFile(f,key){if(!privateOwned(f)||f.trashed||f.id!==key||f.mimeType!=="application/json"||!Array.isArray(f.parents)||f.parents.length!==1||f.parents[0]!==root.id||typeof f.name!=="string"||!f.name.startsWith(filePrefix)||!f.name.endsWith(".json")||!validId(f.name.slice(filePrefix.length,-5)))throw Error("INTEGRITY_ERROR");return f}
- function putBlob(value){requireLock();if(typeof value!=="string"||byteSize(value)>2*1024*1024)throw Error("SIZE_LIMIT");const id=uuid();if(!validId(id))throw Error("INTEGRITY_ERROR");const f=drive.createJson(root.id,filePrefix+id+".json",value);if(!validId(f.id))throw Error("INTEGRITY_ERROR");checkFile(f,f.id);return f.id}
- function getBlob(key){requireLock();if(!validId(key))throw Error("INTEGRITY_ERROR");const f=checkFile(drive.file(key),key);if(!Number.isSafeInteger(f.bytes)||f.bytes<0||f.bytes>2*1024*1024)throw Error("INTEGRITY_ERROR");const content=drive.readText(key);if(typeof content!=="string"||byteSize(content)!==f.bytes)throw Error("INTEGRITY_ERROR");return content}
+ function putBlob(value){requireLock();if(typeof value!=="string"||byteSize(value)>2*1024*1024)throw Error("SIZE_LIMIT");const id=uuid();if(!validId(id))throw Error("INTEGRITY_ERROR");const f=drive.createJson(root.id,filePrefix+id+".json",value);if(!validId(f.id))throw Error("INTEGRITY_ERROR");checkFile(f,f.id);if(reuseCreatedMeta)createdMeta.set(f.id,f);return f.id}
+ function getBlob(key){requireLock();if(!validId(key))throw Error("INTEGRITY_ERROR");// Only a freshly created file already verified under this lock can reuse metadata. Always read its actual bytes.
+ const f=checkFile(createdMeta.get(key)||drive.file(key),key);if(!Number.isSafeInteger(f.bytes)||f.bytes<0||f.bytes>2*1024*1024)throw Error("INTEGRITY_ERROR");const content=drive.readText(key);if(typeof content!=="string"||byteSize(content)!==f.bytes)throw Error("INTEGRITY_ERROR");return content}
  function parse(key){const raw=properties.get(key);if(raw===null)return null;if(typeof raw!=="string"||byteSize(raw)>8000)throw Error("INTEGRITY_ERROR");try{return JSON.parse(raw)}catch{throw Error("INTEGRITY_ERROR")}}
  function store(key,value){const text=JSON.stringify(value);if(byteSize(text)>8000)throw Error("SIZE_LIMIT");properties.set(key,text)}
  function readHead(){requireLock();const h=parse(KEY.head);if(h===null&&properties.get(KEY.initialized)!==null)throw Error("INTEGRITY_ERROR");return h}
