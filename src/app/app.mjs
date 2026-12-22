@@ -254,12 +254,14 @@ async function recoverConnection(){
   if(s.pending?.operationId){z=await data.resolveUnknown();if(!z.ok&&z.code!=="NOT_FOUND"&&z.code!=="CONFLICT"){connectionNotice();return}if(z.code==="NOT_FOUND"){if(!confirm("操作結果が未登録です。最新状態を確認してから入力を再確認しますか？"))return;z=await data.acknowledgeUnknown();deferredSave=null}else if(z.code==="CONFLICT"){deferredSave=null}}
   else {if(!confirm("保存結果を画面の最新状態で照合します。自動再送はしません。よろしいですか？"))return;z=await data.acknowledgeUnknown();deferredSave=null}
  }else z=await data.refresh();
+ if(z?.ok&&s.phase==="unknown"&&deferredSave&&z.refreshRequired)deferredSave.result={...z,item:z.data,refreshRequired:false};
  if(data.state().phase!=="ready"){connectionNotice();return}
  const d=deferredSave;deferredSave=null;
- if(d&&(d.result?.ok||z.ok)){d.finish(d.result||{...z,item:z.data});return}
- if(!dirty)render();notice.textContent="最新状態を確認しました。入力内容を確認してください。";
+ if(d&&(d.result?.ok||z.ok)){d.finish(d.result?{...d.result,refreshRequired:false}:{...z,item:z.data,refreshRequired:false});return}
+ if(state.route!=="edit"||!dirty)render();notice.textContent="最新状態を確認しました。入力内容を確認してください。";
 }
 function uiEvent(fn){return e=>{
+ if(e.type==="submit"||e.target?.tagName==="FORM")e.preventDefault?.();
  if(!connected)return fn(e);
  if(uiBusy){e.preventDefault?.();return}
  uiBusy=true;setUiLocked(true);
