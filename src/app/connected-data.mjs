@@ -105,7 +105,7 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
  };
  const api={mode:"CONNECTED_SYNTHETIC_ONLY",refresh,disconnect,state,write,resolveUnknown,acknowledgeUnknown,settings,notifications,...methods};
  for(const k of readMethods)api[k]=(...args)=>requireModel()[k](...args);
- for(const k of ["actor","names","visible","trashTypes","relationKinds"])Object.defineProperty(api,k,{get:()=>requireModel()[k],enumerable:true});
+ for(const k of ["actor","otherActor","names","visible","trashTypes","relationKinds"])Object.defineProperty(api,k,{get:()=>requireModel()[k],enumerable:true});
  return api;
 }
 export {createConnectedData};
