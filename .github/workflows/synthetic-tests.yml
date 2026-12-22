@@ -27,6 +27,8 @@ jobs:
           node-version: '22'
       - name: Check generated GAS bundle
         run: node scripts/build-p03f.mjs --check
+      - name: Check isolated HTTP candidate bundle
+        run: node scripts/build-p03g.mjs --check
       - name: Run synthetic regression suite
         run: node tests/run-synthetic.mjs
 
