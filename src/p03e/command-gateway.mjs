@@ -81,7 +81,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
      if(r.action==="draft.submit"){
       if(!exact(p,["id","expectedRevision","operationId"])||!revision(p.expectedRevision)||!id(p.operationId))return no("VALIDATION_ERROR");
       if(!old)return no("NOT_FOUND");if(old.revision!==p.expectedRevision)return no("CONFLICT");
-      const v=old.value;if(!exact(v,["action","payload"])||!["record.create","record.update"].includes(v.action)||!plain(v.payload)||v.payload.operationId!==p.operationId)return no("VALIDATION_ERROR");
+      const v=old.value;if(!(exact(v,["action","payload"])||exact(v,["action","payload","form"])&&plain(v.form))||!["record.create","record.update","concern.append","concern.editEntry","benefit.use","plan.createRecord","appointment.createVisit"].includes(v.action)||!plain(v.payload)||v.payload.operationId!==p.operationId)return no("VALIDATION_ERROR");
       if(locate(s,p.operationId))return no("OPERATION_MISMATCH");
       submitted={id:old.id};r={...r,action:v.action,payload:v.payload};p=v.payload;
      }else{
@@ -97,6 +97,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
      return write.ok?ok(save?target[p.id]:{id:p.id}):no(write.code);
      }
     }
+    const consumeDraft=(next,result)=>{if(submitted&&result.ok){next.drafts=clone(draftState);next.drafts.generation++;delete next.drafts.owners[actor][submitted.id]}};
     // A single-generation, read-only view. Never return operation ledgers,
     // other users' settings, private drafts or conflict payloads.
     if(r.action==="view.load"){
@@ -104,7 +105,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
      const part=(x,key)=>({generation:x.generation,[key]:x[key],history:x.history});
      const notification=s.notifications;
      const visibleMedia=new Set(),shared={domain:part(s.domain,"shards"),medical:part(s.medical,"records"),notes:part(s.notes,"records")};
-     refs(shared,visibleMedia);
+     refs(shared,visibleMedia);refs(draftState.owners[actor],visibleMedia);
      return ok(clone({generation,actor,shared,settings:s.notes.settings[actor],notification:{generation:notification.generation,sequence:notification.sequence,settings:notification.settings[actor],inbox:notification.inbox[actor]},media:media.filter(m=>visibleMedia.has(m.id)).map(meta)}));
     }
     const api=makeData(s,actor,lookup);
@@ -155,7 +156,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
      // Bind the compound operation to the source reservation and prevent
      // its internal link ID from being replayed as an independent command.
      entry.entry.signature=signature;link.entry.signature=JSON.stringify({actor,internalFor:op});
-     const write=journal.commit(next,generation,lookup);return write.ok?resultOf(entry.entry):no(write.code||"MAINTENANCE");
+     consumeDraft(next,result);const write=journal.commit(next,generation,lookup);return write.ok?resultOf(entry.entry):no(write.code||"MAINTENANCE");
     }
     if(!["record.create","record.update","settings.update"].includes(r.action)){
      if(!id(p.operationId))return no("VALIDATION_ERROR");
@@ -229,7 +230,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
      const result=run();if(!result.ok&&result.code!=="CONFLICT")return no(result.code||"VALIDATION_ERROR");
      const next=api.snapshot(),entry=locate(next,op);
      if(!entry||entry.kind!==kind||entry.entry.signature!==signature)return no("INTEGRITY_ERROR");
-     const write=journal.commit(next,generation,lookup);return write.ok?resultOf(entry.entry):no(write.code||"MAINTENANCE");
+     consumeDraft(next,result);const write=journal.commit(next,generation,lookup);return write.ok?resultOf(entry.entry):no(write.code||"MAINTENANCE");
     }
     let req,kind,old=null;
     if(r.action==="settings.update"){
@@ -252,7 +253,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
     if(!result.ok&&result.code!=="CONFLICT")return no(result.code||"VALIDATION_ERROR");
     const entry=locate(next,p.operationId);
     if(!entry||entry.kind!==kind||entry.entry.signature!==signature)return no("INTEGRITY_ERROR");
-    if(submitted&&result.ok){next.drafts=clone(draftState);next.drafts.generation++;delete next.drafts.owners[actor][submitted.id]}
+    consumeDraft(next,result);
     const write=journal.commit(next,generation,lookup);if(!write.ok)return no(write.code||"MAINTENANCE");
     return resultOf(entry.entry);
    })
