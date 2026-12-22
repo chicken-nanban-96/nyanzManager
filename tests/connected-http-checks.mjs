@@ -1,0 +1,19 @@
+import assert from "node:assert/strict";
+import {randomUUID} from "node:crypto";
+import {startConnectedHost} from "./local-connected-host.mjs";
+import {createCommandClient} from "../src/app/command-client.mjs";
+import {createConnectedData} from "../src/app/connected-data.mjs";
+const host=await startConnectedHost(),origin=host.origin;
+const post=(path,body,from=origin)=>fetch(origin+path,{method:"POST",headers:{"Content-Type":"application/json",Origin:from},body});
+const rows=[];const test=async(name,fn)=>{try{await fn();rows.push({name,ok:true})}catch(e){rows.push({name,ok:false,error:e.message})}};
+try{
+ const newClient=async role=>{const s=await (await post("/fixture/session",JSON.stringify({role}))).json();assert.equal(s.ok,true);return createCommandClient({send:async b=>{const r=await post("/fixture/command",b);assert.equal(r.status,200);return r.text()},getToken:()=>s.token,requestId:randomUUID,byteSize:Buffer.byteLength})};
+ const admin=await newClient("admin"),member=await newClient("member"),data=()=>createConnectedData({client:admin,uuid:randomUUID});
+ await test("同一オリジンHTML・CSP・明示接続起動",async()=>{const r=await fetch(origin),s=await r.text();assert.equal(r.status,200);assert.match(s,/connected-local.mjs/);assert.match(r.headers.get("content-security-policy"),/connect-src 'self'/);assert.doesNotMatch(s,/src="app.mjs/);assert.equal((await fetch(origin+"/app/connected-local.mjs")).status,200);assert.equal((await fetch(origin+"/app/app.mjs?v=0.1.33")).status,200)});
+ await test("外部origin・任意role・非公開ファイル拒否",async()=>{assert.equal((await post("/fixture/session",'{"role":"admin"}',"https://example.invalid")).status,403);assert.equal((await post("/fixture/session",'{"role":"owner"}')).status,400);assert.equal((await fetch(origin+"/gas/p03f/Code.gs")).status,404);assert.equal((await fetch(origin+"/.git/config")).status,404)});
+ await test("別利用者HTTP認証と実接続データの読み出し",async()=>{assert.equal((await admin.call("session.me")).data.user.userId,"fixture-admin");assert.equal((await member.call("session.me")).data.user.userId,"fixture-member");const d=data();assert.equal((await d.refresh()).ok,true);assert.equal(d.list("cat").length,3)});
+ await test("共有記録保存・別HTTP要求再取得・再送一件のみ",async()=>{const p={operationId:randomUUID(),type:"chartNumber",fields:{catId:"cat-a",hospitalId:"hospital-a",number:"0012"}},r=await member.call("record.create",p);assert.equal(r.ok,true,r.code);assert.equal((await admin.call("record.get",{target:{type:"chartNumber",id:r.data.id}})).data.item.number,"0012");assert.equal((await member.call("record.create",p)).data.id,r.data.id);assert.equal((await admin.call("record.list",{type:"chartNumber"})).data.items.length,1)});
+ await test("接続アダプタの下書きは再起動後も本人限定",async()=>{const d=data();assert.equal((await d.refresh()).ok,true);assert.equal((await d.drafts.save("http-draft",0,{title:"架空"})).ok,true);const next=data();assert.equal((await next.refresh()).ok,true);assert.equal(next.drafts.items()[0].value.title,"架空");assert.equal((await member.call("draft.get",{id:"http-draft"})).code,"NOT_FOUND")});
+ await test("ログアウト後のHTTPアクセス拒否",async()=>{assert.equal((await member.call("session.logout")).ok,true);assert.equal((await member.call("record.list",{type:"cat"})).code,"SESSION_EXPIRED")});
+}finally{await host.close()}
+console.table(rows);if(rows.some(r=>!r.ok))process.exitCode=1;
