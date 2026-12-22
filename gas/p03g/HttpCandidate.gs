@@ -2,6 +2,8 @@
 // Never deploy before owner review, dedicated root and isolated project.
 const P03G_REDIRECT_="https://chicken-nanban-96.github.io/nyanzManager-test/connected/";
 const P03G_KEYS_=["INIT","AUTH","HEAD","INITIALIZED","STAGE_HEAD","STAGE_INITIALIZED"];
+// Legacy enabled value remains readable during upgrade; any other value fails closed.
+function p03gHttpEnabled_(p){return ["1","SYNTHETIC_ONLY"].includes(p.get("P03G_HTTP_ENABLE"))}
 function p03gConfig_(p){
  const clientId=p.get("P03G_CLIENT_ID"),clientSecret=p.get("P03G_CLIENT_SECRET"),seed=p.get("P03G_SEED");
  if(!/^[0-9]+-[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$/.test(clientId||"")||typeof clientSecret!=="string"||clientSecret.length<12||clientSecret.length>512||!/^[-_A-Za-z0-9]{43}$/.test(seed||""))throw Error("NOT_CONFIGURED");
@@ -10,7 +12,7 @@ function p03gConfig_(p){
 function p03gServer_(d,{http=false}={}){
  const p=d.properties,config=p03gConfig_(p),original=createDrivePort(d);
  const port={...original,withLock:fn=>original.withLock(()=>{
-  if(http&&(p.get("P03G_HTTP_ENABLE")!=="SYNTHETIC_ONLY"||p.get("P03G_INIT")!=="COMPLETE"))throw Error("DISABLED");
+  if(http&&(!p03gHttpEnabled_(p)||p.get("P03G_INIT")!=="COMPLETE"))throw Error("DISABLED");
   return fn();
  })};
  return createP03gServer_({mode:"SYNTHETIC_ONLY",authPolicy:"GOOGLE_BOUND",reuseParts:true,compact:true,port,hash:d.hash,hashBytes:d.hashBytes,byteSize:d.byteSize,uuid:d.uuid,now:d.nowMs,authEnv:{config,hash:d.sessionHash,equal:(a,b)=>{if(typeof a!=="string"||typeof b!=="string"||a.length!==b.length)return false;let n=0;for(let i=0;i<a.length;i++)n|=a.charCodeAt(i)^b.charCodeAt(i);return n===0},derive:x=>d.derive(x,config.seed),exchange:(code,verifier)=>p03gDirectExchange_({fetch:d.fetch,decode:d.decode},config,code,verifier)}});
@@ -28,7 +30,7 @@ function p03gInitialize_(d){
    p.remove("P03G_ADMIN_EMAIL");p.remove("P03G_MEMBER_EMAIL");
   });
   const z=p03gServer_(d).initializeFixtures();if(!z.ok)throw Error("INITIALIZATION_FAILED");
-  port.withLock(()=>{if(p.get("P03G_INIT")!=="STARTED"||p.get("P03G_HTTP_ENABLE")!==null||port.readHead()?.generation!==0)throw Error("UNSAFE_INITIALIZATION");p.set("P03G_INIT","COMPLETE")});
+  port.withLock(()=>{if(p.get("P03G_INIT")!=="STARTED"||p.get("P03G_HTTP_ENABLE")!==null||port.readHead()?.generation!==0)throw Error("UNSAFE_INITIALIZATION");p.set("P03G_HTTP_ENABLE","0");p.set("P03G_INIT","COMPLETE")});
   return {ok:true,code:"INITIALIZED_HTTP_DISABLED"};
  }catch{return {ok:false,code:"INITIALIZATION_STOPPED"}}
 }
@@ -36,7 +38,7 @@ function p03gRequest_(d,e){
  const response=(code,requestId=null)=>JSON.stringify({apiVersion:1,requestId,ok:false,code});
  const p=d.properties;
  try{
-  if(p.get("P03G_ENABLE")!=="SYNTHETIC_ONLY"||p.get("P03G_HTTP_ENABLE")!=="SYNTHETIC_ONLY"||p.get("P03G_INIT")!=="COMPLETE")return response("DISABLED");
+  if(p.get("P03G_ENABLE")!=="SYNTHETIC_ONLY"||!p03gHttpEnabled_(p)||p.get("P03G_INIT")!=="COMPLETE")return response("DISABLED");
   if(!e||e.queryString||e.pathInfo||typeof e.postData?.type!=="string"||!/^text\/plain(?:;\s*charset=utf-8)?$/i.test(e.postData.type)||typeof e.postData.contents!=="string")return response("VALIDATION_ERROR");
   const body=e.postData.contents;
   if(body.length>524288||d.byteSize(body)>524288)return response("PAYLOAD_TOO_LARGE");
@@ -65,7 +67,7 @@ function initializeP03g(){const r=p03gInitialize_(p03gLiveDeps_());console.log(J
 function p03gStop_(p,lock){
  if(!lock.tryLock(5000))return {ok:false,code:"BUSY"};
  try{
-  p.remove("P03G_HTTP_ENABLE");
+  p.set("P03G_HTTP_ENABLE","0");
   const raw=p.get("P03G_AUTH");if(raw){const s=JSON.parse(raw);if(!s||!Array.isArray(s.sessions)||!Array.isArray(s.challenges))throw Error("STATE");s.sessions=[];s.challenges=[];p.set("P03G_AUTH",JSON.stringify(s))}
   return {ok:true,code:"HTTP_DISABLED"};
  }catch{return {ok:false,code:"STOP_STATE_REVIEW_REQUIRED"}}finally{lock.releaseLock()}
