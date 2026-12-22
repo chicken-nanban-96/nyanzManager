@@ -6,11 +6,11 @@ const readMethods=["list","get","ids","title","date","text","body","matches","me
 const ref=r=>({type:r.type,id:r.id}),revRef=r=>({...ref(r),revision:r.revision});
 function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onChange=()=>{},mediaOptions={}}){
  if(!client||typeof client.call!=="function"||typeof uuid!=="function")throw Error("INVALID_CONFIG");
- let model=null,projection=null,phase="disconnected",lastCode=null,held=false,epoch=0,pending=null;
+ let model=null,projection=null,phase="disconnected",lastCode=null,held=false,epoch=0,pending=null,draftRows=[];
  const state=()=>({phase,lastCode,generation:projection?.generation??null,actor:projection?.actor??null,pending:pending?{action:pending.action,operationId:pending.payload.operationId??null}:null});
  function notify(){try{onChange(state())}catch{}}
  function status(p,code=null){phase=p;lastCode=code;notify()}
- function disconnect(){epoch++;media.clear();model=null;projection=null;pending=null;status("disconnected")}
+ function disconnect(){epoch++;media.clear();model=null;projection=null;pending=null;draftRows=[];status("disconnected")}
  function requireModel(){if(!model)throw Error("NOT_CONNECTED");return model}
  function install(v){
   if(!plain(v)||!actorIds.includes(v.actor)||!Number.isSafeInteger(v.generation)||v.generation<0||!plain(v.shared)||!plain(v.settings)||!plain(v.notification)||!Array.isArray(v.media))throw Error("INVALID_VIEW");
@@ -32,7 +32,7 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
  }
  const media=createConnectedMedia({run:auxiliary,uuid,...mediaOptions});
  const drafts={
-  list:()=>auxiliary(call=>call("draft.list",{})),
+  items:()=>clone(draftRows),list:()=>auxiliary(call=>call("draft.list",{})),
   get:id=>auxiliary(call=>call("draft.get",{id})),
   save:(id,expectedRevision,value)=>write("draft.save",{id,expectedRevision,value}),
   remove:(id,expectedRevision)=>write("draft.remove",{id,expectedRevision}),
@@ -42,7 +42,8 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
   const z=await client.call("view.load");
   if(e!==epoch)return no("CANCELLED");
   if(!z.ok){if(expired(z)){disconnect();return z}status("stale",z.code);return z}
-  try{install(z.data)}catch(err){model=null;projection=null;status("stale",err.message);return no(err.message)}
+  const dr=await client.call("draft.list",{});if(e!==epoch)return no("CANCELLED");if(!dr.ok){if(expired(dr)){disconnect();return dr}status("stale",dr.code);return dr}
+  try{if(!Array.isArray(dr.data?.items))throw Error("INVALID_DRAFT_LIST");install(z.data);draftRows=clone(dr.data.items)}catch(err){model=null;projection=null;status("stale",err.message);return no(err.message)}
   status(pending?"unknown":"ready");return z;
  }
  async function refresh(){
@@ -81,6 +82,7 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
  async function acknowledgeUnknown(){if(held)return no("BUSY");if(!pending)return no("NOT_FOUND");held=true;const e=epoch;try{const r=await refreshInner(e);if(r.ok){pending=null;status("ready")}return r}finally{held=false}}
  const settings=()=>requireModel().settings(),op=()=>uuid();
  const resultItem=z=>z.ok?{...z,item:z.data}:z;
+ async function submitDraft(id,revision,action,payload,form){const z=await drafts.save(id,revision,{action,payload,form});if(!z.ok)return z;if(z.refreshRequired)return {...no("REFRESH_REQUIRED"),draftSaved:true};return drafts.submit(id,z.data.revision,payload.operationId)}
  const save=(type,fields,old=null,operationId=op())=>write(old?"record.update":"record.create",old?{operationId,target:ref(old),expectedRevision:old.revision,fields}:{operationId,type,fields}).then(resultItem);
  const targetCommand=(action,r,extra={},operationId=op())=>write(action,{operationId,target:ref(r),expectedRevision:r.revision,...extra});
  const idCommand=(action,r,extra={},operationId=op())=>write(action,{operationId,id:r.id,expectedRevision:r.revision,...extra});
@@ -118,7 +120,7 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
   setMany:(actor,patches)=>actor===projection?.actor?write("notification.settings.update",{expectedGeneration:projection.notification.generation,patches}):Promise.resolve(no("FORBIDDEN")),
   reset:actor=>actor===projection?.actor?write("notification.settings.reset",{expectedGeneration:projection.notification.generation}):Promise.resolve(no("FORBIDDEN"))
  };
- const api={mode:"CONNECTED_SYNTHETIC_ONLY",refresh,disconnect,state,write,resolveUnknown,acknowledgeUnknown,settings,notifications,media,drafts,...methods};
+ const api={mode:"CONNECTED_SYNTHETIC_ONLY",refresh,disconnect,state,write,resolveUnknown,acknowledgeUnknown,settings,notifications,media,drafts,submitDraft,...methods};
  for(const k of readMethods)api[k]=(...args)=>requireModel()[k](...args);
  for(const k of ["actor","otherActor","names","visible","trashTypes","relationKinds"])Object.defineProperty(api,k,{get:()=>requireModel()[k],enumerable:true});
  return api;
