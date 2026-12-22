@@ -29,3 +29,6 @@ jobs:
         run: node scripts/build-p03f.mjs --check
       - name: Run synthetic regression suite
         run: node tests/run-synthetic.mjs
+
+      - name: Run connected Chrome DOM checks
+        run: node tests/connected-browser-checks.mjs
