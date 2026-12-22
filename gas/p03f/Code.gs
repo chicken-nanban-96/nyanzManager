@@ -153,7 +153,7 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
  function load(){const h=backend.readHead();if(!exact(h,["generation","manifest"])||!gen(h.generation))throw Error("INTEGRITY_ERROR");const m=JSON.parse(read(h.manifest));if(!exact(m,["schemaVersion","generation","parts","media","chunkBytes"])||m.schemaVersion!==3||m.generation!==h.generation||!(exact(m.parts,kinds)||exact(m.parts,[...kinds,"drafts"])))throw Error("INTEGRITY_ERROR");const s={schemaVersion:2,mode:"SYNTHETIC_ONLY"};for(const k of Object.keys(m.parts)){const part=JSON.parse(read(m.parts[k]));if(!exact(part,["kind","generation","state"])||part.kind!==k||part.generation!==h.generation)throw Error("INTEGRITY_ERROR");s[k]=part.state}if(m.chunkBytes!==chunkBytes||!Array.isArray(m.media)||m.media.length>maxCount||m.media.some(x=>!gen(x?.size))||m.media.reduce((n,x)=>n+x.size,0)>maxTotal)throw Error("INTEGRITY_ERROR");const ids=mediaRefs(s),seen=new Set();for(const x of m.media){if(!ids.has(x.id)||seen.has(x.id))throw Error("INTEGRITY_ERROR");seen.add(x.id)}if(seen.size!==ids.size)throw Error("MEDIA_NOT_CONNECTED");validateSnapshot(s,seen);const media=m.media.map(readMedia);return {generation:h.generation,snapshot:s,media,mediaIndex:m.media}}
  function locked(fn){try{return backend.withLock(fn)}catch(e){return no(code(e))}}
  function publish(s,generation,old=[],lookup=resolveMedia){const media=collect(s,old,lookup).map(x=>x.existing||putMedia(x.m));const parts={};for(const k of [...kinds,...(s.drafts?["drafts"]:[])])parts[k]=put({kind:k,generation,state:s[k]});const h={generation,manifest:put({schemaVersion:3,generation,parts,media,chunkBytes})};try{backend.writeHead(h)}catch{try{if(JSON.stringify(backend.readHead())===JSON.stringify(h)){load();return ok({generation})}}catch{}return no("OUTCOME_UNKNOWN")}try{if(JSON.stringify(backend.readHead())!==JSON.stringify(h))return no("OUTCOME_UNKNOWN");load()}catch{return no("OUTCOME_UNKNOWN")}return ok({generation})}
- function initialize(s){return locked(()=>backend.readHead()===null?publish(s,0):no("ALREADY_INITIALIZED"))}
+ function initialize(s,lookup=resolveMedia){return locked(()=>backend.readHead()===null?publish(s,0,[],lookup):no("ALREADY_INITIALIZED"))}
  function readCurrent(){return locked(()=>{const {mediaIndex,...data}=load();return ok(data)})}
  // Called only with trusted model-generated state, not a client-supplied snapshot.
  function commit(s,expectedGeneration,lookup=resolveMedia){return locked(()=>{const old=load();if(!gen(expectedGeneration)||old.generation!==expectedGeneration)return no("STALE_GENERATION");if(old.snapshot.drafts&&!s.drafts)s={...s,drafts:old.snapshot.drafts};if(s.drafts&&s.drafts.generation<(old.snapshot.drafts||emptyDrafts()).generation)return no("STALE_GENERATION");for(const k of kinds)if(s[k].generation<old.snapshot[k].generation)return no("STALE_GENERATION");if(JSON.stringify(s)===JSON.stringify(old.snapshot))return ok({generation:old.generation});return publish(s,old.generation+1,old.mediaIndex,lookup)})}
@@ -248,7 +248,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
      if(r.action==="draft.submit"){
       if(!exact(p,["id","expectedRevision","operationId"])||!revision(p.expectedRevision)||!id(p.operationId))return no("VALIDATION_ERROR");
       if(!old)return no("NOT_FOUND");if(old.revision!==p.expectedRevision)return no("CONFLICT");
-      const v=old.value;if(!exact(v,["action","payload"])||!["record.create","record.update"].includes(v.action)||!plain(v.payload)||v.payload.operationId!==p.operationId)return no("VALIDATION_ERROR");
+      const v=old.value;if(!(exact(v,["action","payload"])||exact(v,["action","payload","form"])&&plain(v.form))||!["record.create","record.update","concern.append","concern.editEntry","benefit.use","plan.createRecord","appointment.createVisit"].includes(v.action)||!plain(v.payload)||v.payload.operationId!==p.operationId)return no("VALIDATION_ERROR");
       if(locate(s,p.operationId))return no("OPERATION_MISMATCH");
       submitted={id:old.id};r={...r,action:v.action,payload:v.payload};p=v.payload;
      }else{
@@ -264,6 +264,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
      return write.ok?ok(save?target[p.id]:{id:p.id}):no(write.code);
      }
     }
+    const consumeDraft=(next,result)=>{if(submitted&&result.ok){next.drafts=clone(draftState);next.drafts.generation++;delete next.drafts.owners[actor][submitted.id]}};
     // A single-generation, read-only view. Never return operation ledgers,
     // other users' settings, private drafts or conflict payloads.
     if(r.action==="view.load"){
@@ -271,7 +272,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
      const part=(x,key)=>({generation:x.generation,[key]:x[key],history:x.history});
      const notification=s.notifications;
      const visibleMedia=new Set(),shared={domain:part(s.domain,"shards"),medical:part(s.medical,"records"),notes:part(s.notes,"records")};
-     refs(shared,visibleMedia);
+     refs(shared,visibleMedia);refs(draftState.owners[actor],visibleMedia);
      return ok(clone({generation,actor,shared,settings:s.notes.settings[actor],notification:{generation:notification.generation,sequence:notification.sequence,settings:notification.settings[actor],inbox:notification.inbox[actor]},media:media.filter(m=>visibleMedia.has(m.id)).map(meta)}));
     }
     const api=makeData(s,actor,lookup);
@@ -322,7 +323,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
      // Bind the compound operation to the source reservation and prevent
      // its internal link ID from being replayed as an independent command.
      entry.entry.signature=signature;link.entry.signature=JSON.stringify({actor,internalFor:op});
-     const write=journal.commit(next,generation,lookup);return write.ok?resultOf(entry.entry):no(write.code||"MAINTENANCE");
+     consumeDraft(next,result);const write=journal.commit(next,generation,lookup);return write.ok?resultOf(entry.entry):no(write.code||"MAINTENANCE");
     }
     if(!["record.create","record.update","settings.update"].includes(r.action)){
      if(!id(p.operationId))return no("VALIDATION_ERROR");
@@ -396,7 +397,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
      const result=run();if(!result.ok&&result.code!=="CONFLICT")return no(result.code||"VALIDATION_ERROR");
      const next=api.snapshot(),entry=locate(next,op);
      if(!entry||entry.kind!==kind||entry.entry.signature!==signature)return no("INTEGRITY_ERROR");
-     const write=journal.commit(next,generation,lookup);return write.ok?resultOf(entry.entry):no(write.code||"MAINTENANCE");
+     consumeDraft(next,result);const write=journal.commit(next,generation,lookup);return write.ok?resultOf(entry.entry):no(write.code||"MAINTENANCE");
     }
     let req,kind,old=null;
     if(r.action==="settings.update"){
@@ -419,7 +420,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
     if(!result.ok&&result.code!=="CONFLICT")return no(result.code||"VALIDATION_ERROR");
     const entry=locate(next,p.operationId);
     if(!entry||entry.kind!==kind||entry.entry.signature!==signature)return no("INTEGRITY_ERROR");
-    if(submitted&&result.ok){next.drafts=clone(draftState);next.drafts.generation++;delete next.drafts.owners[actor][submitted.id]}
+    consumeDraft(next,result);
     const write=journal.commit(next,generation,lookup);if(!write.ok)return no(write.code||"MAINTENANCE");
     return resultOf(entry.entry);
    })
@@ -606,21 +607,21 @@ function createRichCodec(lookup){
  return {validate:v=>!!v&&typeof v==="object"&&!Array.isArray(v)&&Object.keys(v).length===2&&Array.isArray(v.attachments)&&v.attachments.every(a=>a&& (Object.hasOwn(fixtures,a.attachmentId)||!!lookup(a.attachmentId)))&&validateRich(v.value,v.attachments),plain:plainText,isImage:id=>id==="sample-photo"||!!lookup(id)?.mime.startsWith("image/")}
 }
 const richCodec=createRichCodec(id=>mediaStore.get(id));
-function editableDoc(value,attachments=[]){
+function editableDoc(value,attachments=[],lookup=null){
  const doc=typeof value==="string"?fromText(value):value??fromText("");
- const packet={value:doc,attachments};if(!validate(packet))throw Error("未対応の本文形式");
+ const packet={value:doc,attachments};if(!(lookup?createRichCodec(lookup).validate(packet):validate(packet)))throw Error("未対応の本文形式");
  // This first editor supports paragraph/text/attachment nodes and the four basic marks only.
  if(doc.doc.content.some(p=>p.type!=="paragraph"||p.attrs||p.content.some(n=>!["text","attachment"].includes(n.type)||n.marks?.some(m=>!marks.includes(m.type)))))throw Error("この本文は現在の編集機能では編集できません");
  return copy(packet)
 }
-function packetFromRows(rows,uuid){
+function packetFromRows(rows,uuid,lookup=null){
  const attachments=[],content=[];
  for(const p of rows){const nodes=[];for(const n of p.nodes){
  if(n.kind==="text"){if(n.text)nodes.push({type:"text",text:n.text,...(n.marks.length?{marks:n.marks.map(type=>({type}))}:{})})}
  else {const id=n.id||uuid();attachments.push({id,attachmentId:n.attachmentId,placement:"inline",displayMode:n.displayMode||"card",previewSize:n.previewSize||"medium",displayName:n.displayName||fixtureName(n.attachmentId),...(n.description?{description:n.description}:{})});nodes.push({type:"attachment",attrs:{useId:id}})}
  }content.push({type:"paragraph",content:nodes})}
  const packet={value:{editorSchemaVersion:1,doc:{type:"doc",content}},attachments};
- if(!validate(packet))throw Error("本文または資料の入力内容を確認してください");
+ if(!(lookup?createRichCodec(lookup).validate(packet):validate(packet)))throw Error("本文または資料の入力内容を確認してください");
  return packet
 }
 
@@ -1411,18 +1412,92 @@ function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,n
 return {createSyntheticServer};
 })();
 
+// src/p03e/snapshot-backup.mjs
+const M13=(()=>{
+// Owner-only independent synthetic backup. No client command or live overwrite.
+const {validateSnapshot}=M2;
+
+const no=code=>({ok:false,code}),ok=data=>({ok:true,data});
+const plain=x=>!!x&&typeof x==="object"&&!Array.isArray(x),exact=(x,keys)=>plain(x)&&Object.keys(x).length===keys.length&&keys.every(k=>Object.hasOwn(x,k)),id=x=>typeof x==="string"&&/^[A-Za-z0-9_-]{1,100}$/.test(x),gen=x=>Number.isSafeInteger(x)&&x>=0,digest=x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
+const chunk=131072,maxBlob=2*1024*1024,maxFile=12*1024*1024,maxTotal=24*1024*1024;
+const hex=b=>Array.from(b,x=>x.toString(16).padStart(2,"0")).join("");
+const fail=code=>{throw Error(code)};
+function createIndependentBackup({mode,sourceId,archiveId,archivePort,emptyArchive,hash,hashBytes,byteSize,detectMedia,now=()=>new Date().toISOString()}){
+ if(mode!=="SYNTHETIC_ONLY"||!id(sourceId)||!id(archiveId)||sourceId===archiveId||!archivePort||[emptyArchive,hash,hashBytes,byteSize,detectMedia,now].some(f=>typeof f!=="function"))fail("DISABLED");
+ const guard=fn=>{try{return archivePort.withLock(fn)}catch(e){return no(["BUSY","INTEGRITY_ERROR","SIZE_LIMIT","WRITE_FAILED","OUTCOME_UNKNOWN","UNSAFE_ROOT","ROOT_NOT_EMPTY","STALE_GENERATION","SOURCE_MISMATCH","INVALID_REFERENCE","MEDIA_NOT_CONNECTED","SCHEMA_MISMATCH"].includes(e.message)?e.message:"MAINTENANCE")}};
+ function read(ref){if(!exact(ref,["key","sha256","bytes"])||!id(ref.key)||!digest(ref.sha256)||!gen(ref.bytes)||ref.bytes>maxBlob)fail("INTEGRITY_ERROR");const raw=archivePort.getBlob(ref.key);if(typeof raw!=="string"||byteSize(raw)!==ref.bytes||hash(raw)!==ref.sha256)fail("INTEGRITY_ERROR");try{return JSON.parse(raw)}catch{fail("INTEGRITY_ERROR")}}
+ function put(v){const raw=JSON.stringify(v),bytes=byteSize(raw),sha256=hash(raw);if(bytes>maxBlob||!digest(sha256))fail("SIZE_LIMIT");const ref={key:archivePort.putBlob(raw),sha256,bytes};if(JSON.stringify(read(ref))!==raw)fail("INTEGRITY_ERROR");return ref}
+ function mediaMeta(m){if(!m||!id(m.id)||!m.id.startsWith("local-")||typeof m.name!=="string"||!m.name.length||m.name.length>180||/[\x00-\x1f\x7f\\/]/.test(m.name)||!(m.bytes instanceof Uint8Array)||m.bytes.length<1||m.bytes.length>maxFile)fail("INTEGRITY_ERROR");const t=detectMedia(m.bytes),sha256=hashBytes(m.bytes);if(!t||t.mime!==m.mime||t.ext!==m.ext||!digest(sha256))fail("INTEGRITY_ERROR");return {id:m.id,name:m.name,mime:m.mime,ext:m.ext,size:m.bytes.length,sha256}}
+ function validateData(s,media){
+  if(!Array.isArray(media)||media.length>100)fail("SIZE_LIMIT");const ids=new Set(),refs=new Set();let total=0;
+  for(const m of media){const a=mediaMeta(m);if(ids.has(a.id)||(total+=a.size)>maxTotal)fail("INTEGRITY_ERROR");ids.add(a.id)}
+  function walk(x){if(!x||typeof x!=="object")return;if(Object.hasOwn(x,"attachmentId")&&!["sample-photo","sample-pdf","sample-video"].includes(x.attachmentId))refs.add(x.attachmentId);for(const v of Object.values(x))walk(v)}walk(s);
+  if(refs.size!==ids.size||[...refs].some(k=>!ids.has(k)))fail("MEDIA_NOT_CONNECTED");validateSnapshot(s,ids);
+  return {snapshotHash:hash(JSON.stringify(s)),mediaHash:hash(JSON.stringify(media.map(mediaMeta).sort((a,b)=>a.id.localeCompare(b.id))))};
+ }
+ function load(){
+  const head=archivePort.readHead();if(!exact(head,["generation","manifest"])||!gen(head.generation))fail("INTEGRITY_ERROR");const m=read(head.manifest);
+  if(!exact(m,["schemaVersion","sourceId","generation","sourceGeneration","createdAt","snapshotHash","mediaHash","parts","media","previous"])||m.schemaVersion!==1||m.sourceId!==sourceId||m.generation!==head.generation||!gen(m.sourceGeneration)||!Number.isFinite(Date.parse(m.createdAt))||!digest(m.snapshotHash)||!digest(m.mediaHash)||!plain(m.parts)||!Array.isArray(m.media)||m.media.length>100)fail("INTEGRITY_ERROR");
+  const kinds=["domain","medical","notes","notifications"],keys=Object.keys(m.parts);
+  if(!(exact(m.parts,kinds)||exact(m.parts,[...kinds,"drafts"])))fail("INTEGRITY_ERROR");
+  if(head.generation===0?m.previous!==null:!plain(m.previous))fail("INTEGRITY_ERROR");
+  if(m.previous){const previous=read(m.previous);if(previous.sourceId!==sourceId||previous.generation!==m.generation-1||previous.sourceGeneration>=m.sourceGeneration)fail("INTEGRITY_ERROR")}
+  const s={schemaVersion:2,mode:"SYNTHETIC_ONLY"};for(const k of keys){const p=read(m.parts[k]);if(!exact(p,["kind","state"])||p.kind!==k)fail("INTEGRITY_ERROR");s[k]=p.state}
+  let total=0;const media=m.media.map(a=>{
+   if(!exact(a,["id","name","mime","ext","size","sha256","chunks"])||!id(a.id)||!gen(a.size)||a.size<1||a.size>maxFile||(total+=a.size)>maxTotal||!digest(a.sha256)||!Array.isArray(a.chunks)||a.chunks.length!==Math.ceil(a.size/chunk))fail("INTEGRITY_ERROR");
+   const bytes=new Uint8Array(a.size);let offset=0;for(const ref of a.chunks){const p=read(ref),n=Math.min(chunk,a.size-offset);if(!exact(p,["id","offset","hex"])||p.id!==a.id||p.offset!==offset||typeof p.hex!=="string"||p.hex.length!==2*n||!/^[0-9a-f]+$/.test(p.hex))fail("INTEGRITY_ERROR");for(let i=0;i<n;i++)bytes[offset+i]=parseInt(p.hex.slice(2*i,2*i+2),16);offset+=n}
+   const x={id:a.id,name:a.name,mime:a.mime,ext:a.ext,bytes};if(mediaMeta(x).sha256!==a.sha256)fail("INTEGRITY_ERROR");return x;
+  });
+  const h=validateData(s,media);if(h.snapshotHash!==m.snapshotHash||h.mediaHash!==m.mediaHash)fail("INTEGRITY_ERROR");
+  return {head,manifest:m,snapshot:s,media};
+ }
+ const summary=x=>({backupGeneration:x.manifest.generation,sourceGeneration:x.manifest.sourceGeneration,createdAt:x.manifest.createdAt,snapshotHash:x.manifest.snapshotHash,mediaHash:x.manifest.mediaHash,originals:x.media.length});
+ function capture(sourceJournal){
+  // Capture before obtaining archive lock, even when both use the same ScriptLock.
+  const src=sourceJournal.readCurrent();if(!src.ok)return src;
+  return guard(()=>{
+   const {snapshot:s,media,generation}=src.data;if(!gen(generation))fail("INTEGRITY_ERROR");const h=validateData(s,media),oldHead=archivePort.readHead(),old=oldHead===null?null:load();
+   if(old&&generation<old.manifest.sourceGeneration)fail("STALE_GENERATION");
+   if(old&&generation===old.manifest.sourceGeneration){if(h.snapshotHash!==old.manifest.snapshotHash||h.mediaHash!==old.manifest.mediaHash)fail("SOURCE_MISMATCH");return ok(summary(old))}
+   if(!old&&emptyArchive()!==true)fail("ROOT_NOT_EMPTY");
+   const parts={};for(const k of ["domain","medical","notes","notifications",...(s.drafts?["drafts"]:[])])parts[k]=put({kind:k,state:s[k]});
+   const prior=new Map((old?.manifest.media||[]).map(m=>[m.id,m]));
+   const originals=media.map(m=>{const a=mediaMeta(m),prev=prior.get(m.id);if(prev&&["name","mime","ext","size","sha256"].every(k=>prev[k]===a[k]))return prev;const chunks=[];for(let offset=0;offset<a.size;offset+=chunk)chunks.push(put({id:a.id,offset,hex:hex(m.bytes.subarray(offset,offset+chunk))}));return {...a,chunks}});
+   const manifest={schemaVersion:1,sourceId,generation:(oldHead?.generation??-1)+1,sourceGeneration:generation,createdAt:now(),...h,parts,media:originals,previous:oldHead?.manifest??null};
+   if(!Number.isFinite(Date.parse(manifest.createdAt)))fail("INTEGRITY_ERROR");
+   const head={generation:manifest.generation,manifest:put(manifest)};
+   try{archivePort.writeHead(head)}catch{try{if(JSON.stringify(archivePort.readHead())===JSON.stringify(head))return ok(summary(load()))}catch{}return no("OUTCOME_UNKNOWN")}
+   try{if(JSON.stringify(archivePort.readHead())!==JSON.stringify(head))return no("OUTCOME_UNKNOWN");return ok(summary(load()))}catch{return no("OUTCOME_UNKNOWN")}
+  });
+ }
+ function verify(){return guard(()=>ok(summary(load())))}
+ function restoreIsolated({destinationId,destinationJournal}){
+  if(!id(destinationId)||destinationId===sourceId||destinationId===archiveId||!destinationJournal)return no("UNSAFE_ROOT");
+  const r=guard(()=>ok(load()));if(!r.ok)return r;
+  const {snapshot,media,manifest}=r.data,lookup=new Map(media.map(m=>[m.id,m]));
+  const z=destinationJournal.initialize(snapshot,id=>lookup.get(id));if(!z.ok)return z;
+  const restored=destinationJournal.readCurrent();if(!restored.ok)return no("OUTCOME_UNKNOWN");
+  try{const h=validateData(restored.data.snapshot,restored.data.media);return h.snapshotHash===manifest.snapshotHash&&h.mediaHash===manifest.mediaHash?ok({sourceGeneration:manifest.sourceGeneration,originals:media.length,...h}):no("INTEGRITY_ERROR")}catch{return no("INTEGRITY_ERROR")}
+ }
+ return {capture,verify,restoreIsolated};
+}
+
+return {createIndependentBackup};
+})();
+
 // Dedicated synthetic-only Drive port. No browser entry point. Never use an existing data root.
-function createDrivePort({properties,drive,lock,uuid,byteSize,ownerEmail,rootId,mode}){
- const KEY={enable:"P03F_ENABLE",root:"P03F_ROOT_ID",head:"P03F_HEAD",auth:"P03F_AUTH",initialized:"P03F_INITIALIZED",stage:"P03F_STAGE_HEAD",stageInitialized:"P03F_STAGE_INITIALIZED"};
+function createDrivePort({properties,drive,lock,uuid,byteSize,ownerEmail,rootId,mode,keyPrefix="P03F_",expectedRootName="NyanzManager-P03f-SYNTHETIC",filePrefix="p03f-"}){
+ if(!/^[A-Z][A-Z0-9_]{2,50}_$/.test(keyPrefix)||!/^NyanzManager-[A-Za-z0-9-]+-SYNTHETIC$/.test(expectedRootName)||!/^p[a-z0-9-]+-$/.test(filePrefix))throw Error("INVALID_CONFIG");
+ const KEY=Object.fromEntries(Object.entries({enable:"ENABLE",root:"ROOT_ID",head:"HEAD",auth:"AUTH",initialized:"INITIALIZED",stage:"STAGE_HEAD",stageInitialized:"STAGE_INITIALIZED"}).map(([k,v])=>[k,keyPrefix+v]));
  const validId=x=>typeof x==="string"&&/^[A-Za-z0-9_-]{1,100}$/.test(x);
  const guard=()=>{if(mode!=="SYNTHETIC_ONLY"||properties.get(KEY.enable)!=="SYNTHETIC_ONLY"||properties.get(KEY.root)!==rootId||!validId(rootId)||typeof ownerEmail!=="string"||!ownerEmail)throw Error("DISABLED")};
  const privateOwned=o=>o&&o.owner===ownerEmail&&o.private===true&&Array.isArray(o.editors)&&!o.editors.length&&Array.isArray(o.viewers)&&!o.viewers.length;
  let held=false,root=null;
  function requireLock(){guard();if(!held)throw Error("LOCK_REQUIRED")}
- function verifyRoot(){const r=drive.folder(rootId);if(!privateOwned(r)||r.id!==rootId||r.trashed||r.name!=="NyanzManager-P03f-SYNTHETIC")throw Error("UNSAFE_ROOT");return r}
+ function verifyRoot(){const r=drive.folder(rootId);if(!privateOwned(r)||r.id!==rootId||r.trashed||r.name!==expectedRootName)throw Error("UNSAFE_ROOT");return r}
  function withLock(fn){guard();if(held||!lock.tryLock(3000))throw Error("BUSY");held=true;try{guard();root=verifyRoot();return fn()}finally{root=null;held=false;lock.releaseLock()}}
- function checkFile(f,key){if(!privateOwned(f)||f.trashed||f.id!==key||f.mimeType!=="application/json"||!Array.isArray(f.parents)||f.parents.length!==1||f.parents[0]!==root.id||!/^p03f-[A-Za-z0-9_-]+\.json$/.test(f.name))throw Error("INTEGRITY_ERROR");return f}
- function putBlob(value){requireLock();if(typeof value!=="string"||byteSize(value)>2*1024*1024)throw Error("SIZE_LIMIT");const id=uuid();if(!validId(id))throw Error("INTEGRITY_ERROR");const f=drive.createJson(root.id,"p03f-"+id+".json",value);if(!validId(f.id))throw Error("INTEGRITY_ERROR");checkFile(f,f.id);return f.id}
+ function checkFile(f,key){if(!privateOwned(f)||f.trashed||f.id!==key||f.mimeType!=="application/json"||!Array.isArray(f.parents)||f.parents.length!==1||f.parents[0]!==root.id||typeof f.name!=="string"||!f.name.startsWith(filePrefix)||!f.name.endsWith(".json")||!validId(f.name.slice(filePrefix.length,-5)))throw Error("INTEGRITY_ERROR");return f}
+ function putBlob(value){requireLock();if(typeof value!=="string"||byteSize(value)>2*1024*1024)throw Error("SIZE_LIMIT");const id=uuid();if(!validId(id))throw Error("INTEGRITY_ERROR");const f=drive.createJson(root.id,filePrefix+id+".json",value);if(!validId(f.id))throw Error("INTEGRITY_ERROR");checkFile(f,f.id);return f.id}
  function getBlob(key){requireLock();if(!validId(key))throw Error("INTEGRITY_ERROR");const f=checkFile(drive.file(key),key);if(!Number.isSafeInteger(f.bytes)||f.bytes<0||f.bytes>2*1024*1024)throw Error("INTEGRITY_ERROR");const content=drive.readText(key);if(typeof content!=="string"||byteSize(content)!==f.bytes)throw Error("INTEGRITY_ERROR");return content}
  function parse(key){const raw=properties.get(key);if(raw===null)return null;if(typeof raw!=="string"||byteSize(raw)>8000)throw Error("INTEGRITY_ERROR");try{return JSON.parse(raw)}catch{throw Error("INTEGRITY_ERROR")}}
  function store(key,value){const text=JSON.stringify(value);if(byteSize(text)>8000)throw Error("SIZE_LIMIT");properties.set(key,text)}
@@ -1458,6 +1533,9 @@ function p03fGasDependencies_(){
 }
 
 const createP03fServer_=M0.createSyntheticServer;
+const createP03fBackup_=M13.createIndependentBackup;
+const createP03fJournal_=M2.createSnapshotJournal;
+const p03fDetectMedia_=M7.detectMedia;
 // Owner-only integration smoke. No HTTP entry point, no Google OAuth exchange.
 function p03fRunOwnerSmoke_(deps,makePort=createDrivePort,makeServer=createP03fServer_){
  const p=deps.properties,key="P03F_RUN",authKey="P03F_AUTH",headKey="P03F_HEAD",marker="P03F_INITIALIZED",stageKey="P03F_STAGE_HEAD",stageMarker="P03F_STAGE_INITIALIZED";
@@ -1505,5 +1583,55 @@ function runP03fSmoke(){
   deps.hashBytes=bytes=>Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,Array.from(bytes,b=>b>127?b-256:b)).map(x=>(x&255).toString(16).padStart(2,"0")).join("");
   const result=p03fRunOwnerSmoke_(deps);console.log(JSON.stringify(result));return result;
  }catch{const result={ok:false,code:"TEST_STOPPED"};console.log(JSON.stringify(result));return result}
+}
+
+// Owner-only smoke. Backups and restore are separate new private roots.
+function p03fBackupTargets_(deps){
+ const p=deps.properties,archiveId=p.get("P03F_BACKUP_ROOT_ID"),restoreId=p.get("P03F_RESTORE_ROOT_ID"),sourceId=deps.rootId;
+ if(![sourceId,archiveId,restoreId].every(x=>typeof x==="string"&&/^[A-Za-z0-9_-]{1,100}$/.test(x))||new Set([sourceId,archiveId,restoreId]).size!==3)throw Error("UNSAFE_ROOT");
+ const make=(rootId,keyPrefix,expectedRootName,filePrefix)=>createDrivePort({...deps,rootId,keyPrefix,expectedRootName,filePrefix});
+ return {archiveId,restoreId,archive:make(archiveId,"P03F_BACKUP_","NyanzManager-P03f-Backup-SYNTHETIC","p03f-backup-"),restore:make(restoreId,"P03F_RESTORE_","NyanzManager-P03f-Restore-SYNTHETIC","p03f-restore-"),source:createDrivePort(deps)};
+}
+function p03fBackupPreflight_(deps){
+ const t=p03fBackupTargets_(deps);
+ const check=(port,root,prefix)=>port.withLock(()=>{
+  for(const k of ["HEAD","AUTH","INITIALIZED","STAGE_HEAD","STAGE_INITIALIZED"])if(deps.properties.get(prefix+k)!==null)throw Error("ALREADY_INITIALIZED");
+  if(deps.drive.empty(root)!==true)throw Error("ROOT_NOT_EMPTY");
+ });
+ check(t.archive,t.archiveId,"P03F_BACKUP_");check(t.restore,t.restoreId,"P03F_RESTORE_");return t;
+}
+function p03fRunBackupSmoke_(deps){
+ const checks=[],test=(name,fn)=>{let ok=false;try{ok=fn()===true}catch{}checks.push({name,ok});if(!ok)throw Error("TEST_STOPPED")};
+ const total=5;
+ try{
+  const t=p03fBackupPreflight_(deps);
+  if(deps.properties.get("P03F_RUN")!=="COMPLETE"||deps.properties.get("P03F_AUTH")!==null)throw Error("SOURCE_NOT_READY");
+  const cfg={mode:"SYNTHETIC_ONLY",hash:deps.hash,hashBytes:deps.hashBytes,byteSize:deps.byteSize,detectMedia:p03fDetectMedia_};
+  const src=createP03fJournal_({...cfg,backend:t.source});
+  const dst=createP03fJournal_({...cfg,backend:{...t.restore,withLock:fn=>t.restore.withLock(()=>{if(t.restore.readHead()===null&&deps.drive.empty(t.restoreId)!==true)throw Error("UNSAFE_ROOT");return fn()})}});
+  const backup=createP03fBackup_({...cfg,sourceId:deps.rootId,archiveId:t.archiveId,archivePort:t.archive,emptyArchive:()=>deps.drive.empty(t.archiveId),now:()=>new Date(deps.nowMs()).toISOString()});
+  const before=src.readCurrent();if(!before.ok)throw Error("SOURCE_NOT_READY");
+  let captured,restored;
+  test("別フォルダの独立バックアップ",()=>{captured=backup.capture(src);return captured.ok&&captured.data.sourceGeneration===before.data.generation&&captured.data.originals===before.data.media.length});
+  test("検証・再実行で同じ世代を維持",()=>{const a=backup.verify(),b=backup.capture(src);return a.ok&&b.ok&&a.data.snapshotHash===captured.data.snapshotHash&&b.data.backupGeneration===captured.data.backupGeneration});
+  test("空の別フォルダへ隔離復元",()=>{restored=backup.restoreIsolated({destinationId:t.restoreId,destinationJournal:dst});return restored.ok&&restored.data.snapshotHash===captured.data.snapshotHash&&restored.data.mediaHash===captured.data.mediaHash});
+  test("元データ不変・復元した記録と原本一致",()=>{const a=src.readCurrent(),b=dst.readCurrent();return a.ok&&b.ok&&a.data.generation===before.data.generation&&JSON.stringify(a.data.snapshot)===JSON.stringify(before.data.snapshot)&&JSON.stringify(b.data.snapshot)===JSON.stringify(before.data.snapshot)&&a.data.media.length===b.data.media.length&&a.data.media.every(m=>{const n=b.data.media.find(x=>x.id===m.id);return n&&deps.hashBytes(m.bytes)===deps.hashBytes(n.bytes)})});
+  test("元領域上書き拒否・再復元拒否・認証情報なし",()=>backup.restoreIsolated({destinationId:deps.rootId,destinationJournal:src}).code==="UNSAFE_ROOT"&&backup.restoreIsolated({destinationId:t.restoreId,destinationJournal:dst}).code==="ALREADY_INITIALIZED"&&deps.properties.get("P03F_BACKUP_AUTH")===null&&deps.properties.get("P03F_RESTORE_AUTH")===null);
+ }catch{if(!checks.length)checks.push({name:"実行前条件",ok:false})}
+ return {ok:checks.length===total&&checks.every(x=>x.ok),passed:checks.filter(x=>x.ok).length,total,checks};
+}
+function p03fRunAllSmoke_(deps){
+ try{p03fBackupPreflight_(deps)}catch{return {ok:false,code:"BACKUP_PREFLIGHT_FAILED"}}
+ const source=p03fRunOwnerSmoke_(deps);
+ if(!source.ok)return {ok:false,source};
+ const backup=p03fRunBackupSmoke_(deps);return {ok:source.ok&&backup.ok,source,backup};
+}
+function runP03fAllSmoke(){
+ try{
+  const deps=p03fGasDependencies_();
+  deps.nowMs=()=>Date.now();
+  deps.hashBytes=bytes=>Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,Array.from(bytes,b=>b>127?b-256:b)).map(x=>(x&255).toString(16).padStart(2,"0")).join("");
+  const r=p03fRunAllSmoke_(deps);console.log(JSON.stringify(r));return r;
+ }catch{const r={ok:false,code:"TEST_STOPPED"};console.log(JSON.stringify(r));return r}
 }
 
