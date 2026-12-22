@@ -2,6 +2,7 @@
 import {createP02b} from "../p02b/core.mjs";
 import {createSnapshotJournal} from "./snapshot-journal.mjs";
 import {createCommandGateway} from "./command-gateway.mjs";
+import {createStagingStore} from "./staging-store.mjs";
 import {createDemoData} from "../app/data.mjs";
 import {detectMedia} from "../app/media.mjs";
 
@@ -39,7 +40,8 @@ function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,n
   if(JSON.stringify(old)!==JSON.stringify(next))port.writeAuth(next);return result;
  }});
  const journal=createSnapshotJournal({backend,mode,hash,hashBytes,byteSize,detectMedia});
- const gateway=createCommandGateway({auth,journal,mode,byteSize,detectMedia,now,withRequestLock(fn){requireRequest();return fn()},makeData:(initialState,actor,mediaLookup)=>createDemoData({initialState,actor,mediaLookup,uuid,now:()=>new Date(now()).toISOString()})});
+ const staging=typeof port.readStageHead==="function"&&typeof port.writeStageHead==="function"?createStagingStore({port,mode,hash,byteSize,detectMedia}):null;
+ const gateway=createCommandGateway({auth,journal,mode,byteSize,detectMedia,staging,now,withRequestLock(fn){requireRequest();return fn()},makeData:(initialState,actor,mediaLookup)=>createDemoData({initialState,actor,mediaLookup,uuid,now:()=>new Date(now()).toISOString()})});
  // Owner-only method. Never exposed through the request router.
  function initializeFixtures(){try{return withRequest(()=>{checkAuth(port.readAuth());const data=createDemoData({uuid,now:()=>new Date(now()).toISOString()});return journal.initialize(data.snapshot())})}catch(e){return no(e.message==="BUSY"?"BUSY":"MAINTENANCE")}}
  function handle(body){
@@ -55,7 +57,7 @@ function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,n
    if(!unauth&&(typeof r.auth!=="string"||!/^[A-Za-z0-9_-]{43}$/.test(r.auth)))return reply(no("UNAUTHENTICATED"));
    const result=withRequest(()=>{
     if(authActions.includes(r.action))return auth.dispatch(r);
-    if(!allowVolatileMedia&&volatileMedia.includes(r.action)){const a=auth.dispatch({apiVersion:1,action:"session.me",auth:r.auth,payload:{}});return a.ok?no("STAGING_NOT_CONNECTED"):a}
+    if(!staging&&!allowVolatileMedia&&volatileMedia.includes(r.action)){const a=auth.dispatch({apiVersion:1,action:"session.me",auth:r.auth,payload:{}});return a.ok?no("STAGING_NOT_CONNECTED"):a}
     return gateway.dispatch(r);
    });
    return reply(result);
