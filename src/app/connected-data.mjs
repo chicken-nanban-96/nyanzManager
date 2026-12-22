@@ -1,0 +1,111 @@
+// Connected read model and explicit async writes. Never falls back to demo data.
+import {createDemoData} from "./data.mjs";
+const clone=x=>JSON.parse(JSON.stringify(x)),plain=x=>!!x&&typeof x==="object"&&!Array.isArray(x),no=code=>({ok:false,code}),actorIds=["fixture-admin","fixture-member"];
+const readMethods=["list","get","ids","title","date","text","body","matches","medicalList","search","folderName","noteQuery","calendar","calendarPartial","catMaterials","allRecords","trash","partialPlans","exportCalendar","relations","compatible","planStatus","concernParts","concernExcerpt","historyFor","folderImpact","tagImpact","recordTags","tagAssignment","latest","remaining","benefitUses"];
+const ref=r=>({type:r.type,id:r.id}),revRef=r=>({...ref(r),revision:r.revision});
+function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onChange=()=>{}}){
+ if(!client||typeof client.call!=="function"||typeof uuid!=="function")throw Error("INVALID_CONFIG");
+ let model=null,projection=null,phase="disconnected",lastCode=null,held=false,epoch=0,pending=null;
+ const state=()=>({phase,lastCode,generation:projection?.generation??null,actor:projection?.actor??null,pending:pending?{action:pending.action,operationId:pending.payload.operationId??null}:null});
+ function notify(){try{onChange(state())}catch{}}
+ function status(p,code=null){phase=p;lastCode=code;notify()}
+ function disconnect(){epoch++;model=null;projection=null;pending=null;status("disconnected")}
+ function requireModel(){if(!model)throw Error("NOT_CONNECTED");return model}
+ function install(v){
+  if(!plain(v)||!actorIds.includes(v.actor)||!Number.isSafeInteger(v.generation)||v.generation<0||!plain(v.shared)||!plain(v.settings)||!plain(v.notification)||!Array.isArray(v.media))throw Error("INVALID_VIEW");
+  const a=v.actor,b=actorIds.find(x=>x!==a),s=v.shared,n=v.notification;
+  if(projection&&(projection.actor!==a||v.generation<projection.generation))throw Error("STALE_VIEW");
+  for(const [key,part] of [["shards",s.domain],["records",s.medical],["records",s.notes]])if(!plain(part)||!plain(part[key])||!Array.isArray(part.history)||!Number.isSafeInteger(part.generation))throw Error("INVALID_VIEW");
+  const meta=new Map(v.media.map(m=>[m.id,m]));
+  // The other user's local placeholder settings contain no actual other-user data.
+  const initialState={schemaVersion:2,mode:"SYNTHETIC_ONLY",domain:{...s.domain,conflicts:[],operations:{}},medical:{...s.medical,conflicts:[],ops:{}},notes:{...s.notes,conflicts:[],ops:{},settings:{[a]:v.settings,[b]:{...clone(v.settings),favorites:[],notePins:[],searchHistory:[],savedSearches:[]}}},notifications:{generation:n.generation,sequence:n.sequence,settings:{[a]:n.settings,[b]:clone(n.settings)},inbox:{[a]:n.inbox,[b]:[]}}};
+  const next=createDemoData({uuid,now,actor:a,initialState,mediaLookup:id=>meta.get(id)});
+  model=next;projection=clone(v);
+ }
+ const expired=z=>["UNAUTHENTICATED","SESSION_EXPIRED","FORBIDDEN"].includes(z.code);
+ async function refreshInner(e){
+  const z=await client.call("view.load");
+  if(e!==epoch)return no("CANCELLED");
+  if(!z.ok){if(expired(z)){disconnect();return z}status("stale",z.code);return z}
+  try{install(z.data)}catch(err){model=null;projection=null;status("stale",err.message);return no(err.message)}
+  status(pending?"unknown":"ready");return z;
+ }
+ async function refresh(){
+  if(held)return no("BUSY");held=true;const e=epoch;status("loading");
+  try{return await refreshInner(e)}finally{held=false}
+ }
+ async function write(action,payload){
+  if(held)return no("BUSY");
+  if(!model||phase!=="ready"||pending)return no("REFRESH_REQUIRED");
+  held=true;const e=epoch;status("saving");
+  try{
+   const z=await client.call(action,payload);if(e!==epoch)return no("CANCELLED");
+   if(expired(z)){disconnect();return z}
+   if(z.code==="OUTCOME_UNKNOWN"){pending={action,payload:clone(payload)};status("unknown",z.code);return z}
+   // Re-read on known success or conflict. A failed refresh never converts a
+   // confirmed mutation into a retryable failure.
+   if(z.ok||["CONFLICT","STALE_REVISION","STALE_NOTIFICATION_GENERATION","STALE_GENERATION"].includes(z.code)){
+    const r=await refreshInner(e);if(!r.ok)return {...z,refreshRequired:true,refreshCode:r.code};
+   }else status("ready",z.code);
+   return z;
+  }finally{held=false}
+ }
+ async function resolveUnknown(){
+  if(held)return no("BUSY");if(!pending)return no("NOT_FOUND");
+  const op=pending.payload.operationId;
+  if(!op)return no("MANUAL_RECONCILIATION_REQUIRED");
+  held=true;const e=epoch;
+  try{
+   const z=await client.call("operation.status",{operationId:op});if(e!==epoch)return no("CANCELLED");
+   if(expired(z)){disconnect();return z}
+   if(!z.ok){status("unknown",z.code);return z}
+   pending=null;const r=await refreshInner(e);return {...z.data.result,...(!r.ok?{refreshRequired:true,refreshCode:r.code}:{})};
+  }finally{held=false}
+ }
+ // An unresolved non-ledger command is never silently reissued.
+ async function acknowledgeUnknown(){if(held)return no("BUSY");if(!pending)return no("NOT_FOUND");held=true;const e=epoch;try{const r=await refreshInner(e);if(r.ok){pending=null;status("ready")}return r}finally{held=false}}
+ const settings=()=>requireModel().settings(),op=()=>uuid();
+ const resultItem=z=>z.ok?{...z,item:z.data}:z;
+ const save=(type,fields,old=null,operationId=op())=>write(old?"record.update":"record.create",old?{operationId,target:ref(old),expectedRevision:old.revision,fields}:{operationId,type,fields}).then(resultItem);
+ const targetCommand=(action,r,extra={},operationId=op())=>write(action,{operationId,target:ref(r),expectedRevision:r.revision,...extra});
+ const idCommand=(action,r,extra={},operationId=op())=>write(action,{operationId,id:r.id,expectedRevision:r.revision,...extra});
+ const settingCommand=(action,extra,expectedRevision=settings().revision,operationId=op())=>write(action,{operationId,expectedRevision,...extra});
+ const methods={
+  save,updateSettings:(patch,revision=settings().revision,operationId=op())=>settingCommand("settings.update",{patch},revision,operationId),
+  trashChange:(r,restore=false,operationId=op())=>targetCommand(restore?"trash.restore":"trash.delete",r,{},operationId),
+  setRecordTags:(r,tagIds,expectedRevision,operationId=op())=>write("tags.set",{operationId,target:ref(r),expectedRevision,tagIds}),
+  link:(r,other,kind,operationId=op())=>{const pair=requireModel().relationKinds[kind];if(!pair)return Promise.resolve(no("VALIDATION_ERROR"));const [a,b]=r.type===pair[0]?[r,other]:[other,r];return write("relation.link",{operationId,kind,from:revRef(a),to:revRef(b)})},
+  unlink:(r,operationId=op())=>idCommand("relation.unlink",r,{},operationId),
+  catAppearance:(r,fields,operationId=op())=>idCommand("cat.appearance",r,fields,operationId),
+  duplicateNote:(r,operationId=op())=>idCommand("note.duplicate",r,{},operationId).then(resultItem),
+  moveRecord:(r,direction,operationId=op())=>targetCommand("record.move",r,{direction},operationId),
+  removeFolder:(r,operationId=op())=>idCommand("folder.remove",r,{},operationId),
+  removeTemplate:(r,operationId=op())=>idCommand("template.remove",r,{},operationId),
+  removeTag:(r,operationId=op())=>idCommand("tags.remove",r,{},operationId),
+  mergeTags:(a,b,operationId=op())=>write("tags.merge",{operationId,sourceId:a.id,targetId:b.id,sourceRevision:a.revision,targetRevision:b.revision}),
+  mark:(r,kind)=>{const s=settings(),enabled=kind==="pin"?!s.notePins.some(x=>x.noteId===r.id):!s.favorites.some(x=>x.target.type===r.type&&x.target.id===r.id);return settingCommand("settings.mark",{kind,target:ref(r),enabled},s.revision)},
+  moveFavorite:(r,direction,operationId=op(),revision=settings().revision)=>settingCommand("settings.moveFavorite",{target:ref(r),direction},revision,operationId),
+  rememberSearch:(keywords,operationId=op())=>keywords.trim()?settingCommand("settings.rememberSearch",{keywords},settings().revision,operationId):Promise.resolve({ok:true}),
+  saveSearch:(name,keywords,catIds,filters)=>settingCommand("settings.update",{patch:{savedSearches:[...settings().savedSearches,{id:op(),name:name.trim(),keywords,catIds,filters}]}}),
+  removeSearch:id=>settingCommand("settings.update",{patch:{savedSearches:settings().savedSearches.filter(x=>x.id!==id)}}),
+  appendConcern:(r,body,occurredAt,operationId=op())=>idCommand("concern.append",r,{body,occurredAt},operationId),
+  editConcernEntry:(r,entryId,body,occurredAt,operationId=op())=>idCommand("concern.editEntry",r,{entryId,body,occurredAt},operationId),
+  useBenefits:(r,benefitIds,usedDate,memo,operationId=op(),expectedRevision=r.revision)=>write("benefit.use",{operationId,membershipId:r.id,expectedRevision,benefitIds,usedDate,memo}),
+  createFromPlan:(planId,expectedRevision,type,fields,operationId=op())=>write("plan.createRecord",{operationId,planId,expectedRevision,type,fields}).then(resultItem),
+  visitFromAppointment:(appointmentId,expectedRevision,fields,operationId=op())=>write("appointment.createVisit",{operationId,appointmentId,expectedRevision,fields}).then(resultItem),
+  notificationPreview:()=>Promise.resolve(no("SERVER_SCHEDULER_NOT_CONNECTED"))
+ };
+ const notifications={
+  list:(actor,unread=false)=>actor===projection?.actor?requireModel().notifications.list(actor,unread):no("FORBIDDEN"),
+  getSettings:actor=>actor===projection?.actor?requireModel().notifications.getSettings(actor):no("FORBIDDEN"),
+  mark:(actor,id)=>actor===projection?.actor?write("notification.mark",{id}).then(z=>z.ok?{...z,data:z.data.result}:z):Promise.resolve(no("FORBIDDEN")),
+  markAll:actor=>actor===projection?.actor?write("notification.markAll",{expectedGeneration:projection.notification.generation}):Promise.resolve(no("FORBIDDEN")),
+  setMany:(actor,patches)=>actor===projection?.actor?write("notification.settings.update",{expectedGeneration:projection.notification.generation,patches}):Promise.resolve(no("FORBIDDEN")),
+  reset:actor=>actor===projection?.actor?write("notification.settings.reset",{expectedGeneration:projection.notification.generation}):Promise.resolve(no("FORBIDDEN"))
+ };
+ const api={mode:"CONNECTED_SYNTHETIC_ONLY",refresh,disconnect,state,write,resolveUnknown,acknowledgeUnknown,settings,notifications,...methods};
+ for(const k of readMethods)api[k]=(...args)=>requireModel()[k](...args);
+ for(const k of ["actor","names","visible","trashTypes","relationKinds"])Object.defineProperty(api,k,{get:()=>requireModel()[k],enumerable:true});
+ return api;
+}
+export {createConnectedData};
