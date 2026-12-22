@@ -7,12 +7,12 @@ const core=["cat","hospital","visit","chartNumber"],medical=["medicine","examina
 const ok=data=>({ok:true,code:"OK",data}),no=code=>({ok:false,code});
 const clone=x=>JSON.parse(JSON.stringify(x));
 function safe(x,depth=0){if(depth>40)return false;if(x===null||typeof x==="boolean")return true;if(typeof x==="number")return Number.isFinite(x);if(typeof x==="string")return x.length<=262144;if(Array.isArray(x))return x.length<=10000&&x.every(v=>safe(v,depth+1));return plain(x)&&Object.keys(x).length<=1000&&Object.keys(x).every(k=>!["__proto__","prototype","constructor"].includes(k)&&safe(x[k],depth+1))}
-function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSize,detectMedia,staging=null,now=()=>Date.now()}){
+function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSize,detectMedia,staging=null,now=()=>Date.now(),deferMedia=false}){
  if(mode!=="SYNTHETIC_ONLY"||typeof withRequestLock!=="function")throw Error("DISABLED");
  // Private staging is deliberately volatile until a record commits the original.
  const volatilePending=new Map(),chunkLimit=65536,fileLimit=12*1024*1024,totalLimit=24*1024*1024;
  const hex=b=>Array.from(b,x=>x.toString(16).padStart(2,"0")).join("");
- const meta=m=>({id:m.id,name:m.name,mime:m.mime,ext:m.ext,size:m.bytes.length});
+ const meta=m=>({id:m.id,name:m.name,mime:m.mime,ext:m.ext,size:m.size??m.bytes.length});
  function locate(s,op){const a=[["domain",s.domain.operations],["medical",s.medical.ops],["notes",s.notes.ops]].filter(([k,m])=>own(m,op));if(a.length>1)throw Error("INTEGRITY_ERROR");if(!a.length)return null;const [kind,m]=a[0],entry=m[op],sig=JSON.parse(entry.signature);return {kind,entry,sig}}
  function resultOf(entry){const r=entry.result;return r.ok?ok(clone(r.item??r.data??null)):no(r.code==="CONFLICT"?"CONFLICT":r.code||"VALIDATION_ERROR")}
  function target(x){return exact(x,["type","id"])&&types.includes(x.type)&&id(x.id)}
@@ -26,7 +26,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
     const u=a.data?.user,actor=u?.userId;
     // No arbitrary user-ID substitution, no role supplied by caller.
     if(!((actor==="fixture-admin"&&u.role==="admin")||(actor==="fixture-member"&&u.role==="member")))return no("FORBIDDEN");
-    let p=r.payload,submitted=null;const read=journal.readCurrent();if(!read.ok)return read;
+    let p=r.payload,submitted=null;const read=journal.readCurrent(deferMedia?{metadataOnly:true}:undefined);if(!read.ok)return read;
     const {snapshot:s,generation,media=[]}=read.data,committed=new Map(media.map(m=>[m.id,m])),t=now();
     const draftState=s.drafts||{generation:0,owners:{"fixture-admin":{},"fixture-member":{}}};
     function refs(x,out){if(!x||typeof x!=="object")return;if(own(x,"attachmentId"))out.add(x.attachmentId);for(const v of Object.values(x))refs(v,out)}
@@ -38,8 +38,9 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
      refs(shared,visibleMedia);refs(draftState.owners[actor],visibleMedia);
      return ok(clone({generation,actor,shared,settings:s.notes.settings[actor],notification:{generation:notification.generation,sequence:notification.sequence,settings:notification.settings[actor],inbox:notification.inbox[actor]},media:media.filter(m=>visibleMedia.has(m.id)).map(meta),...(p.includeDrafts===true?{drafts:{generation,items:Object.values(draftState.owners[actor])},inlineView:true}:{})}));
     }
-    const staged=staging?.open(),pending=staged?.pending||volatilePending,persist=()=>{if(staged)staged.save()};
-    for(const [key,m] of pending)if(committed.has(key)||t-m.touched>3600000)pending.delete(key);
+    let staged=null,pending=null;
+    function openPending(){if(pending===null){staged=staging?.open();pending=staged?.pending||volatilePending;for(const [key,m] of pending)if(committed.has(key)||t-m.touched>3600000)pending.delete(key)}return pending}
+    const persist=()=>{if(staged)staged.save()};
     const sharedRefs=new Set(),ownRefs=new Set();
     // Only formally shared records and their history grant household access.
     // Conflict copies and operation results are not published records.
@@ -50,29 +51,29 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
     }
     refs(draftState.owners[actor],ownRefs);
     const allowed=key=>sharedRefs.has(key)||ownRefs.has(key);
-    const ownPending=key=>{const m=pending.get(key);return m?.actor===actor?m:null};
+    const ownPending=key=>{const m=openPending().get(key);return m?.actor===actor?m:null};
     const lookup=key=>(allowed(key)?committed.get(key):null)||(ownPending(key)?.ready?ownPending(key):null);
     if(r.action.startsWith("media.")){
      if(typeof detectMedia!=="function"||!Number.isFinite(t))return no("NOT_IMPLEMENTED");
      if(r.action==="media.begin"){
+      openPending();
       if(!exact(p,["uploadId","name","mime","size"])||!id(p.uploadId)||p.uploadId.length>70||typeof p.name!=="string"||p.name.length<1||p.name.length>180||/[\x00-\x1f\x7f\\/]/.test(p.name)||!["image/png","image/jpeg","application/pdf","video/mp4"].includes(p.mime)||!Number.isSafeInteger(p.size)||p.size<1||p.size>fileLimit)return no("VALIDATION_ERROR");
       const key="local-"+actor+"-"+p.uploadId,old=ownPending(key);
       if(committed.has(key))return no("ALREADY_COMMITTED");
       if(old){if(old.name!==p.name||old.mime!==p.mime||old.bytes.length!==p.size)return no("OPERATION_MISMATCH");old.touched=t;persist();return ok({id:key,received:old.received,ready:old.ready})}
-      if(pending.size+committed.size>=100||[...pending.values(),...media].reduce((n,m)=>n+m.bytes.length,0)+p.size>totalLimit)return no("MEDIA_LIMIT");
+      if(pending.size+committed.size>=100||[...pending.values(),...media].reduce((n,m)=>n+(m.size??m.bytes.length),0)+p.size>totalLimit)return no("MEDIA_LIMIT");
       pending.set(key,{id:key,actor,name:p.name,mime:p.mime,bytes:new Uint8Array(p.size),received:0,ready:false,touched:t});persist();return ok({id:key,received:0,ready:false});
      }
      if(!id(p.id)||!p.id.startsWith("local-"))return no("VALIDATION_ERROR");
-     const m=ownPending(p.id);
      if(r.action==="media.info"||r.action==="media.read"){
       // Only committed originals can be read across the two household accounts.
       if(!exact(p,r.action==="media.info"?["id"]:["id","offset","length"]))return no("VALIDATION_ERROR");
       const x=allowed(p.id)?committed.get(p.id):null;if(!x)return no("NOT_FOUND");
       if(r.action==="media.info")return ok(meta(x));
-      if(!revision(p.offset)||!Number.isInteger(p.length)||p.length<1||p.length>chunkLimit||p.offset>=x.bytes.length)return no("VALIDATION_ERROR");
-      const end=Math.min(x.bytes.length,p.offset+p.length);return ok({id:x.id,offset:p.offset,hex:hex(x.bytes.subarray(p.offset,end)),eof:end===x.bytes.length});
+      const size=x.size??x.bytes.length;if(!revision(p.offset)||!Number.isInteger(p.length)||p.length<1||p.length>chunkLimit||p.offset>=size)return no("VALIDATION_ERROR");
+      const original=deferMedia?journal.readOriginal(x.id,generation):ok(x);if(!original.ok)return original;const bytes=original.data.bytes,end=Math.min(size,p.offset+p.length);return ok({id:x.id,offset:p.offset,hex:hex(bytes.subarray(p.offset,end)),eof:end===size});
      }
-     if(!m)return no("NOT_FOUND");
+     const m=ownPending(p.id);if(!m)return no("NOT_FOUND");
      if(r.action==="media.discard"){if(!exact(p,["id"]))return no("VALIDATION_ERROR");pending.delete(p.id);persist();return ok({id:p.id})}
      if(r.action==="media.finish"){
       if(!exact(p,["id"]))return no("VALIDATION_ERROR");if(m.received!==m.bytes.length)return no("UPLOAD_INCOMPLETE");

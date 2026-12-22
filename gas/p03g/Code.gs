@@ -125,7 +125,7 @@ function validateSnapshot(s,mediaIds=new Set()){
  function walk(x){if(!x||typeof x!=="object")return;if(Object.hasOwn(x,"attachmentId")&&!["sample-photo","sample-pdf","sample-video"].includes(x.attachmentId)&&!mediaIds.has(x.attachmentId))throw Error("MEDIA_NOT_CONNECTED");for(const v of Object.values(x))walk(v)}
  walk(s);return true;
 }
-function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedia=()=>null,detectMedia=()=>null,maxBytes=2*1024*1024,chunkBytes=256*1024,reuseParts=false,compact=false}){
+function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedia=()=>null,detectMedia=()=>null,maxBytes=2*1024*1024,chunkBytes=256*1024,reuseParts=false,compact=false,deferMedia=false}){
  if(mode!=="SYNTHETIC_ONLY")throw Error("DISABLED");
  const ok=data=>({ok:true,data}),no=code=>({ok:false,code}),kinds=[...Object.keys(groups),"notifications"],emptyDrafts=()=>({generation:0,owners:{"fixture-admin":{},"fixture-member":{}}});
  const maxFile=12*1024*1024,maxTotal=24*1024*1024,maxCount=100;
@@ -136,8 +136,13 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
  const goodName=x=>typeof x==="string"&&x.length>0&&x.length<=180&&!/[\x00-\x1f\x7f\\/]/.test(x);
  function inspectMedia(m){if(!m||!id(m.id)||!m.id.startsWith("local-")||!goodName(m.name)||!(m.bytes instanceof Uint8Array)||m.bytes.length<1||m.bytes.length>maxFile)throw Error("MEDIA_NOT_CONNECTED");const type=detectMedia(m.bytes);if(!type||type.mime!==m.mime||type.ext!==m.ext)throw Error("INTEGRITY_ERROR");const sha256=hashBytes?.(m.bytes);if(!digest(sha256))throw Error("INTEGRITY_ERROR");return {id:m.id,name:m.name,mime:m.mime,ext:m.ext,size:m.bytes.length,sha256}}
  function putMedia(m){const meta=inspectMedia(m),chunks=[];for(let offset=0;offset<m.bytes.length;offset+=chunkBytes){const bytes=m.bytes.slice(offset,offset+chunkBytes);chunks.push(put({id:m.id,offset,hex:hex(bytes)}))}return {...meta,chunks}}
+ function mediaMetadata(m){
+  if(!exact(m,["id","name","mime","ext","size","sha256","chunks"])||!id(m.id)||!m.id.startsWith("local-")||!goodName(m.name)||!gen(m.size)||m.size<1||m.size>maxFile||!digest(m.sha256)||!Array.isArray(m.chunks)||m.chunks.length!==Math.ceil(m.size/chunkBytes)||!Object.hasOwn({"image/png":"png","image/jpeg":"jpg","application/pdf":"pdf","video/mp4":"mp4"},m.mime)||({"image/png":"png","image/jpeg":"jpg","application/pdf":"pdf","video/mp4":"mp4"})[m.mime]!==m.ext)throw Error("INTEGRITY_ERROR");
+  for(const ref of m.chunks)checkRef(ref);
+  return {id:m.id,name:m.name,mime:m.mime,ext:m.ext,size:m.size};
+ }
  function readMedia(m){
-  if(!exact(m,["id","name","mime","ext","size","sha256","chunks"])||!id(m.id)||!goodName(m.name)||!gen(m.size)||m.size<1||m.size>maxFile||!digest(m.sha256)||!Array.isArray(m.chunks)||m.chunks.length!==Math.ceil(m.size/chunkBytes))throw Error("INTEGRITY_ERROR");
+  mediaMetadata(m);
   const bytes=new Uint8Array(m.size);let offset=0;
   for(const ref of m.chunks){const c=JSON.parse(read(ref));if(!exact(c,["id","offset","hex"])||c.id!==m.id||c.offset!==offset)throw Error("INTEGRITY_ERROR");const b=fromHex(c.hex);if(b.length!==Math.min(chunkBytes,m.size-offset))throw Error("INTEGRITY_ERROR");bytes.set(b,offset);offset+=b.length}
   const x={id:m.id,name:m.name,mime:m.mime,ext:m.ext,bytes},meta=inspectMedia(x);if(offset!==m.size||meta.sha256!==m.sha256)throw Error("INTEGRITY_ERROR");return x
@@ -148,9 +153,10 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
   validateSnapshot(s,ids);return out
  }
  const code=e=>["BUSY","INTEGRITY_ERROR","INVALID_REFERENCE","SCHEMA_MISMATCH","MEDIA_NOT_CONNECTED","SIZE_LIMIT","WRITE_FAILED"].includes(e.message)?e.message:"MAINTENANCE";
- function read(ref){if(!exact(ref,["key","sha256","bytes"])||!id(ref.key)||!digest(ref.sha256)||!gen(ref.bytes)||ref.bytes>maxBytes)throw Error("INTEGRITY_ERROR");const t=backend.getBlob(ref.key);if(typeof t!=="string"||byteSize(t)!==ref.bytes||hash(t)!==ref.sha256)throw Error("INTEGRITY_ERROR");return t}
+ function checkRef(ref){if(!exact(ref,["key","sha256","bytes"])||!id(ref.key)||!digest(ref.sha256)||!gen(ref.bytes)||ref.bytes>maxBytes)throw Error("INTEGRITY_ERROR")}
+ function read(ref){checkRef(ref);const t=backend.getBlob(ref.key);if(typeof t!=="string"||byteSize(t)!==ref.bytes||hash(t)!==ref.sha256)throw Error("INTEGRITY_ERROR");return t}
  function put(v){const t=JSON.stringify(v),bytes=byteSize(t);if(bytes>maxBytes)throw Error("SIZE_LIMIT");const ref={key:backend.putBlob(t),sha256:hash(t),bytes};if(read(ref)!==t)throw Error("INTEGRITY_ERROR");return ref}
- function load(){
+ function load(metadataOnly=false){
   const h=backend.readHead();if(!exact(h,["generation","manifest"])||!gen(h.generation))throw Error("INTEGRITY_ERROR");
   const m=JSON.parse(read(h.manifest));let s,parts={};
   if(m?.schemaVersion===5){
@@ -163,7 +169,7 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
   }
   if(!plain(s)||m.chunkBytes!==chunkBytes||!Array.isArray(m.media)||m.media.length>maxCount||m.media.some(x=>!gen(x?.size))||m.media.reduce((n,x)=>n+x.size,0)>maxTotal)throw Error("INTEGRITY_ERROR");
   const ids=mediaRefs(s),seen=new Set();for(const x of m.media){if(!ids.has(x.id)||seen.has(x.id))throw Error("INTEGRITY_ERROR");seen.add(x.id)}if(seen.size!==ids.size)throw Error("MEDIA_NOT_CONNECTED");
-  validateSnapshot(s,seen);const media=m.media.map(readMedia);return {generation:h.generation,snapshot:s,media,mediaIndex:m.media,parts};
+  validateSnapshot(s,seen);const media=m.media.map(metadataOnly?mediaMetadata:readMedia);return {generation:h.generation,snapshot:s,media,mediaIndex:m.media,parts};
  }
  function locked(fn){try{return backend.withLock(fn)}catch(e){return no(code(e))}}
  function publish(s,generation,old=null,lookup=resolveMedia){const media=collect(s,old?.mediaIndex||[],lookup).map(x=>x.existing||putMedia(x.m));let manifest;
@@ -172,12 +178,14 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
   const packed={schemaVersion:5,generation,snapshot:s,media,chunkBytes};
   if(compact===true&&byteSize(JSON.stringify(packed))<=maxBytes)manifest=put(packed);
   else{const parts={},delta=reuseParts===true&&old!==null;for(const k of [...kinds,...(s.drafts?["drafts"]:[])]){const ref=old?.parts[k];parts[k]=delta&&ref&&JSON.stringify(s[k])===JSON.stringify(old.snapshot[k])?ref:put({kind:k,generation,state:s[k]})}manifest=put({schemaVersion:delta?4:3,generation,parts,media,chunkBytes})}
-  const h={generation,manifest};try{backend.writeHead(h)}catch{try{if(JSON.stringify(backend.readHead())===JSON.stringify(h)){load();return ok({generation})}}catch{}return no("OUTCOME_UNKNOWN")}try{if(JSON.stringify(backend.readHead())!==JSON.stringify(h))return no("OUTCOME_UNKNOWN");load()}catch{return no("OUTCOME_UNKNOWN")}return ok({generation})}
+  const h={generation,manifest};try{backend.writeHead(h)}catch{try{if(JSON.stringify(backend.readHead())===JSON.stringify(h)){load(deferMedia);return ok({generation})}}catch{}return no("OUTCOME_UNKNOWN")}try{if(JSON.stringify(backend.readHead())!==JSON.stringify(h))return no("OUTCOME_UNKNOWN");load(deferMedia)}catch{return no("OUTCOME_UNKNOWN")}return ok({generation})}
  function initialize(s,lookup=resolveMedia){return locked(()=>backend.readHead()===null?publish(s,0,null,lookup):no("ALREADY_INITIALIZED"))}
- function readCurrent(){return locked(()=>{const {mediaIndex,parts,...data}=load();return ok(data)})}
+ // Default full verification is retained for backup, restore and owner integrity checks.
+ function readCurrent({metadataOnly=false}={}){return locked(()=>{const {mediaIndex,parts,...data}=load(metadataOnly);return ok(data)})}
+ function readOriginal(id,expectedGeneration){return locked(()=>{const s=load(true);if(s.generation!==expectedGeneration)return no("STALE_GENERATION");const m=s.mediaIndex.find(x=>x.id===id);return m?ok(readMedia(m)):no("NOT_FOUND")})}
  // Called only with trusted model-generated state, not a client-supplied snapshot.
- function commit(s,expectedGeneration,lookup=resolveMedia){return locked(()=>{const old=load();if(!gen(expectedGeneration)||old.generation!==expectedGeneration)return no("STALE_GENERATION");if(old.snapshot.drafts&&!s.drafts)s={...s,drafts:old.snapshot.drafts};if(s.drafts&&s.drafts.generation<(old.snapshot.drafts||emptyDrafts()).generation)return no("STALE_GENERATION");for(const k of kinds)if(s[k].generation<old.snapshot[k].generation)return no("STALE_GENERATION");if(JSON.stringify(s)===JSON.stringify(old.snapshot))return ok({generation:old.generation});return publish(s,old.generation+1,old,lookup)})}
- return {initialize,readCurrent,commit};
+ function commit(s,expectedGeneration,lookup=resolveMedia){return locked(()=>{const old=load(deferMedia);if(!gen(expectedGeneration)||old.generation!==expectedGeneration)return no("STALE_GENERATION");if(old.snapshot.drafts&&!s.drafts)s={...s,drafts:old.snapshot.drafts};if(s.drafts&&s.drafts.generation<(old.snapshot.drafts||emptyDrafts()).generation)return no("STALE_GENERATION");for(const k of kinds)if(s[k].generation<old.snapshot[k].generation)return no("STALE_GENERATION");if(JSON.stringify(s)===JSON.stringify(old.snapshot))return ok({generation:old.generation});return publish(s,old.generation+1,old,lookup)})}
+ return {initialize,readCurrent,readOriginal,commit};
 }
 
 return {validateSnapshot,createSnapshotJournal};
@@ -194,12 +202,12 @@ const core=["cat","hospital","visit","chartNumber"],medical=["medicine","examina
 const ok=data=>({ok:true,code:"OK",data}),no=code=>({ok:false,code});
 const clone=x=>JSON.parse(JSON.stringify(x));
 function safe(x,depth=0){if(depth>40)return false;if(x===null||typeof x==="boolean")return true;if(typeof x==="number")return Number.isFinite(x);if(typeof x==="string")return x.length<=262144;if(Array.isArray(x))return x.length<=10000&&x.every(v=>safe(v,depth+1));return plain(x)&&Object.keys(x).length<=1000&&Object.keys(x).every(k=>!["__proto__","prototype","constructor"].includes(k)&&safe(x[k],depth+1))}
-function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSize,detectMedia,staging=null,now=()=>Date.now()}){
+function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSize,detectMedia,staging=null,now=()=>Date.now(),deferMedia=false}){
  if(mode!=="SYNTHETIC_ONLY"||typeof withRequestLock!=="function")throw Error("DISABLED");
  // Private staging is deliberately volatile until a record commits the original.
  const volatilePending=new Map(),chunkLimit=65536,fileLimit=12*1024*1024,totalLimit=24*1024*1024;
  const hex=b=>Array.from(b,x=>x.toString(16).padStart(2,"0")).join("");
- const meta=m=>({id:m.id,name:m.name,mime:m.mime,ext:m.ext,size:m.bytes.length});
+ const meta=m=>({id:m.id,name:m.name,mime:m.mime,ext:m.ext,size:m.size??m.bytes.length});
  function locate(s,op){const a=[["domain",s.domain.operations],["medical",s.medical.ops],["notes",s.notes.ops]].filter(([k,m])=>own(m,op));if(a.length>1)throw Error("INTEGRITY_ERROR");if(!a.length)return null;const [kind,m]=a[0],entry=m[op],sig=JSON.parse(entry.signature);return {kind,entry,sig}}
  function resultOf(entry){const r=entry.result;return r.ok?ok(clone(r.item??r.data??null)):no(r.code==="CONFLICT"?"CONFLICT":r.code||"VALIDATION_ERROR")}
  function target(x){return exact(x,["type","id"])&&types.includes(x.type)&&id(x.id)}
@@ -213,7 +221,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
     const u=a.data?.user,actor=u?.userId;
     // No arbitrary user-ID substitution, no role supplied by caller.
     if(!((actor==="fixture-admin"&&u.role==="admin")||(actor==="fixture-member"&&u.role==="member")))return no("FORBIDDEN");
-    let p=r.payload,submitted=null;const read=journal.readCurrent();if(!read.ok)return read;
+    let p=r.payload,submitted=null;const read=journal.readCurrent(deferMedia?{metadataOnly:true}:undefined);if(!read.ok)return read;
     const {snapshot:s,generation,media=[]}=read.data,committed=new Map(media.map(m=>[m.id,m])),t=now();
     const draftState=s.drafts||{generation:0,owners:{"fixture-admin":{},"fixture-member":{}}};
     function refs(x,out){if(!x||typeof x!=="object")return;if(own(x,"attachmentId"))out.add(x.attachmentId);for(const v of Object.values(x))refs(v,out)}
@@ -225,8 +233,9 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
      refs(shared,visibleMedia);refs(draftState.owners[actor],visibleMedia);
      return ok(clone({generation,actor,shared,settings:s.notes.settings[actor],notification:{generation:notification.generation,sequence:notification.sequence,settings:notification.settings[actor],inbox:notification.inbox[actor]},media:media.filter(m=>visibleMedia.has(m.id)).map(meta),...(p.includeDrafts===true?{drafts:{generation,items:Object.values(draftState.owners[actor])},inlineView:true}:{})}));
     }
-    const staged=staging?.open(),pending=staged?.pending||volatilePending,persist=()=>{if(staged)staged.save()};
-    for(const [key,m] of pending)if(committed.has(key)||t-m.touched>3600000)pending.delete(key);
+    let staged=null,pending=null;
+    function openPending(){if(pending===null){staged=staging?.open();pending=staged?.pending||volatilePending;for(const [key,m] of pending)if(committed.has(key)||t-m.touched>3600000)pending.delete(key)}return pending}
+    const persist=()=>{if(staged)staged.save()};
     const sharedRefs=new Set(),ownRefs=new Set();
     // Only formally shared records and their history grant household access.
     // Conflict copies and operation results are not published records.
@@ -237,29 +246,29 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
     }
     refs(draftState.owners[actor],ownRefs);
     const allowed=key=>sharedRefs.has(key)||ownRefs.has(key);
-    const ownPending=key=>{const m=pending.get(key);return m?.actor===actor?m:null};
+    const ownPending=key=>{const m=openPending().get(key);return m?.actor===actor?m:null};
     const lookup=key=>(allowed(key)?committed.get(key):null)||(ownPending(key)?.ready?ownPending(key):null);
     if(r.action.startsWith("media.")){
      if(typeof detectMedia!=="function"||!Number.isFinite(t))return no("NOT_IMPLEMENTED");
      if(r.action==="media.begin"){
+      openPending();
       if(!exact(p,["uploadId","name","mime","size"])||!id(p.uploadId)||p.uploadId.length>70||typeof p.name!=="string"||p.name.length<1||p.name.length>180||/[\x00-\x1f\x7f\\/]/.test(p.name)||!["image/png","image/jpeg","application/pdf","video/mp4"].includes(p.mime)||!Number.isSafeInteger(p.size)||p.size<1||p.size>fileLimit)return no("VALIDATION_ERROR");
       const key="local-"+actor+"-"+p.uploadId,old=ownPending(key);
       if(committed.has(key))return no("ALREADY_COMMITTED");
       if(old){if(old.name!==p.name||old.mime!==p.mime||old.bytes.length!==p.size)return no("OPERATION_MISMATCH");old.touched=t;persist();return ok({id:key,received:old.received,ready:old.ready})}
-      if(pending.size+committed.size>=100||[...pending.values(),...media].reduce((n,m)=>n+m.bytes.length,0)+p.size>totalLimit)return no("MEDIA_LIMIT");
+      if(pending.size+committed.size>=100||[...pending.values(),...media].reduce((n,m)=>n+(m.size??m.bytes.length),0)+p.size>totalLimit)return no("MEDIA_LIMIT");
       pending.set(key,{id:key,actor,name:p.name,mime:p.mime,bytes:new Uint8Array(p.size),received:0,ready:false,touched:t});persist();return ok({id:key,received:0,ready:false});
      }
      if(!id(p.id)||!p.id.startsWith("local-"))return no("VALIDATION_ERROR");
-     const m=ownPending(p.id);
      if(r.action==="media.info"||r.action==="media.read"){
       // Only committed originals can be read across the two household accounts.
       if(!exact(p,r.action==="media.info"?["id"]:["id","offset","length"]))return no("VALIDATION_ERROR");
       const x=allowed(p.id)?committed.get(p.id):null;if(!x)return no("NOT_FOUND");
       if(r.action==="media.info")return ok(meta(x));
-      if(!revision(p.offset)||!Number.isInteger(p.length)||p.length<1||p.length>chunkLimit||p.offset>=x.bytes.length)return no("VALIDATION_ERROR");
-      const end=Math.min(x.bytes.length,p.offset+p.length);return ok({id:x.id,offset:p.offset,hex:hex(x.bytes.subarray(p.offset,end)),eof:end===x.bytes.length});
+      const size=x.size??x.bytes.length;if(!revision(p.offset)||!Number.isInteger(p.length)||p.length<1||p.length>chunkLimit||p.offset>=size)return no("VALIDATION_ERROR");
+      const original=deferMedia?journal.readOriginal(x.id,generation):ok(x);if(!original.ok)return original;const bytes=original.data.bytes,end=Math.min(size,p.offset+p.length);return ok({id:x.id,offset:p.offset,hex:hex(bytes.subarray(p.offset,end)),eof:end===size});
      }
-     if(!m)return no("NOT_FOUND");
+     const m=ownPending(p.id);if(!m)return no("NOT_FOUND");
      if(r.action==="media.discard"){if(!exact(p,["id"]))return no("VALIDATION_ERROR");pending.delete(p.id);persist();return ok({id:p.id})}
      if(r.action==="media.finish"){
       if(!exact(p,["id"]))return no("VALIDATION_ERROR");if(m.received!==m.bytes.length)return no("UPLOAD_INCOMPLETE");
@@ -1384,13 +1393,13 @@ const authActions=["session.challenge","session.login","session.me","session.log
 const anonymous=["session.challenge","session.login"];
 const volatileMedia=["media.begin","media.chunk","media.finish","media.discard"];
 const inlineActions=["session.login","record.create","record.update","settings.update","trash.delete","trash.restore","relation.link","relation.unlink","tags.set","tags.merge","tags.remove","settings.mark","folder.remove","template.remove","concern.append","concern.editEntry","benefit.use","plan.createRecord","appointment.createVisit","notification.settings.update","notification.settings.reset","notification.mark","notification.markAll","draft.save","draft.remove","draft.submit","note.duplicate","record.move","settings.moveFavorite","settings.rememberSearch","cat.appearance"];
-function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,now=()=>Date.now(),allowVolatileMedia=false,authPolicy="FIXTURE",reuseParts=false,compact=false}){
+function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,now=()=>Date.now(),allowVolatileMedia=false,authPolicy="FIXTURE",reuseParts=false,compact=false,deferMedia=false,cacheAuth=false}){
  if(mode!=="SYNTHETIC_ONLY"||!["FIXTURE","GOOGLE_BOUND"].includes(authPolicy)||!port||!authEnv||[hash,hashBytes,byteSize,uuid,now,authEnv.hash,authEnv.equal].some(f=>typeof f!=="function"))throw Error("DISABLED");
- let requestHeld=false,journalHeld=false,requestCache=null,cachedUnits=0;
+ let requestHeld=false,journalHeld=false,requestCache=null,cachedUnits=0,requestAuth=null;
  const requireRequest=()=>{if(!requestHeld)throw Error("LOCK_REQUIRED")};
  function withRequest(fn){
   if(requestHeld)throw Error("BUSY");
-  return port.withLock(()=>{requestHeld=true;requestCache=new Map();cachedUnits=0;try{return fn()}finally{requestCache.clear();requestCache=null;cachedUnits=0;requestHeld=false}});
+  return port.withLock(()=>{requestHeld=true;requestCache=new Map();cachedUnits=0;requestAuth=null;try{return fn()}finally{requestCache.clear();requestCache=null;cachedUnits=0;requestAuth=null;requestHeld=false}});
  }
  const backend={
   withLock(fn){requireRequest();if(journalHeld)throw Error("BUSY");journalHeld=true;try{return fn()}finally{journalHeld=false}},
@@ -1427,12 +1436,12 @@ function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,n
   if(own(s,"window")&&(!plain(s.window)||!ts(s.window.start)||!ts(s.window.count)||s.window.count>12))throw Error("STATE");
  };
  const auth=createP02b({...authEnv,now:()=>Math.floor(now()/1000),uuid,tx(fn){
-  requireRequest();const old=port.readAuth();checkAuth(old);const next=clone(old),result=fn(next);checkAuth(next);
-  if(JSON.stringify(old)!==JSON.stringify(next))port.writeAuth(next);return result;
+  requireRequest();const old=cacheAuth&&requestAuth!==null?requestAuth:port.readAuth();checkAuth(old);const next=clone(old),result=fn(next);checkAuth(next);
+  if(JSON.stringify(old)!==JSON.stringify(next))port.writeAuth(next);if(cacheAuth)requestAuth=next;return result;
  }});
- const journal=createSnapshotJournal({backend,mode,hash,hashBytes,byteSize,detectMedia,reuseParts,compact});
+ const journal=createSnapshotJournal({backend,mode,hash,hashBytes,byteSize,detectMedia,reuseParts,compact,deferMedia});
  const staging=typeof port.readStageHead==="function"&&typeof port.writeStageHead==="function"?createStagingStore({port,mode,hash,byteSize,detectMedia}):null;
- const gateway=createCommandGateway({auth,journal,mode,byteSize,detectMedia,staging,now,withRequestLock(fn){requireRequest();return fn()},makeData:(initialState,actor,mediaLookup)=>createDemoData({initialState,actor,mediaLookup,uuid,now:()=>new Date(now()).toISOString()})});
+ const gateway=createCommandGateway({auth,journal,mode,byteSize,detectMedia,staging,now,deferMedia,withRequestLock(fn){requireRequest();return fn()},makeData:(initialState,actor,mediaLookup)=>createDemoData({initialState,actor,mediaLookup,uuid,now:()=>new Date(now()).toISOString()})});
  // Owner-only method. Never exposed through the request router.
  function initializeFixtures(){try{return withRequest(()=>{checkAuth(port.readAuth());const data=createDemoData({uuid,now:()=>new Date(now()).toISOString()});return journal.initialize(data.snapshot())})}catch(e){return no(e.message==="BUSY"?"BUSY":"MAINTENANCE")}}
  function handle(body){
@@ -1544,14 +1553,14 @@ return {createIndependentBackup};
 })();
 
 // Dedicated synthetic-only Drive port. No browser entry point. Never use an existing data root.
-function createDrivePort({properties,drive,lock,uuid,byteSize,ownerEmail,rootId,mode,keyPrefix="P03G_",expectedRootName="NyanzManager-P03g-SYNTHETIC",filePrefix="p03g-"}){
+function createDrivePort({properties,drive,lock,uuid,byteSize,ownerEmail,rootId,mode,keyPrefix="P03G_",expectedRootName="NyanzManager-P03g-SYNTHETIC",filePrefix="p03g-",fastGuard=false}){
  if(!/^[A-Z][A-Z0-9_]{2,50}_$/.test(keyPrefix)||!/^NyanzManager-[A-Za-z0-9-]+-SYNTHETIC$/.test(expectedRootName)||!/^p[a-z0-9-]+-$/.test(filePrefix))throw Error("INVALID_CONFIG");
  const KEY=Object.fromEntries(Object.entries({enable:"ENABLE",root:"ROOT_ID",head:"HEAD",auth:"AUTH",initialized:"INITIALIZED",stage:"STAGE_HEAD",stageInitialized:"STAGE_INITIALIZED"}).map(([k,v])=>[k,keyPrefix+v]));
  const validId=x=>typeof x==="string"&&/^[A-Za-z0-9_-]{1,100}$/.test(x);
  const guard=()=>{if(mode!=="SYNTHETIC_ONLY"||properties.get(KEY.enable)!=="SYNTHETIC_ONLY"||properties.get(KEY.root)!==rootId||!validId(rootId)||typeof ownerEmail!=="string"||!ownerEmail)throw Error("DISABLED")};
  const privateOwned=o=>o&&o.owner===ownerEmail&&o.private===true&&Array.isArray(o.editors)&&!o.editors.length&&Array.isArray(o.viewers)&&!o.viewers.length;
  let held=false,root=null;
- function requireLock(){guard();if(!held)throw Error("LOCK_REQUIRED")}
+ function requireLock(){if(!held)throw Error("LOCK_REQUIRED");if(!fastGuard)guard()}
  function verifyRoot(){const r=drive.folder(rootId);if(!privateOwned(r)||r.id!==rootId||r.trashed||r.name!==expectedRootName)throw Error("UNSAFE_ROOT");return r}
  function withLock(fn){guard();if(held||!lock.tryLock(3000))throw Error("BUSY");held=true;try{guard();root=verifyRoot();return fn()}finally{root=null;held=false;lock.releaseLock()}}
  function checkFile(f,key){if(!privateOwned(f)||f.trashed||f.id!==key||f.mimeType!=="application/json"||!Array.isArray(f.parents)||f.parents.length!==1||f.parents[0]!==root.id||typeof f.name!=="string"||!f.name.startsWith(filePrefix)||!f.name.endsWith(".json")||!validId(f.name.slice(filePrefix.length,-5)))throw Error("INTEGRITY_ERROR");return f}
@@ -1575,6 +1584,10 @@ function createDrivePort({properties,drive,lock,uuid,byteSize,ownerEmail,rootId,
 function p03gGasDependencies_(){
  const p=PropertiesService.getScriptProperties(),ownerEmail=Session.getEffectiveUser().getEmail();
  const props={get:k=>p.getProperty(k),set:(k,v)=>p.setProperty(k,v),remove:k=>p.deleteProperty(k)};
+ // Reuse only the Drive service handles inside this execution, not file contents or permission decisions.
+ const handles=new Map(),folders=new Map();
+ const file=id=>{if(!handles.has(id))handles.set(id,DriveApp.getFileById(id));return handles.get(id)};
+ const folder=id=>{if(!folders.has(id))folders.set(id,DriveApp.getFolderById(id));return folders.get(id)};
  const email=u=>u?u.getEmail():"";
  const meta=o=>({id:o.getId(),name:o.getName(),owner:email(o.getOwner()),private:o.getSharingAccess()===DriveApp.Access.PRIVATE,editors:o.getEditors().map(email).filter(x=>x!==ownerEmail),viewers:o.getViewers().map(email).filter(x=>x!==ownerEmail),trashed:o.isTrashed()});
  const fileMeta=f=>{const parents=[],it=f.getParents();while(it.hasNext())parents.push(it.next().getId());return {...meta(f),parents,mimeType:f.getMimeType(),bytes:f.getSize()}};
@@ -1582,11 +1595,11 @@ function p03gGasDependencies_(){
  const hex=s=>Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,s,Utilities.Charset.UTF_8).map(x=>(x&255).toString(16).padStart(2,"0")).join("");
  const sessionHash=s=>Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,s,Utilities.Charset.UTF_8)).replace(/=+$/,"");
  return {properties:props,ownerEmail,rootId:p.getProperty("P03G_ROOT_ID"),mode:p.getProperty("P03G_ENABLE"),lock:LockService.getScriptLock(),uuid:()=>Utilities.getUuid(),byteSize,hash:hex,sessionHash,now:()=>Math.floor(Date.now()/1000),drive:{
- folder:id=>meta(DriveApp.getFolderById(id)),
- empty:id=>{const f=DriveApp.getFolderById(id);return !f.getFiles().hasNext()&&!f.getFolders().hasNext()},
- file:id=>fileMeta(DriveApp.getFileById(id)),
- createJson:(id,name,text)=>fileMeta(DriveApp.getFolderById(id).createFile(Utilities.newBlob(text,"application/json",name))),
- readText:id=>DriveApp.getFileById(id).getBlob().getDataAsString("UTF-8")
+ folder:id=>meta(folder(id)),
+ empty:id=>{const f=folder(id);return !f.getFiles().hasNext()&&!f.getFolders().hasNext()},
+ file:id=>fileMeta(file(id)),
+ createJson:(id,name,text)=>{const x=folder(id).createFile(Utilities.newBlob(text,"application/json",name)),m=fileMeta(x);handles.set(m.id,x);return m},
+ readText:id=>file(id).getBlob().getDataAsString("UTF-8")
  }};
 }
 
@@ -1604,12 +1617,12 @@ function p03gConfig_(p){
  return {clientId,clientSecret,seed,redirectUri:P03G_REDIRECT_};
 }
 function p03gServer_(d,{http=false}={}){
- const p=d.properties,config=p03gConfig_(p),original=createDrivePort(d);
+ const p=d.properties,config=p03gConfig_(p),original=createDrivePort({...d,fastGuard:true});
  const port={...original,withLock:fn=>original.withLock(()=>{
   if(http&&(!p03gHttpEnabled_(p)||p.get("P03G_INIT")!=="COMPLETE"))throw Error("DISABLED");
   return fn();
  })};
- return createP03gServer_({mode:"SYNTHETIC_ONLY",authPolicy:"GOOGLE_BOUND",reuseParts:true,compact:true,port,hash:d.hash,hashBytes:d.hashBytes,byteSize:d.byteSize,uuid:d.uuid,now:d.nowMs,authEnv:{config,hash:d.sessionHash,equal:(a,b)=>{if(typeof a!=="string"||typeof b!=="string"||a.length!==b.length)return false;let n=0;for(let i=0;i<a.length;i++)n|=a.charCodeAt(i)^b.charCodeAt(i);return n===0},derive:x=>d.derive(x,config.seed),exchange:(code,verifier)=>p03gDirectExchange_({fetch:d.fetch,decode:d.decode},config,code,verifier)}});
+ return createP03gServer_({mode:"SYNTHETIC_ONLY",authPolicy:"GOOGLE_BOUND",reuseParts:true,compact:true,deferMedia:true,cacheAuth:true,port,hash:d.hash,hashBytes:d.hashBytes,byteSize:d.byteSize,uuid:d.uuid,now:d.nowMs,authEnv:{config,hash:d.sessionHash,equal:(a,b)=>{if(typeof a!=="string"||typeof b!=="string"||a.length!==b.length)return false;let n=0;for(let i=0;i<a.length;i++)n|=a.charCodeAt(i)^b.charCodeAt(i);return n===0},derive:x=>d.derive(x,config.seed),exchange:(code,verifier)=>p03gDirectExchange_({fetch:d.fetch,decode:d.decode},config,code,verifier)}});
 }
 function p03gInitialize_(d){
  const p=d.properties,port=createDrivePort(d),gmail=x=>typeof x==="string"&&x.length<=254&&/^[a-z0-9._+%-]+@gmail\.com$/.test(x);
@@ -1651,9 +1664,17 @@ function p03gLiveDeps_(){
 function p03gJson_(s){return ContentService.createTextOutput(s).setMimeType(ContentService.MimeType.JSON)}
 function doGet(){return p03gJson_(JSON.stringify({apiVersion:1,ok:false,code:"P03G_SYNTHETIC_ONLY"}))}
 function doPost(e){
- const start=Date.now();let action="other";
+ const start=Date.now();let action="other";const timing={};
  try{const raw=e?.postData?.contents;if(typeof raw==="string"&&raw.length<=524288){const a=JSON.parse(raw)?.action;if(["session.challenge","session.login","session.logout","view.load","record.create","record.update","draft.save","draft.list","draft.submit","operation.status"].includes(a))action=a}}catch{}
- try{return p03gJson_(p03gRequest_(p03gLiveDeps_(),e))}catch{return p03gJson_(JSON.stringify({apiVersion:1,requestId:null,ok:false,code:"MAINTENANCE"}))}finally{console.log(JSON.stringify({action,durationMs:Date.now()-start}))}
+ try{
+  const d=p03gLiveDeps_();
+  // Fixed categories only; no property values, file IDs, tokens, or payloads.
+  for(const [group,keys] of [["properties",["get","set","remove"]],["drive",["folder","file","createJson","readText"]]])for(const key of keys){
+   const fn=d[group][key],metric=group+"."+key;
+   d[group][key]=(...args)=>{const t=Date.now(),m=timing[metric]||(timing[metric]={count:0,ms:0});m.count++;try{return fn(...args)}finally{m.ms+=Date.now()-t}};
+  }
+  return p03gJson_(p03gRequest_(d,e))
+ }catch{return p03gJson_(JSON.stringify({apiVersion:1,requestId:null,ok:false,code:"MAINTENANCE"}))}finally{console.log(JSON.stringify({action,durationMs:Date.now()-start,timing}))}
 }
 function initializeP03g(){const r=p03gInitialize_(p03gLiveDeps_());console.log(JSON.stringify(r));return r}
 // Owner-only emergency stop. First disable HTTP under the same physical lock,

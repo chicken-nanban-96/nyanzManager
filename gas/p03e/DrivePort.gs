@@ -1,12 +1,12 @@
 // Dedicated synthetic-only Drive port. No browser entry point. Never use an existing data root.
-function createDrivePort({properties,drive,lock,uuid,byteSize,ownerEmail,rootId,mode,keyPrefix="P03E_",expectedRootName="NyanzManager-P03e-SYNTHETIC",filePrefix="p03e-"}){
+function createDrivePort({properties,drive,lock,uuid,byteSize,ownerEmail,rootId,mode,keyPrefix="P03E_",expectedRootName="NyanzManager-P03e-SYNTHETIC",filePrefix="p03e-",fastGuard=false}){
  if(!/^[A-Z][A-Z0-9_]{2,50}_$/.test(keyPrefix)||!/^NyanzManager-[A-Za-z0-9-]+-SYNTHETIC$/.test(expectedRootName)||!/^p[a-z0-9-]+-$/.test(filePrefix))throw Error("INVALID_CONFIG");
  const KEY=Object.fromEntries(Object.entries({enable:"ENABLE",root:"ROOT_ID",head:"HEAD",auth:"AUTH",initialized:"INITIALIZED",stage:"STAGE_HEAD",stageInitialized:"STAGE_INITIALIZED"}).map(([k,v])=>[k,keyPrefix+v]));
  const validId=x=>typeof x==="string"&&/^[A-Za-z0-9_-]{1,100}$/.test(x);
  const guard=()=>{if(mode!=="SYNTHETIC_ONLY"||properties.get(KEY.enable)!=="SYNTHETIC_ONLY"||properties.get(KEY.root)!==rootId||!validId(rootId)||typeof ownerEmail!=="string"||!ownerEmail)throw Error("DISABLED")};
  const privateOwned=o=>o&&o.owner===ownerEmail&&o.private===true&&Array.isArray(o.editors)&&!o.editors.length&&Array.isArray(o.viewers)&&!o.viewers.length;
  let held=false,root=null;
- function requireLock(){guard();if(!held)throw Error("LOCK_REQUIRED")}
+ function requireLock(){if(!held)throw Error("LOCK_REQUIRED");if(!fastGuard)guard()}
  function verifyRoot(){const r=drive.folder(rootId);if(!privateOwned(r)||r.id!==rootId||r.trashed||r.name!==expectedRootName)throw Error("UNSAFE_ROOT");return r}
  function withLock(fn){guard();if(held||!lock.tryLock(3000))throw Error("BUSY");held=true;try{guard();root=verifyRoot();return fn()}finally{root=null;held=false;lock.releaseLock()}}
  function checkFile(f,key){if(!privateOwned(f)||f.trashed||f.id!==key||f.mimeType!=="application/json"||!Array.isArray(f.parents)||f.parents.length!==1||f.parents[0]!==root.id||typeof f.name!=="string"||!f.name.startsWith(filePrefix)||!f.name.endsWith(".json")||!validId(f.name.slice(filePrefix.length,-5)))throw Error("INTEGRITY_ERROR");return f}
@@ -30,6 +30,10 @@ function createDrivePort({properties,drive,lock,uuid,byteSize,ownerEmail,rootId,
 function p03eGasDependencies_(){
  const p=PropertiesService.getScriptProperties(),ownerEmail=Session.getEffectiveUser().getEmail();
  const props={get:k=>p.getProperty(k),set:(k,v)=>p.setProperty(k,v),remove:k=>p.deleteProperty(k)};
+ // Reuse only the Drive service handles inside this execution, not file contents or permission decisions.
+ const handles=new Map(),folders=new Map();
+ const file=id=>{if(!handles.has(id))handles.set(id,DriveApp.getFileById(id));return handles.get(id)};
+ const folder=id=>{if(!folders.has(id))folders.set(id,DriveApp.getFolderById(id));return folders.get(id)};
  const email=u=>u?u.getEmail():"";
  const meta=o=>({id:o.getId(),name:o.getName(),owner:email(o.getOwner()),private:o.getSharingAccess()===DriveApp.Access.PRIVATE,editors:o.getEditors().map(email).filter(x=>x!==ownerEmail),viewers:o.getViewers().map(email).filter(x=>x!==ownerEmail),trashed:o.isTrashed()});
  const fileMeta=f=>{const parents=[],it=f.getParents();while(it.hasNext())parents.push(it.next().getId());return {...meta(f),parents,mimeType:f.getMimeType(),bytes:f.getSize()}};
@@ -37,10 +41,10 @@ function p03eGasDependencies_(){
  const hex=s=>Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,s,Utilities.Charset.UTF_8).map(x=>(x&255).toString(16).padStart(2,"0")).join("");
  const sessionHash=s=>Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,s,Utilities.Charset.UTF_8)).replace(/=+$/,"");
  return {properties:props,ownerEmail,rootId:p.getProperty("P03E_ROOT_ID"),mode:p.getProperty("P03E_ENABLE"),lock:LockService.getScriptLock(),uuid:()=>Utilities.getUuid(),byteSize,hash:hex,sessionHash,now:()=>Math.floor(Date.now()/1000),drive:{
- folder:id=>meta(DriveApp.getFolderById(id)),
- empty:id=>{const f=DriveApp.getFolderById(id);return !f.getFiles().hasNext()&&!f.getFolders().hasNext()},
- file:id=>fileMeta(DriveApp.getFileById(id)),
- createJson:(id,name,text)=>fileMeta(DriveApp.getFolderById(id).createFile(Utilities.newBlob(text,"application/json",name))),
- readText:id=>DriveApp.getFileById(id).getBlob().getDataAsString("UTF-8")
+ folder:id=>meta(folder(id)),
+ empty:id=>{const f=folder(id);return !f.getFiles().hasNext()&&!f.getFolders().hasNext()},
+ file:id=>fileMeta(file(id)),
+ createJson:(id,name,text)=>{const x=folder(id).createFile(Utilities.newBlob(text,"application/json",name)),m=fileMeta(x);handles.set(m.id,x);return m},
+ readText:id=>file(id).getBlob().getDataAsString("UTF-8")
  }};
 }
