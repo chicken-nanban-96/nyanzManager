@@ -301,6 +301,8 @@ async function recoverConnection(){
  if(connected&&state.route==="edit"&&state.draftId){const d=drafts.get(state.draftId),row=d&&savedDraftState(d);if(row)d.serverRevision=row.revision}if(state.route!=="edit"||!dirty)render();notice.textContent="最新状態を確認しました。入力内容を確認してください。";
 }
 function uiEvent(fn){return e=>{
+ // Do not lock native submit buttons, form controls or unrelated clicks before their default action.
+ if(e.type==="click"&&!e.target.closest?.("button[data-action]"))return;
  if(e.type==="submit"||e.target?.tagName==="FORM")e.preventDefault?.();
  if(!connected)return fn(e);
  if(uiBusy||mediaLoading){e.preventDefault?.();return}
