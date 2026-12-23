@@ -134,7 +134,7 @@ try{
  assert.equal((await m.load(file("resume.zip",a))).ok,true);assert.equal((await m.commitAll({confirmed:true})).ok,true);const n=d.get("note",m.list().candidates[0].recordId);
  assert.equal((await d.save("note",{title:"後から整理",scope:n.scope,hospitalId:null,folderId:null,tagIds:[],body:"編集済み"},n)).ok,true);m.clear();
  const fresh=createConnectedData({client:c,uuid:randomUUID});assert.equal((await fresh.refresh()).ok,true);const resume=createConnectedImport(fresh);assert.equal((await resume.load(file("resume.zip",a))).ok,true);const before=sent.length;
- assert.equal((await resume.commitAll({confirmed:true})).ok,true);assert.equal(fresh.get("note",n.id).title,"後から整理");assert.equal(sent.slice(before).filter(r=>["record.create","media.begin","media.chunk"].includes(r.action)).length,0);
+ assert.equal((await resume.commitAll({confirmed:true})).ok,true);assert.equal(fresh.get("note",n.id).title,"後から整理");assert.equal(resume.summary().verified,1);assert.equal(resume.summary().edited,1);assert.equal(sent.slice(before).filter(r=>["record.create","media.begin","media.chunk"].includes(r.action)).length,0);
  const changed=zip([{path:"resume.md",raw:"架空の再開用本文\n![資料](resume.pdf)"},{path:"resume.pdf",raw:"%PDF-changed",method:0}]);assert.equal((await resume.load(file("changed.zip",changed))).ok,true);assert.equal((await resume.commitAll({confirmed:true})).code,"OPERATION_MISMATCH");
  });
  await test("病院メモの単独日付・猫別記録・レギュラーと共通資料を診察記録へ移行",async()=>{
@@ -176,6 +176,7 @@ try{
  assert.equal((await m.loadMany([a,b,last])).ok,true);assert.equal(reads,0);assert.equal(m.batchState().fileCount,3);assert.equal((await m.commitBatch()).code,"SECRET_REVIEW_REQUIRED");
  const z=await m.commitBatch({confirmed:true});assert.equal(z.code,"IMPORT_INCOMPLETE");assert.equal(z.data.completed,3);assert.deepEqual(z.data.results.map(r=>r.code),["OK","IMPORT_INCOMPLETE","OK"]);assert.equal(reads,1);assert.equal(z.data.results[1].attachmentsPending,1);
  assert.equal(d.list("note").filter(n=>n.importSource?.path?.startsWith("batch-")).length,3);
+ const report=m.report();assert.equal(report.completedFiles,3);assert.equal(report.completed.reduce((n,x)=>n+x.verified,0),3);assert.equal(report.completed.reduce((n,x)=>n+x.missingReferences,0),1);assert.equal(report.originalBytesReReadAfterSave,false);assert.ok(!JSON.stringify(report).includes("架空A"));
  const before=sent.length;assert.equal((await m.loadMany([a,b,last])).ok,true);assert.equal((await m.commitBatch({confirmed:true})).code,"IMPORT_INCOMPLETE");assert.equal(sent.slice(before).filter(r=>r.action==="record.create").length,0);m.clear();assert.equal(m.batchState(),null);
  });
  await test("複数ZIPの読込異常で停止し未処理ファイルは登録しない",async()=>{

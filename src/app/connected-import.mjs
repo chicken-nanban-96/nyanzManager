@@ -157,6 +157,45 @@ function createConnectedImport(data,{digest=sha}={}){
   }
   return {ok:true,data:parentId};
  }
+ // Read-back verification uses the authoritative save result and the current
+ // connected projection. It deliberately does not overwrite later user edits.
+ // Every available original is matched to its stable reference; this is not
+ // a substitute for a separate full-byte readback on the actual Drive.
+ function verifyStored(row,type,record,expected){
+  if(!record||record.type!==type||JSON.stringify(record.importSource)!==JSON.stringify(row.importSource))return false;
+  const text=(ranges,uncertain=false)=>{
+   let out="";
+   for(const range of ranges){let cursor=range.start;for(const a of row.attachments){const at=a.offset-row.start,end=at+a.length;
+    if(at<range.start||at>=range.end&&!(row.orphanOriginal&&at===0))continue;
+    out+=row.raw.slice(cursor,end);cursor=end;if(!a.attachable)out+=" 【元のメモに添付あり・原本未取得】";
+   }out+=row.raw.slice(cursor,range.end)}
+   if(uncertain&&!row.attachments.length&&row.flags.includes("LINK_REVIEW"))out+="\n【元のメモに添付の可能性あり・原本未確認】";
+   return out;
+  };
+  const actual=type==="visit"?[...(record.commonAttachments??[]),...(record.cats??[]).flatMap(c=>c.attachments??[])]:record.attachments??[];
+  if(JSON.stringify(actual.map(a=>[a.id,a.attachmentId]).sort())!==JSON.stringify(expected.slice().sort()))return false;
+  if(type==="visit"){
+   const v=row.visitPlan;if(!v||record.date?.value!==v.date||record.cats?.length!==v.cats.length||data.text(record.commonBody)!==text(v.commonRanges,true))return false;
+   return v.cats.every(c=>{const x=record.cats.find(y=>y.catId===c.catId);return x&&x.weightGrams===c.weightGrams&&(x.regularCheck??null)===c.regularCheck&&data.text(x.body)===text(c.ranges)});
+  }
+  if(data.text(type==="medicine"?record.memo:record.body)!==text([{start:0,end:row.raw.length}],true))return false;
+  const p=row.medicalPlan;
+  if(type==="examination")return !!p&&record.catId===p.catId&&record.date?.value===p.date&&JSON.stringify(record.importPeriod??null)===JSON.stringify(p.period??null);
+  if(type==="appointment")return !!p&&record.scheduled?.date===p.date&&record.scheduled?.time===p.time&&JSON.stringify(record.scope?.catIds)===JSON.stringify(p.catIds);
+  if(type==="examinationPlan")return !!p&&record.catId===p.catId&&record.plannedDate?.value===p.date;
+  return true;
+ }
+ function acknowledge(row,record,expected,bulk){
+  row.recordId=record?.id??null;
+  if(!bulk){row.verification="legacy";return true}
+  if(!verifyStored(row,row.recordType,record,expected)){row.verification="mismatch";return false}
+  row.verification="verified";
+  if(available()){
+   const current=data.get(row.recordType,record.id);
+   row.currentState=!current?"not_visible":current.revision===record.revision?"same":"edited";
+  }else row.currentState="refresh_required";
+  return true;
+ }
  async function commitOne(id,bulk=false){
   if(!available()||meta?.actor!==data.actor)return no("REFRESH_REQUIRED");if(busy)return no("BUSY");
   const row=items.find(x=>x.id===id);
@@ -166,7 +205,7 @@ function createConnectedImport(data,{digest=sha}={}){
   try{
    // Stable source-block operation ID survives page reloads, network ambiguity and
    // retries. Existing gateway rejects reuse for another actor or different payload.
-   const type=bulk?row.recordType||"note":"note";let body=row.raw;
+   const type=bulk?row.recordType||"note":"note";let body=row.raw;const uploaded=[];
    // A candidate may contain more originals than fit in the server's temporary
    // upload area. Commit each original to an owner-private checkpoint draft
    // first; preserve the candidate as ONE record and keep the original bytes.
@@ -205,7 +244,7 @@ function createConnectedImport(data,{digest=sha}={}){
      if(n?.type!==type||typeof n.id!=="string"||JSON.stringify(n.importSource)!==JSON.stringify(row.importSource))return no("OPERATION_MISMATCH");
      const expected=[];for(const [index,a] of row.attachments.entries()){if(!a.attachable)continue;const entry=originals.get(a.path);if(!entry)return no("MISSING_ATTACHMENT");const h=await digest(await entry.read()),uploadId="imp-"+await digest(encoder.encode(JSON.stringify([a.path,h])));expected.push([row.id+"-"+index,"local-"+meta.actor+"-"+uploadId])}
      const actual=type==="visit"?[...n.commonAttachments,...n.cats.flatMap(c=>c.attachments)]:n.attachments??[];if(JSON.stringify(actual.map(a=>[a.id,a.attachmentId]).sort())!==JSON.stringify(expected.sort()))return no("OPERATION_MISMATCH");
-     if(e!==epoch||!available())return no("CANCELLED");const finished=await finishCheckpoint();if(!finished.ok||finished.refreshRequired)return finished.refreshRequired?no("REFRESH_REQUIRED"):finished;row.state="imported";row.recordId=n.id;row.recordType=type;return {ok:true,data:{id:n.id},resumed:true};
+     if(e!==epoch||!available())return no("CANCELLED");if(!acknowledge(row,n,expected,true))return no("IMPORT_VERIFY_FAILED");const finished=await finishCheckpoint();if(!finished.ok||finished.refreshRequired)return finished.refreshRequired?no("REFRESH_REQUIRED"):finished;row.state="imported";row.recordId=n.id;row.recordType=type;return {ok:true,data:{id:n.id},resumed:true};
     }
    }
    async function buildBody(ranges,markUncertain=false){
@@ -226,6 +265,7 @@ function createConnectedImport(data,{digest=sha}={}){
       if(e!==epoch)throw Error("CANCELLED");if(!z.ok)throw Error(z.code);
       if(useCheckpoint)await keepOriginal(z.data.id);
       const useId=row.id+"-"+index;
+      uploaded.push([useId,z.data.id]);
       attachments.push({id:useId,attachmentId:z.data.id,placement:"inline",displayMode:"preview",previewSize:"medium",displayName:a.path.split("/").at(-1)});
       paragraphs.at(-1).content.push({type:"attachment",attrs:{useId}});
      }
@@ -269,7 +309,9 @@ function createConnectedImport(data,{digest=sha}={}){
    const z=await data.save(type,fields,null,row.id);
    if(e!==epoch)return no("CANCELLED");
    if(!z.ok)return z;
-   const recordId=z.item?.id??z.data?.id;if(typeof recordId!=="string")return no("INVALID_RESPONSE");
+   const record=z.item??z.data,recordId=record?.id;if(typeof recordId!=="string")return no("INVALID_RESPONSE");
+   row.recordType=type;if(bulk)row.resumeCandidate=true;
+   if(!acknowledge(row,record,uploaded,bulk))return no("IMPORT_VERIFY_FAILED");
    // Keep the confirmed record even if cleanup needs a later retry. Re-enter
    // through the operation ledger rather than sending a new record mutation.
    if(bulk)row.resumeCandidate=true;
@@ -280,7 +322,9 @@ function createConnectedImport(data,{digest=sha}={}){
   }catch(err){return no(typeof err.message==="string"&&/^[A-Z][A-Z0-9_]{1,70}$/.test(err.message)?err.message:"IMPORT_READ_FAILED")}finally{busy=false}
  }
  function summary(){
-  return {total:items.length,imported:items.filter(x=>x.state==="imported").length,blocked:items.filter(x=>x.state==="blocked").length,attachmentsPending:items.filter(x=>x.state!=="blocked"&&x.requiresTextOnly&&!x.canAttach).length,remaining:items.filter(x=>x.state!=="imported"&&x.state!=="blocked").length,unmatched:meta?.unmatched.length??0};
+  const open=items.filter(x=>x.state!=="blocked"),imported=open.filter(x=>x.state==="imported"),byType={};
+  for(const r of imported)byType[r.recordType]=(byType[r.recordType]||0)+1;
+  return {total:items.length,imported:imported.length,blocked:items.length-open.length,attachmentsPending:open.filter(x=>x.requiresTextOnly&&!x.canAttach).length,remaining:open.length-imported.length,unmatched:meta?.unmatched.length??0,verified:imported.filter(r=>r.verification==="verified").length,verificationFailed:open.filter(r=>r.verification==="mismatch").length,edited:imported.filter(r=>r.currentState==="edited").length,notVisible:imported.filter(r=>r.currentState==="not_visible").length,attachmentReferences:open.reduce((n,r)=>n+r.attachments.length,0),missingReferences:open.reduce((n,r)=>n+r.attachments.filter(a=>!a.attachable).length,0),uncertainReferences:open.filter(r=>!r.attachments.length&&r.flags.includes("LINK_REVIEW")).length,byType};
  }
  async function commit(id){return batching?no("BUSY"):commitOne(id)}
  async function commitAll({confirmed=false,onProgress=()=>{}}={}){
@@ -351,6 +395,13 @@ function createConnectedImport(data,{digest=sha}={}){
    return result(q.results.some(r=>r.code!=="OK")?"IMPORT_INCOMPLETE":"OK");
   }finally{queueRunning=false}
  }
- return {load,loadMany,batchState,commitBatch,list,review,commit,commitAll,summary,clear};
+ function report(){
+  if(!meta&&!queue)return null;
+  const batch=batchState();
+  // Keep only aggregate rows for completed archives, not every source body.
+  // The current archive has per-candidate source/record references for checking.
+  return {schema:"nyanz-import-audit-v1",generatedAt:new Date().toISOString(),scope:"source-and-record-reference-check",originalBytesReReadAfterSave:false,fileCount:batch?.fileCount??1,completedFiles:batch?.completed??(summary().remaining===0?1:0),completed:batch?.results??[],current:meta?{fileIndex:batch?Math.min(batch.index,batch.fileCount-1):0,summary:summary(),records:items.map(r=>r.state==="blocked"?{state:"blocked"}:{sourcePath:r.sourcePath,sourceStart:r.importSource.start,sourceEnd:r.importSource.end,recordType:r.recordType,recordId:r.recordId,state:r.state,verification:r.verification??null,currentState:r.currentState??null,missingReferences:r.attachments.filter(a=>!a.attachable).length})}:null};
+ }
+ return {load,loadMany,batchState,commitBatch,list,review,commit,commitAll,summary,report,clear};
 }
 export {createConnectedImport};
