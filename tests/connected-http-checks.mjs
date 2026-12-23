@@ -25,6 +25,19 @@ try{
  const n=(await admin.call("record.list",{type:"concern"})).data.items.length,bad=await admin.call("record.create",{...p,operationId:randomUUID(),initialTagIds:["missing"]});
  assert.equal(bad.ok,false);assert.equal((await admin.call("record.list",{type:"concern"})).data.items.length,n);
  });
+ await test("共有更新のアプリ内通知は相手のみ・再送重複なし・設定を尊重",async()=>{
+ const p={operationId:randomUUID(),type:"note",fields:{title:"架空の通知試験",scope:{mode:"none",catIds:[]},hospitalId:null,folderId:null,tagIds:[],body:"架空本文"}},key="other_update:"+p.operationId;
+ const n=(client)=>client.call("notification.list",{unreadOnly:false});
+ const z=await admin.call("record.create",p);assert.equal(z.ok,true,z.code);
+ assert.equal((await n(admin)).data.items.some(x=>x.dedupeKey===key),false);
+ const rows=(await n(member)).data.items.filter(x=>x.dedupeKey===key);assert.equal(rows.length,1);assert.deepEqual(rows[0].target,{type:"note",id:z.data.id});
+ assert.equal((await admin.call("record.create",p)).data.id,z.data.id);assert.equal((await n(member)).data.items.filter(x=>x.dedupeKey===key).length,1);
+ const update={operationId:randomUUID(),target:{type:"note",id:z.data.id},expectedRevision:z.data.revision,fields:{...p.fields,title:"共有者による編集"}};
+ assert.equal((await member.call("record.update",update)).ok,true);assert.ok((await n(admin)).data.items.some(x=>x.dedupeKey==="other_update:"+update.operationId));assert.ok(!(await n(member)).data.items.some(x=>x.dedupeKey==="other_update:"+update.operationId));
+ const pref=await member.call("notification.settings.get",{});assert.equal((await member.call("notification.settings.update",{expectedGeneration:pref.data.notificationGeneration,patches:{other_update:{app:false,push:false}}})).ok,true);
+ const muted={...p,operationId:randomUUID()};assert.equal((await admin.call("record.create",muted)).ok,true);assert.ok(!(await n(member)).data.items.some(x=>x.dedupeKey==="other_update:"+muted.operationId));
+ const draft={id:"notify-private-draft",expectedRevision:0,value:{title:"非公開架空下書き"}};const count=(await n(member)).data.items.length;assert.equal((await admin.call("draft.save",draft)).ok,true);assert.equal((await n(member)).data.items.length,count);
+ });
  await test("ログアウト後のHTTPアクセス拒否",async()=>{assert.equal((await member.call("session.logout")).ok,true);assert.equal((await member.call("record.list",{type:"cat"})).code,"SESSION_EXPIRED")});
 }finally{await host.close()}
 console.table(rows);if(rows.some(r=>!r.ok))process.exitCode=1;

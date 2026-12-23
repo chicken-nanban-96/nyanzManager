@@ -125,6 +125,15 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
     // A single-generation, read-only view. Never return operation ledgers,
     // other users' settings, private drafts or conflict payloads.
     const api=makeData(s,actor,lookup);
+    // Produce the other household member's update notification only for an
+    // authenticated successful shared mutation, in the same journal commit.
+    // No drafts, private settings, failed operations or bulk import creations.
+    function notifyShared(result,record){
+     if(!result.ok||!record||!api.visible.includes(record.type)||!id(record.id)||!id(p.operationId))return;
+     const target=api.get(record.type,record.id)?{type:record.type,id:record.id}:null;
+     const n=api.notifications.generate([{kind:"other_update",occurrenceId:p.operationId,at:t,recipients:["fixture-admin","fixture-member"],actor,target}]);
+     if(!n.ok)throw Error("INTEGRITY_ERROR");
+    }
     if(r.action==="record.list"){if(!exact(p,["type"])||!types.includes(p.type))return no("VALIDATION_ERROR");return ok({generation,items:api.list(p.type)})}
     if(r.action==="record.get"){if(!exact(p,["target"])||!target(p.target))return no("VALIDATION_ERROR");const item=api.get(p.target.type,p.target.id);return item?ok({generation,item}):no("NOT_FOUND")}
     if(r.action==="settings.get"){if(!exact(p,[]))return no("VALIDATION_ERROR");return ok({generation,settings:api.settings()})}
@@ -167,6 +176,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
      if(prior)return prior.kind==="domain"&&prior.entry.signature===signature?resultOf(prior.entry):no("OPERATION_MISMATCH");
      if(locate(s,op+"-link"))return no("OPERATION_MISMATCH");
      const result=api.visitFromAppointment(p.appointmentId,p.expectedRevision,p.fields,op);if(!result.ok)return no(result.code||"VALIDATION_ERROR");
+     notifyShared(result,result.item??result.data);
      const next=api.snapshot(),entry=locate(next,op),link=locate(next,op+"-link");
      if(entry?.kind!=="domain"||link?.kind!=="medical"||entry.sig.actor!==actor||link.sig.actor!==actor||entry.entry.result.item?.id!==result.item?.id||link.entry.result.data?.to?.id!==result.item.id)return no("INTEGRITY_ERROR");
      // Bind the compound operation to the source reservation and prevent
@@ -244,6 +254,17 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
      const prior=locate(s,op);
      if(prior)return prior.kind===kind&&prior.entry.signature===signature?resultOf(prior.entry):no("OPERATION_MISMATCH");
      const result=run();if(!result.ok&&result.code!=="CONFLICT")return no(result.code||"VALIDATION_ERROR");
+     if(result.ok){
+      let record=null;
+      if(["trash.delete","trash.restore","tags.set"].includes(r.action))record=p.target;
+      else if(["concern.append","concern.editEntry"].includes(r.action))record={type:"concern",id:p.id};
+      else if(r.action==="benefit.use")record={type:"membership",id:p.membershipId};
+      else if(r.action==="cat.appearance")record={type:"cat",id:p.id};
+      else if(["plan.createRecord","note.duplicate"].includes(r.action))record=result.item??result.data;
+      else if(r.action==="relation.link")record=p.from;
+      else if(r.action==="relation.unlink")record=s.medical.records.relation?.find(x=>x.id===p.id)?.from;
+      notifyShared(result,record);
+     }
      const next=api.snapshot(),entry=locate(next,op);
      if(!entry||entry.kind!==kind||entry.entry.signature!==signature)return no("INTEGRITY_ERROR");
      consumeDraft(next,result);const write=journal.commit(next,generation,lookup);return write.ok?resultOf(entry.entry):no(write.code||"MAINTENANCE");
@@ -273,6 +294,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
      const record=result.item??result.data,assigned=api.setRecordTags(record,initialTags,0,p.operationId+"-tags");
      if(!assigned.ok)return no(assigned.code||"VALIDATION_ERROR");
     }
+    if(r.action==="record.update"||r.action==="record.create"&&!req.payload.importSource)notifyShared(result,result.item??result.data);
     const next=api.snapshot(),changed=JSON.stringify(next)!==JSON.stringify(s);
     if(!changed)return result.ok?no("INTEGRITY_ERROR"):no(result.code||"VALIDATION_ERROR");
     if(!result.ok&&result.code!=="CONFLICT")return no(result.code||"VALIDATION_ERROR");
