@@ -10,7 +10,7 @@ function safe(x,depth=0){if(depth>40)return false;if(x===null||typeof x==="boole
 function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSize,detectMedia,staging=null,now=()=>Date.now(),deferMedia=false}){
  if(mode!=="SYNTHETIC_ONLY"||typeof withRequestLock!=="function")throw Error("DISABLED");
  // Private staging is deliberately volatile until a record commits the original.
- const volatilePending=new Map(),chunkLimit=65536,uploadChunkLimit=131072,fileLimit=12*1024*1024,totalLimit=24*1024*1024;
+ const volatilePending=new Map(),chunkLimit=65536,uploadChunkLimit=131072,fileLimit=12*1024*1024,stageLimit=24*1024*1024,totalLimit=journal.mediaLimits?.maxCommittedBytes??stageLimit,countLimit=journal.mediaLimits?.maxCommittedCount??100;
  const hex=b=>Array.from(b,x=>x.toString(16).padStart(2,"0")).join("");
  const meta=m=>({id:m.id,name:m.name,mime:m.mime,ext:m.ext,size:m.size??m.bytes.length});
  function locate(s,op){const a=[["domain",s.domain.operations],["medical",s.medical.ops],["notes",s.notes.ops]].filter(([k,m])=>own(m,op));if(a.length>1)throw Error("INTEGRITY_ERROR");if(!a.length)return null;const [kind,m]=a[0],entry=m[op],sig=JSON.parse(entry.signature);return {kind,entry,sig}}
@@ -61,7 +61,8 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
       const key="local-"+actor+"-"+p.uploadId,old=ownPending(key);
       if(committed.has(key))return no("ALREADY_COMMITTED");
       if(old){if(old.name!==p.name||old.mime!==p.mime||(old.size??old.bytes.length)!==p.size)return no("OPERATION_MISMATCH");old.touched=t;persist();return ok({id:key,received:old.received,ready:old.ready,chunkLimit:uploadChunkLimit})}
-      if(pending.size+committed.size>=100||[...pending.values(),...media].reduce((n,m)=>n+(m.size??m.bytes.length),0)+p.size>totalLimit)return no("MEDIA_LIMIT");
+      const stagedBytes=[...pending.values()].reduce((n,m)=>n+(m.size??m.bytes.length),0),committedBytes=media.reduce((n,m)=>n+(m.size??m.bytes.length),0);
+      if(pending.size>=100||stagedBytes+p.size>stageLimit||pending.size+committed.size>=countLimit||stagedBytes+committedBytes+p.size>totalLimit)return no("MEDIA_LIMIT");
       const row={id:key,actor,name:p.name,mime:p.mime,size:p.size,received:0,ready:false,touched:t};if(staged)staged.create(row);else pending.set(key,{...row,bytes:new Uint8Array(p.size)});persist();return ok({id:key,received:0,ready:false,chunkLimit:uploadChunkLimit});
      }
      if(!id(p.id)||!p.id.startsWith("local-"))return no("VALIDATION_ERROR");
