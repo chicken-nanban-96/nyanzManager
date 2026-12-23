@@ -18,6 +18,8 @@ async function readSourceManifest(entries){
 }
 const sha=async b=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",b)),x=>x.toString(16).padStart(2,"0")).join("");
 const secretLike=s=>/(?:^|\n)[ \t]*(?:ID|PW|ログインID|ユーザーID|パスワード)[ \t]*[:=]/i.test(s.normalize("NFKC"))||/(?:password|passwd|api[_ -]?key|secret|token|パスワード|暗証番号|認証情報|秘密鍵)\s*[:：=]|-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:ghp_|github_pat_|sk_live_|AKIA)[A-Za-z0-9_]{12,}/i.test(s);
+// Explicit credential-note titles require review even when the body lacks labels.
+const credentialTitle=s=>typeof s==="string"&&s.normalize("NFKC").split("/").some(p=>/(?:アカウント(?:情報)?|ログイン(?:情報|設定)|認証情報|パスワード(?:一覧|管理)?)(?:\.[a-z0-9]+)?$/i.test(p.trim()));
 function createConnectedImport(data,{digest=sha}={}){
  let items=[],meta=null,originals=new Map(),epoch=0,busy=false,batching=false,queue=null,queueRunning=false;
  function clearCurrent(){items=[];meta=null;originals.clear()}
@@ -65,7 +67,7 @@ function createConnectedImport(data,{digest=sha}={}){
     for(const c of raw===""?[{start:0,end:0,raw:"",date:null,catIds:[],weights:[],attachments:[],flags:[]}]:parsed.data.candidates){
      if(next.length>=(lazy?MAX_ARCHIVE_ENTRIES:MAX_ENTRIES))return no("IMPORT_CANDIDATE_LIMIT");
      for(const a of c.attachments)if(a.status==="found")referenced.add(a.path);
-     const blocked=secretLike(c.raw)||secretLike(sourcePath)||secretLike(originalTitle)||/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(c.raw)||c.raw.length>50000;
+     const blocked=credentialTitle(sourcePath)||credentialTitle(originalTitle)||secretLike(c.raw)||secretLike(sourcePath)||secretLike(originalTitle)||/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(c.raw)||c.raw.length>50000;
      // A candidate blocked by the local safety screen exposes neither text nor metadata.
      if(blocked){next.push({id:"blocked-"+next.length,state:"blocked"});continue}
      const id="migration-"+await digest(encoder.encode(JSON.stringify([sourcePath,c.start,c.end,c.raw])));
@@ -81,7 +83,7 @@ function createConnectedImport(data,{digest=sha}={}){
    // note. A reference from a blocked or incomplete note is not an orphan.
    for(const sourcePath of originalPaths.filter(p=>!referenced.has(p))){
     if(e!==epoch||!available()||data.actor!==actor)return no("CANCELLED");
-    if(secretLike(sourcePath)){if(next.length>=(lazy?MAX_ARCHIVE_ENTRIES:MAX_ENTRIES))return no("IMPORT_CANDIDATE_LIMIT");next.push({id:"blocked-"+next.length,state:"blocked"});continue}
+    if(credentialTitle(sourcePath)||secretLike(sourcePath)){if(next.length>=(lazy?MAX_ARCHIVE_ENTRIES:MAX_ENTRIES))return no("IMPORT_CANDIDATE_LIMIT");next.push({id:"blocked-"+next.length,state:"blocked"});continue}
     if(!(await supported(sourcePath))){unmatched.push(sourcePath);continue}
     if(next.length>=(lazy?MAX_ARCHIVE_ENTRIES:MAX_ENTRIES))return no("IMPORT_CANDIDATE_LIMIT");
     const entry=entries.get(sourcePath),sourceHash=await digest(await entry.read()),originalTitle=sourcePath.split("/").at(-1),id="migration-file-"+await digest(encoder.encode(JSON.stringify([sourcePath,sourceHash])));

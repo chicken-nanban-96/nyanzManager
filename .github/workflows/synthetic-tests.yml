@@ -34,3 +34,17 @@ jobs:
 
       - name: Run connected Chrome DOM checks
         run: node tests/connected-browser-checks.mjs
+
+      - name: Build verified synthetic release package
+        run: |
+          mkdir -p "$RUNNER_TEMP/nyanz-release/gas"
+          node --experimental-vm-modules scripts/build-p03g-pages.mjs --out "$RUNNER_TEMP/nyanz-release/pages-disabled"
+          cp gas/p03g/Code.gs gas/p03g/appsscript.json "$RUNNER_TEMP/nyanz-release/gas/"
+          cp docs/RELEASE_CANDIDATE_CHECKLIST.md "$RUNNER_TEMP/nyanz-release/README.md"
+          git rev-parse HEAD > "$RUNNER_TEMP/nyanz-release/SOURCE_COMMIT.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nyanz-synthetic-release-${{ github.sha }}
+          path: ${{ runner.temp }}/nyanz-release/
+          if-no-files-found: error
+          retention-days: 14

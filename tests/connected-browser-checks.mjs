@@ -66,6 +66,15 @@ try{
  await test("移行した原文を別利用者の実画面で閲覧",async()=>{
   const e=await tab(debug);await e.role("member");await e.click('[data-action="go"][data-value="menu"]');await e.click('[data-action="go"][data-value="notes"]');await e.ready("document.querySelector('#view').textContent.includes('ブラウザから原文登録')");assert.deepEqual([...a.errors,...b.errors,...c.errors,...d.errors,...e.errors],[]);
  });
+ await test("実Chromeで複数ファイル一括移行と容量確認",async()=>{
+  await c.ready("!!document.querySelector('#migration-file')&&document.querySelector('#migration-file').multiple");
+  await c.evaluate("(()=>{const dt=new DataTransfer();dt.items.add(new File(['架空の複数試験A'],'batch-a.md'));dt.items.add(new File(['架空の複数試験B'],'batch-b.md'));document.querySelector('#migration-file').files=dt.files;return true})()");
+  await c.click('[data-action="loadConnectedImport"]');await c.ready("document.querySelector('#view').textContent.includes('0 / 2 完了')&&!document.querySelector('#view').inert");
+  await c.click('[data-action="checkStorage"]');await c.ready("document.querySelector('#view').textContent.includes('保存済み原本')&&!document.querySelector('#view').inert");
+  await c.click('[data-action="commitAllConnectedImport"]');await c.ready("document.querySelector('#view').textContent.includes('2 / 2 完了')&&!document.querySelector('#view').inert");
+  await c.click('[data-action="go"][data-value="menu"]');await c.click('[data-action="go"][data-value="notes"]');await c.ready("document.querySelector('#view').textContent.includes('架空の複数試験A')&&document.querySelector('#view').textContent.includes('架空の複数試験B')");
+  assert.deepEqual(c.errors,[]);
+ });
  await test("実Chromeで猫別4択トグルの排他選択・解除・保存・編集",async()=>{
   await c.click('[data-action="go"][data-value="add"]');await c.click('[data-action="new"][data-value="visit"]');
   const ids=await c.evaluate("Array.from(document.querySelectorAll('#edit-form input[name=cats]')).slice(0,2).map(e=>e.value)");assert.equal(ids.length,2);
@@ -79,6 +88,6 @@ try{
   await c.click('#edit-form button[type=submit]');await c.ready("!document.querySelector('#edit-form')&&document.querySelector('#view').textContent.includes('レギュラー：肛門腺絞り')&&document.querySelector('#view').textContent.includes('レギュラー：歯磨き')");
   await c.click('[data-action="edit"]');await c.ready("!!document.querySelector('#edit-form')");assert.deepEqual(await chosen(ids[0]),["肛門腺絞り"]);assert.deepEqual(await chosen(ids[1]),["歯磨き"]);assert.deepEqual(c.errors,[]);
  });
- console.table(rows);console.log("Connected browser checks: "+rows.length+"/9 passed");
+ console.table(rows);console.log("Connected browser checks: "+rows.length+"/10 passed");
 }catch(e){console.error(e.message);process.exitCode=1}
 finally{for(const s of sockets)s.close();await stopChrome();await host.close()}
