@@ -17,6 +17,7 @@ function createNotes({uuid=()=>crypto.randomUUID(),now=()=>new Date().toISOStrin
  const scope=x=>exact(x,["mode","catIds"])&&unique(x.catIds)&&x.catIds.every(id=>catIds.includes(id))&&(x.mode==="selected"?x.catIds.length>0:["all","none"].includes(x.mode)&&x.catIds.length===0);
  const features=["home","concerns","add","calendar","menu","visits","examinations","notes","appointments","membership","medicine","hospitals","search"];
  const homeKeys=["cats","appointments","concerns","booking","shortcuts","membership","recent"];
+ const shortcutKeys=["visits","examinations","notes","membership","medicine","appointments","concerns","calendar","hospitals","plans","events"];
  const profileKeys=["basics","chart","photos","previous","next","concerns","shortcuts","recent","materials"];
  const defaultSettings=()=>({revision:1,bottomNav:["home","concerns","add","calendar","menu"],homeSections:homeKeys.map((key,rank)=>({key,visible:rank<5,rank})),profileSections:profileKeys.map((key,rank)=>({key,visible:true,rank})),recordFormats:{visit:"full",examination:"material"},startMode:"home",lastRoute:"home",appearance:{theme:"natural_simple",colorMode:"system",fontSize:"standard",bodyFontSize:"standard",density:"standard",thumbnailSize:"standard",dateFormat:"slash",weekday:true,relativeDate:true},favorites:[],notePins:[],searchHistory:[],savedSearches:[]});
  let state=initialState?clone(initialState):{generation:0,records:{folder:[],tag:[],template:[],note:[],tagAssignment:[]},settings:Object.fromEntries(actors.map(a=>[a,defaultSettings()])),history:[],conflicts:[],ops:{}},fault=false;
@@ -113,13 +114,14 @@ function createNotes({uuid=()=>crypto.randomUUID(),now=()=>new Date().toISOStrin
  function settings(actor){return validActor(actor)?ok(clone(state.settings[actor])):no("UNAUTHENTICATED")}
  function changeSettings(actor,req){
   if(!exact(req,["operationId","revision","patch"])||!obj(req.patch))return no("VALIDATION_ERROR");
-  const allowed=["bottomNav","homeSections","profileSections","recordFormats","startMode","lastRoute","appearance","savedSearches","userProfile"];
+  const allowed=["bottomNav","homeSections","homeShortcuts","profileSections","recordFormats","startMode","lastRoute","appearance","savedSearches","userProfile"];
   if(Object.keys(req.patch).some(k=>!allowed.includes(k)))return no("VALIDATION_ERROR");
   return apply(actor,req.operationId,req,(s)=>{
    const old=s.settings[actor];if(req.revision!==old.revision)return no("STALE_REVISION");
    const p=req.patch;
    if(Object.hasOwn(p,"bottomNav")&&(!unique(p.bottomNav)||p.bottomNav.length!==5||p.bottomNav[0]!=="home"||p.bottomNav[4]!=="menu"||p.bottomNav.some(k=>!features.includes(k))))return no("VALIDATION_ERROR");
    if(Object.hasOwn(p,"homeSections")&&(!Array.isArray(p.homeSections)||p.homeSections.length!==homeKeys.length||!unique(p.homeSections.map(x=>x?.key))||!unique(p.homeSections.map(x=>x?.rank))||p.homeSections.some(x=>!exact(x,["key","visible","rank"])||!homeKeys.includes(x.key)||typeof x.visible!=="boolean"||!Number.isInteger(x.rank)||x.rank<0||x.rank>=homeKeys.length)))return no("VALIDATION_ERROR");
+   if(Object.hasOwn(p,"homeShortcuts")&&(!Array.isArray(p.homeShortcuts)||p.homeShortcuts.length>shortcutKeys.length||!unique(p.homeShortcuts)||p.homeShortcuts.some(k=>!shortcutKeys.includes(k))))return no("VALIDATION_ERROR");
    if(Object.hasOwn(p,"profileSections")&&(!Array.isArray(p.profileSections)||p.profileSections.length!==profileKeys.length||!unique(p.profileSections.map(x=>x?.key))||!unique(p.profileSections.map(x=>x?.rank))||p.profileSections.some(x=>!exact(x,["key","visible","rank"])||!profileKeys.includes(x.key)||typeof x.visible!=="boolean"||!Number.isInteger(x.rank)||x.rank<0||x.rank>=profileKeys.length)))return no("VALIDATION_ERROR");
    if(Object.hasOwn(p,"recordFormats")&&(!exact(p.recordFormats,["visit","examination"])||!["full","list","card"].includes(p.recordFormats.visit)||!["material","list","full"].includes(p.recordFormats.examination)))return no("VALIDATION_ERROR");
    if(Object.hasOwn(p,"startMode")&&!["home","resume"].includes(p.startMode)||Object.hasOwn(p,"lastRoute")&&!features.includes(p.lastRoute))return no("VALIDATION_ERROR");
