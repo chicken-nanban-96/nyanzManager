@@ -75,6 +75,16 @@ try{
   await c.click('[data-action="go"][data-value="menu"]');await c.click('[data-action="go"][data-value="notes"]');await c.ready("document.querySelector('#view').textContent.includes('架空の複数試験A')&&document.querySelector('#view').textContent.includes('架空の複数試験B')");
   assert.deepEqual(c.errors,[]);
  });
+ await test("中断・戻るで本人の下書きが自動保存され再開できる",async()=>{
+  await c.click('[data-action="go"][data-value="add"]');await c.click('[data-action="new"][data-value="note"]');
+  await c.set('#edit-form [name="title"]',"架空自動下書き");await c.set('[data-rich="body"] textarea',"中断して自動保全");
+  await c.click('[data-action="back"]');await c.ready("!document.querySelector('#edit-form')&&!document.querySelector('#view').inert");
+  await c.click('[data-action="go"][data-value="drafts"]');await c.click('[data-action="resumeDraft"]');
+  await c.ready("!!document.querySelector('#edit-form')&&!document.querySelector('#edit-form').hidden");
+  assert.equal(await c.evaluate("document.querySelector('#edit-form [name=title]').value"),"架空自動下書き");
+  assert.equal(await c.evaluate("document.querySelector('[data-rich=body] textarea').value"),"中断して自動保全");
+  await c.click('#edit-form button[type=submit]');await c.ready("!document.querySelector('#edit-form')&&document.querySelector('#view').textContent.includes('架空自動下書き')");
+ });
  await test("実Chromeで猫別4択トグルの排他選択・解除・保存・編集",async()=>{
   await c.click('[data-action="go"][data-value="add"]');await c.click('[data-action="new"][data-value="visit"]');
   const ids=await c.evaluate("Array.from(document.querySelectorAll('#edit-form input[name=cats]')).slice(0,2).map(e=>e.value)");assert.equal(ids.length,2);
@@ -88,6 +98,6 @@ try{
   await c.click('#edit-form button[type=submit]');await c.ready("!document.querySelector('#edit-form')&&document.querySelector('#view').textContent.includes('レギュラー：肛門腺絞り')&&document.querySelector('#view').textContent.includes('レギュラー：歯磨き')");
   await c.click('[data-action="edit"]');await c.ready("!!document.querySelector('#edit-form')");assert.deepEqual(await chosen(ids[0]),["肛門腺絞り"]);assert.deepEqual(await chosen(ids[1]),["歯磨き"]);assert.deepEqual(c.errors,[]);
  });
- console.table(rows);console.log("Connected browser checks: "+rows.length+"/10 passed");
+ console.table(rows);console.log("Connected browser checks: "+rows.length+"/11 passed");
 }catch(e){console.error(e.message);process.exitCode=1}
 finally{for(const s of sockets)s.close();await stopChrome();await host.close()}
