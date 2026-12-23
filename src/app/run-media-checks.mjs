@@ -35,3 +35,11 @@ import {prepareBackupZip,readZip} from "./zip.mjs";
  assert.equal((await prepareBackupZip(makeCall(true))).code,"INTEGRITY_ERROR");assert.equal((await prepareBackupZip(makeCall(false,true))).code,"STALE_GENERATION");
  console.log("Backup ZIP: verified snapshot and original, archive format, corruption and generation change checks passed.");
 }
+
+import {packetFromRows,editableDoc} from "./rich.mjs";
+{
+ const row={kind:"text",text:"本文",marks:["bold"],extraMarks:[{type:"highlight",attrs:{color:"#abcdef"}}]},a={kind:"attachment",id:"inline-a",attachmentId:"sample-photo",displayName:"原本",displayMode:"preview",previewSize:"medium"};
+ const rows=[{type:"heading",level:3,nodes:[row]},{type:"orderedList",start:4,items:[{checked:false,blocks:[{type:"paragraph",indent:2,nodes:[row,{kind:"hardBreak"},a]},{type:"taskList",items:[{checked:true,blocks:[{type:"paragraph",nodes:[row]}]}]}]}]},{type:"standalone",nodes:[{...a,id:"standalone-a"}]}];
+ const p=packetFromRows(rows,()=>"test-id");assert.deepEqual(editableDoc(p.value,p.attachments),p);assert.equal(p.value.doc.content[1].attrs.start,4);assert.equal(p.value.doc.content[1].content[0].content[1].content[0].attrs.checked,true);assert.equal(p.attachments[1].placement,"standalone");assert.equal(p.attachments[1].rank,0);assert.throws(()=>packetFromRows([{type:"heading",level:9,nodes:[row]}],()=>"x"));
+ console.log("Structured rich editor: nested list, marks, breaks, inline and standalone references round trip.");
+}

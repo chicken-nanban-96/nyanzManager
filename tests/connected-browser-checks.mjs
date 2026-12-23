@@ -190,6 +190,17 @@ try{
   await g.click('#edit-form button[type=submit]');await g.ready("!document.querySelector('#edit-form')&&document.querySelector('.rich-task-state')?.textContent==='☑'");assert.equal(await g.evaluate("document.querySelector('.rich-heading').textContent"),"見出し本文");
   const target=await g.evaluate("document.querySelector('[data-action=edit]').dataset.value"),h=await tab(debug);await h.role("member");await h.click('[data-action="go"][data-value="menu"]');await h.click('[data-action="go"][data-value="notes"]');await h.click('[data-action="detail"][data-value="'+target+'"]');await h.click('[data-action=edit]');assert.equal(await h.evaluate("document.querySelector('[data-paragraph-kind]').value"),"heading2");assert.equal(await h.evaluate("document.querySelector('[data-task-checked]').checked"),true);assert.deepEqual([...g.errors,...h.errors],[]);
  });
+ await test("書式付き貼付けは文字の前後を保持し危険なHTMLを挿入しない",async()=>{
+  const g=await tab(debug);await g.role("admin");await g.click('[data-action="go"][data-value="add"]');await g.click('[data-action="new"][data-value="note"]');await g.set('#edit-form [name=title]',"架空書式貼付け");
+  await g.set('[data-rich=body] textarea',"前後");
+  const paste=await g.evaluate("(()=>{const t=document.querySelector('[data-rich=body] textarea');t.setSelectionRange(1,1);const d=new DataTransfer();d.setData('text/plain','太字斜体');d.setData('text/html','<b>太字</b><i>斜体</i>');return !t.dispatchEvent(new ClipboardEvent('paste',{clipboardData:d,bubbles:true,cancelable:true}))})()");
+  assert.equal(paste,true);assert.deepEqual(await g.evaluate("[...document.querySelectorAll('[data-rich=body] .rich-node textarea')].map(t=>t.value)"),["前","太字","斜体","後"]);
+  await g.click('[data-rich=body] [data-action=richUndo]');assert.equal(await g.evaluate("document.querySelector('[data-rich=body] textarea').value"),"前後");
+  await g.click('[data-rich=body] [data-action=richRedo]');assert.equal(await g.evaluate("document.querySelectorAll('[data-rich=body] .rich-node textarea').length"),4);
+  const blocked=await g.evaluate("(()=>{const t=document.querySelector('[data-rich=body] textarea');const d=new DataTransfer();d.setData('text/plain','安全');d.setData('text/html','<img src=https://example.invalid/x onerror=alert(1)>安全');return t.dispatchEvent(new ClipboardEvent('paste',{clipboardData:d,bubbles:true,cancelable:true}))})()");
+  assert.equal(blocked,true);assert.equal(await g.evaluate("document.querySelectorAll('[data-rich=body] img').length"),0);
+  await g.click('#edit-form button[type=submit]');await g.ready("!document.querySelector('#edit-form')&&document.querySelector('.rich-view strong')?.textContent==='太字'");assert.equal(await g.evaluate("document.querySelector('.rich-view em').textContent"),"斜体");assert.deepEqual(g.errors,[]);
+ });
  await test("利用者プロフィールの保存と個人設定の分離",async()=>{
   const g=await tab(debug);await g.role("admin");await g.click('[data-action="go"][data-value="menu"]');await g.click('[data-action="go"][data-value="settings"]');
   await g.set('#user-profile-form [name=displayName]',"架空の別名");await g.set('#user-profile-form [name=avatarKind]',"emoji");await g.set('#user-profile-form [name=avatarEmoji]',"🐾");await g.click('#user-profile-form button[type=submit]');
