@@ -297,3 +297,7 @@ ZIPのMarkdownファイルの親階層を既存フォルダマスタへ自動作
 
 ## P09 大容量ZIPの部分読込候補（2026-12-23）
 openImportZipを追加。File.sliceで末尾最大65557B、中央ディレクトリ最大16MiB、個別ヘッダー/圧縮原本のみ取得、全体arrayBufferを禁止。ZIP32入力最大2GiB・展開申告4GiB・10000件、個別読込12MiB・本文8MiB/全本文16Miコード単位。パス・圧縮率・重複・範囲・個別local header/descriptor/CRC検査。未対応/大きい添付は未完了件数。添付原本は参照可否判定と登録時に個別読込し、全原本をメモリに保持しない。ZIP拡張時刻0x5455はファイル更新日時（UTC）として候補画面に表示するのみ、Appleメモ作成/更新日時とは区別し、永続保存は未実装。ZIP64、実1GB展開/転送、バックエンド24MiB/100原本制限、view.load全件、メモリ内本文候補、iPhone実機は未解決。約1GiB仮想疎ZIPの読込量検証と実Blob経路の試験を追加。実データ禁止。前段a1074e4 CI 51214616724/job158189447604全工程成功、試験repo afb87451 / Pages 51215089431 success（GAS変更なし、実機未確認）。
+
+
+## P09 移行元情報の永続保存候補（2026-12-23）
+自由メモに任意の作成時専用importSource（元path・ファイルSHA256・UTF-16区間・元タイトル・元メモ作成/更新UTC・ZIPファイル更新UTC）を追加。既存の登録/更新監査日時は変更しない。通常編集で元情報を保持し詳細に表示。ZIPルートのnyanz-import-manifest.json（schema:nyanz-import-v1, notes:[{path,sha256,title,createdAt,updatedAt}]、日時は正規UTC ISO又はnull）を任意対応、MDの実SHA照合、不正/不一致は停止。実Appleメモの書き出しでこの形式が得られるわけではない。日時を取得できないときは不明のまま。既存試験登録とのoperation mismatchは上書きせず停止。生成GAS両bundleも更新、CI未確認。新フロントは新GASへの差替え前に配備しない。前段b7ec2219 CI 51215744152 success。実データ禁止。

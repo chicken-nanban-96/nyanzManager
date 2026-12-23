@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {deflateRawSync} from "node:zlib";
-import {randomUUID} from "node:crypto";
+import {randomUUID,createHash} from "node:crypto";
 import {crc32} from "../src/app/zip.mjs";
 import {readImportZip,openImportZip} from "../src/p09/import-archive.mjs";
 import {createConnectedImport} from "../src/app/connected-import.mjs";
@@ -81,6 +81,15 @@ try{
   const a=zip([{path:"lazy.md",raw:"前\n![検査](lazy.pdf)\n後"},{path:"lazy.pdf",raw:"%PDF-lazy",method:0}]),b=new Blob([a]);
   const m=createConnectedImport(d);assert.equal((await m.load({name:"lazy.zip",size:b.size,slice:(a,z)=>b.slice(a,z),arrayBuffer:async()=>{throw Error("FULL_ARCHIVE_READ")}})).ok,true);
   const z=await m.commitAll({confirmed:true});assert.equal(z.ok,true,z.code);const note=d.get("note",m.list().candidates[0].recordId);assert.equal(d.body(note),"前\n![検査](lazy.pdf)\n後");assert.equal(Buffer.from(d.media.bytes(note.attachments[0].attachmentId)).toString(),"%PDF-lazy");
+ });
+ await test("元メモ日時と登録日時を分離・編集後も移行情報を保持",async()=>{
+  const raw="日時を保持する架空メモ",path="metadata.md",createdAt="2020-01-02T03:04:05.000Z",updatedAt="2021-02-03T04:05:06.000Z",sha256=createHash("sha256").update(raw).digest("hex");
+  const metadata={schema:"nyanz-import-v1",notes:[{path,sha256,title:"元タイトル",createdAt,updatedAt}]};
+  const a=zip([{path,raw},{path:"nyanz-import-manifest.json",raw:JSON.stringify(metadata)}]),m=createConnectedImport(d);
+  assert.equal((await m.load(file("metadata.zip",a))).ok,true);assert.equal((await m.commitAll({confirmed:true})).ok,true);
+  const note=d.get("note",m.list().candidates[0].recordId);assert.equal(note.title,"元タイトル");assert.equal(note.importSource.createdAt,createdAt);assert.equal(note.importSource.updatedAt,updatedAt);assert.equal(note.importSource.sourceHash,sha256);assert.notEqual(note.createdAt,createdAt);
+  const updated=await d.save("note",{title:"整理後",scope:note.scope,hospitalId:null,folderId:null,tagIds:[],body:raw},note);assert.equal(updated.ok,true);assert.deepEqual(d.get("note",note.id).importSource,note.importSource);
+  const bad={...metadata,notes:[{...metadata.notes[0],sha256:"0".repeat(64)}]};assert.equal((await m.load(file("bad.zip",zip([{path,raw},{path:"nyanz-import-manifest.json",raw:JSON.stringify(bad)}])))).code,"IMPORT_MANIFEST_MISMATCH");
  });
  await test("不正UTF-8・未対応拡張子・切断時の読込拒否",async()=>{assert.equal((await i.load(file("a.md",Buffer.from([0xff])))).ok,false);assert.equal((await i.load(file("a.html",enc("x")))).code,"IMPORT_FILE_TYPE");d.disconnect();assert.equal((await i.load(file("a.md",enc(raw)))).code,"REFRESH_REQUIRED")});
 }finally{await h.close()}

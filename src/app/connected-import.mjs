@@ -3,6 +3,19 @@ import {archivePath,scanMarkdown} from "../p09/import.mjs";
 import {readImportZip,openImportZip,MAX_INPUT,MAX_ENTRY,MAX_ENTRIES,MAX_ARCHIVE,MAX_ARCHIVE_ENTRIES,MAX_ORIGINAL} from "../p09/import-archive.mjs";
 import {detectMedia} from "./media.mjs";
 const no=code=>({ok:false,code}),clone=x=>JSON.parse(JSON.stringify(x)),encoder=new TextEncoder();
+const manifestPath="nyanz-import-manifest.json",exact=(x,keys)=>!!x&&typeof x==="object"&&!Array.isArray(x)&&Object.keys(x).length===keys.length&&keys.every(k=>Object.hasOwn(x,k));
+const sourceDate=x=>x===null||typeof x==="string"&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(x)&&Number.isFinite(Date.parse(x))&&new Date(x).toISOString()===x;
+async function readSourceManifest(entries){
+ const result=new Map(),entry=entries.get(manifestPath);if(!entry)return result;
+ if(entry.byteSize>2*1024*1024)throw Error("IMPORT_MANIFEST_INVALID");
+ let obj;try{obj=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(await entry.read()))}catch{throw Error("IMPORT_MANIFEST_INVALID")}
+ if(!exact(obj,["schema","notes"])||obj.schema!=="nyanz-import-v1"||!Array.isArray(obj.notes)||obj.notes.length>10000)throw Error("IMPORT_MANIFEST_INVALID");
+ for(const n of obj.notes){
+  if(!exact(n,["path","sha256","title","createdAt","updatedAt"])||archivePath(n.path)!==n.path||!n.path.toLowerCase().endsWith(".md")||!entries.has(n.path)||result.has(n.path)||typeof n.sha256!=="string"||!/^[a-f0-9]{64}$/.test(n.sha256)||typeof n.title!=="string"||!n.title||n.title.length>1024||/[\u0000-\u001f\u007f]/.test(n.title)||!sourceDate(n.createdAt)||!sourceDate(n.updatedAt)||n.createdAt!==null&&n.updatedAt!==null&&n.createdAt>n.updatedAt)throw Error("IMPORT_MANIFEST_INVALID");
+  result.set(n.path,n);
+ }
+ return result;
+}
 const sha=async b=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",b)),x=>x.toString(16).padStart(2,"0")).join("");
 const secretLike=s=>/(?:password|passwd|api[_ -]?key|secret|token|パスワード|暗証番号|認証情報|秘密鍵)\s*[:：=]|-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:ghp_|github_pat_|sk_live_|AKIA)[A-Za-z0-9_]{12,}/i.test(s);
 function createConnectedImport(data,{digest=sha}={}){
@@ -26,6 +39,7 @@ function createConnectedImport(data,{digest=sha}={}){
     else{const p=archivePath(file.name);if(!p||p.includes("/")||/[:%?#]/.test(p)||bytes.length>MAX_ENTRY)return no("UNSAFE_ENTRY");old=new Map([[p,{bytes,compressedBytes:bytes.length}]])}
     entries=new Map([...old].map(([p,x])=>[p,{byteSize:x.bytes.length,compressedBytes:x.compressedBytes,fileModifiedAt:null,read:async()=>x.bytes}]));
    }
+   const metadata=await readSourceManifest(entries);
    const inventory={items:[...entries].map(([path,x])=>({path,byteSize:x.byteSize,compressedBytes:x.compressedBytes}))};
    const eligible=new Map();let textUnits=0;
    async function supported(path){
@@ -40,24 +54,26 @@ function createConnectedImport(data,{digest=sha}={}){
     if(entry.byteSize>MAX_ENTRY)return no("IMPORT_NOTE_SIZE_LIMIT");
     const sourceBytes=await entry.read(),raw=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(sourceBytes);
     textUnits+=raw.length;if(textUnits>16*1024*1024)return no("IMPORT_TEXT_LIMIT");
-    const sourceHash=await digest(sourceBytes);
+    const sourceHash=await digest(sourceBytes),provided=metadata.get(sourcePath);
+    if(provided&&provided.sha256!==sourceHash)return no("IMPORT_MANIFEST_MISMATCH");
+    const originalTitle=provided?.title??(sourcePath.split("/").at(-1).replace(/\.md$/i,"")||"移行・未整理（架空）");
     const parsed=scanMarkdown({sourcePath,raw,inventory,aliases,sourceHash,reviewedForSecrets:true});
     if(!parsed.ok)return no(parsed.code);
     for(const c of raw===""?[{start:0,end:0,raw:"",date:null,catIds:[],weights:[],attachments:[],flags:[]}]:parsed.data.candidates){
      if(next.length>=(lazy?MAX_ARCHIVE_ENTRIES:MAX_ENTRIES))return no("IMPORT_CANDIDATE_LIMIT");
      for(const a of c.attachments)if(a.status==="found")referenced.add(a.path);
-     const blocked=secretLike(c.raw)||/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(c.raw)||c.raw.length>50000;
+     const blocked=secretLike(c.raw)||secretLike(sourcePath)||secretLike(originalTitle)||/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(c.raw)||c.raw.length>50000;
      // A candidate blocked by the local safety screen exposes neither text nor metadata.
      if(blocked){next.push({id:"blocked-"+next.length,state:"blocked"});continue}
      const id="migration-"+await digest(encoder.encode(JSON.stringify([sourcePath,c.start,c.end,c.raw])));
      let canAttach=c.attachments.length>0&&!c.flags.includes("LINK_REVIEW");for(const a of c.attachments)if(a.status!=="found"||!(await supported(a.path)))canAttach=false;
-     next.push({id,sourcePath,fileModifiedAt:entry.fileModifiedAt??null,start:c.start,raw:c.raw,date:c.date,catIds:c.catIds,weights:c.weights,attachments:c.attachments,flags:c.flags,requiresTextOnly:c.attachments.length>0||c.flags.includes("LINK_REVIEW"),canAttach:!!canAttach,state:"unreviewed",recordId:null});
+     next.push({id,sourcePath,importSource:{path:sourcePath,sourceHash,start:c.start,end:c.end,originalTitle,createdAt:provided?.createdAt??null,updatedAt:provided?.updatedAt??null,fileModifiedAt:entry.fileModifiedAt??null},fileModifiedAt:entry.fileModifiedAt??null,start:c.start,raw:c.raw,date:c.date,catIds:c.catIds,weights:c.weights,attachments:c.attachments,flags:c.flags,requiresTextOnly:c.attachments.length>0||c.flags.includes("LINK_REVIEW"),canAttach:!!canAttach,state:"unreviewed",recordId:null});
     }
    }
    if(!next.length)return no("NO_MARKDOWN");
    if(e!==epoch||!available()||data.actor!==actor)return no("CANCELLED");
-   items=next;originals=entries;meta={entryCount:entries.size,sourceBytes:file.size,actor,unmatched:[...entries.keys()].filter(p=>!p.toLowerCase().endsWith(".md")&&!referenced.has(p))};return {ok:true,data:list()};
-  }catch(err){return no(["ZIP_SIZE_LIMIT","INVALID_ZIP","UNSAFE_ENTRY","ZIP_NAME_ENCODING","AMBIGUOUS_PATH","ZIP_CRC_MISMATCH","ZIP_SIZE_MISMATCH","ENTRY_SIZE_LIMIT"].includes(err.message)?err.message:"IMPORT_READ_FAILED")}
+   items=next;originals=entries;meta={entryCount:entries.size,sourceBytes:file.size,actor,unmatched:[...entries.keys()].filter(p=>p!==manifestPath&&!p.toLowerCase().endsWith(".md")&&!referenced.has(p))};return {ok:true,data:list()};
+  }catch(err){return no(["ZIP_SIZE_LIMIT","INVALID_ZIP","UNSAFE_ENTRY","ZIP_NAME_ENCODING","AMBIGUOUS_PATH","ZIP_CRC_MISMATCH","ZIP_SIZE_MISMATCH","ENTRY_SIZE_LIMIT","IMPORT_MANIFEST_INVALID"].includes(err.message)?err.message:"IMPORT_READ_FAILED")}
   finally{busy=false}
  }
  function review(id,{confirmed=false,allowTextOnly=false,skip=false}={}){
@@ -116,11 +132,11 @@ function createConnectedImport(data,{digest=sha}={}){
     }
     append(row.raw.slice(cursor));body={value:{editorSchemaVersion:1,doc:{type:"doc",content:paragraphs}},attachments};
    }
-   const title=bulk?(row.sourcePath.split("/").at(-1).replace(/\.md$/i,"").slice(0,200)||"移行・未整理（架空）"):"移行・未整理（架空）";
+   const title=bulk?(row.importSource.originalTitle.slice(0,200)||"移行・未整理（架空）"):"移行・未整理（架空）";
    let folderId=null;
    if(bulk){const f=await ensureFolder(row.sourcePath,e);if(!f.ok)return f;folderId=f.data}
    if(e!==epoch||!available())return no("REFRESH_REQUIRED");
-   const z=await data.save("note",{title,scope:{mode:"none",catIds:[]},hospitalId:null,folderId,tagIds:[],body},null,row.id);
+   const z=await data.save("note",{title,scope:{mode:"none",catIds:[]},hospitalId:null,folderId,tagIds:[],body,...(bulk?{importSource:row.importSource}:{})},null,row.id);
    if(e!==epoch)return no("CANCELLED");
    if(!z.ok)return z;
    const recordId=z.item?.id??z.data?.id;if(typeof recordId!=="string")return no("INVALID_RESPONSE");

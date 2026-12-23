@@ -999,6 +999,8 @@ function createNotes({uuid=()=>crypto.randomUUID(),now=()=>new Date().toISOStrin
  const obj=x=>x&&typeof x==="object"&&!Array.isArray(x),exact=(x,k)=>obj(x)&&Object.keys(x).length===k.length&&k.every(y=>Object.hasOwn(x,y));
  const str=(x,max=50000)=>typeof x==="string"&&x.length<=max,name=x=>str(x,200)&&!!x.trim();
  const unique=x=>Array.isArray(x)&&new Set(x).size===x.length;
+ const sourceDate=x=>x===null||typeof x==="string"&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(x)&&Number.isFinite(Date.parse(x))&&new Date(x).toISOString()===x;
+ const sourceOK=x=>exact(x,["path","sourceHash","start","end","originalTitle","createdAt","updatedAt","fileModifiedAt"])&&str(x.path,1024)&&!!x.path&&!/[\u0000-\u001f\u007f\\:%?#]/.test(x.path)&&x.path.split("/").every(p=>p&&p!=="."&&p!=="..")&&x.path.toLowerCase().endsWith(".md")&&typeof x.sourceHash==="string"&&/^[a-f0-9]{64}$/.test(x.sourceHash)&&Number.isSafeInteger(x.start)&&x.start>=0&&Number.isSafeInteger(x.end)&&x.end>=x.start&&str(x.originalTitle,1024)&&!!x.originalTitle&&!/[\u0000-\u001f\u007f]/.test(x.originalTitle)&&sourceDate(x.createdAt)&&sourceDate(x.updatedAt)&&sourceDate(x.fileModifiedAt)&&(x.createdAt===null||x.updatedAt===null||x.createdAt<=x.updatedAt);
  const richInput=v=>!!richCodec&&richCodec.validate(v);
  const bodyOK=v=>typeof v==="string"&&v.length<=50000||richInput(v);
  const bodyText=v=>typeof v==="string"?v:richCodec?.plain(v.value)??"";
@@ -1042,10 +1044,10 @@ function createNotes({uuid=()=>crypto.randomUUID(),now=()=>new Date().toISOStrin
    return {name:p.name.trim(),body:rich(p.body),attachments:uses(p.body),rank:old?.rank??s.records.template.length};
   }
   if(t==="note"){
-   if(!exact(p,["title","scope","hospitalId","folderId","tagIds","body"])||!str(p.title,200)||!bodyOK(p.body)||!scope(p.scope)||!(p.hospitalId===null||hospitalIds.includes(p.hospitalId))||!(p.folderId===null||active(s,"folder",p.folderId))||!unique(p.tagIds)||p.tagIds.some(id=>!active(s,"tag",id)))return null;
+   if(!(exact(p,["title","scope","hospitalId","folderId","tagIds","body"])||!old&&exact(p,["title","scope","hospitalId","folderId","tagIds","body","importSource"])&&sourceOK(p.importSource))||!str(p.title,200)||!bodyOK(p.body)||!scope(p.scope)||!(p.hospitalId===null||hospitalIds.includes(p.hospitalId))||!(p.folderId===null||active(s,"folder",p.folderId))||!unique(p.tagIds)||p.tagIds.some(id=>!active(s,"tag",id)))return null;
    // Draft can be title-only or body-only. Empty note creation is a provisional rule.
    if(!p.title.trim()&&!bodyText(p.body).trim()&&!uses(p.body).length)return null;
-   return {...clone(p),body:rich(p.body),attachments:uses(p.body),rank:old?.rank??s.records.note.length};
+   return {...clone(p),...(old?.importSource?{importSource:clone(old.importSource)}:{}),body:rich(p.body),attachments:uses(p.body),rank:old?.rank??s.records.note.length};
   }
   return null;
  }
