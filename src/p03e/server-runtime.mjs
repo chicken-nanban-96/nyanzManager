@@ -15,7 +15,7 @@ const authActions=["session.challenge","session.login","session.me","session.log
 const anonymous=["session.challenge","session.login"];
 const volatileMedia=["media.begin","media.chunk","media.finish","media.discard"];
 const inlineActions=["session.login","record.create","record.update","settings.update","trash.delete","trash.restore","relation.link","relation.unlink","tags.set","tags.merge","tags.remove","settings.mark","folder.remove","template.remove","concern.append","concern.editEntry","benefit.use","plan.createRecord","appointment.createVisit","notification.settings.update","notification.settings.reset","notification.mark","notification.markAll","draft.save","draft.remove","draft.submit","note.duplicate","record.move","settings.moveFavorite","settings.rememberSearch","cat.appearance"];
-function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,now=()=>Date.now(),allowVolatileMedia=false,authPolicy="FIXTURE",reuseParts=false,compact=false,deferMedia=false,cacheAuth=false,cacheHead=false,maxCommittedBytes=24*1024*1024,maxCommittedCount=100}){
+function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,now=()=>Date.now(),allowVolatileMedia=false,authPolicy="FIXTURE",reuseParts=false,compact=false,deferMedia=false,cacheAuth=false,cacheHead=false,maxCommittedBytes=24*1024*1024,maxCommittedCount=100,storageQuota=null}){
  if(mode!=="SYNTHETIC_ONLY"||!["FIXTURE","GOOGLE_BOUND"].includes(authPolicy)||!port||!authEnv||[hash,hashBytes,byteSize,uuid,now,authEnv.hash,authEnv.equal].some(f=>typeof f!=="function"))throw Error("DISABLED");
  let requestHeld=false,journalHeld=false,requestCache=null,cachedUnits=0,requestAuth=null,requestHead=undefined;
  const requireRequest=()=>{if(!requestHeld)throw Error("LOCK_REQUIRED")};
@@ -65,9 +65,21 @@ function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,n
  }});
  const journal=createSnapshotJournal({backend,mode,hash,hashBytes,byteSize,detectMedia,reuseParts,compact,deferMedia,maxCommittedBytes,maxCommittedCount});
  const staging=typeof port.readStageHead==="function"&&typeof port.writeStageHead==="function"?createStagingStore({port,mode,hash,byteSize,detectMedia}):null;
- const gateway=createCommandGateway({auth,journal,mode,byteSize,detectMedia,staging,now,deferMedia,withRequestLock(fn){requireRequest();return fn()},makeData:(initialState,actor,mediaLookup)=>createDemoData({initialState,actor,mediaLookup,uuid,now:()=>new Date(now()).toISOString()})});
+ const gateway=createCommandGateway({auth,journal,mode,byteSize,detectMedia,staging,now,deferMedia,storageQuota,withRequestLock(fn){requireRequest();return fn()},makeData:(initialState,actor,mediaLookup)=>createDemoData({initialState,actor,mediaLookup,uuid,now:()=>new Date(now()).toISOString()})});
  // Owner-only method. Never exposed through the request router.
  function initializeFixtures(){try{return withRequest(()=>{checkAuth(port.readAuth());const data=createDemoData({uuid,now:()=>new Date(now()).toISOString()});return journal.initialize(data.snapshot())})}catch(e){return no(e.message==="BUSY"?"BUSY":"MAINTENANCE")}}
+ // Owner-only tick, suitable for a time-driven GAS trigger. No HTTP route.
+ function runScheduledNotifications(){
+  try{return withRequest(()=>{
+   checkAuth(port.readAuth());const current=journal.readCurrent({metadataOnly:deferMedia});if(!current.ok)return current;
+   const {snapshot,generation,media}=current.data,originals=new Map(media.map(m=>[m.id,m]));
+   const model=createDemoData({initialState:snapshot,actor:"fixture-admin",mediaLookup:id=>originals.get(id),uuid,now:()=>new Date(now()).toISOString()});
+   const z=model.notificationPreview();if(!z.ok)return z;
+   if(!z.data.count)return {ok:true,code:"OK",data:{created:0,generation}};
+   const next=model.snapshot(),write=journal.commit(next,generation);
+   return write.ok?{ok:true,code:"OK",data:{created:z.data.count,generation:write.data.generation}}:write;
+  })}catch(e){return no(["BUSY","DISABLED","INTEGRITY_ERROR","SIZE_LIMIT"].includes(e.message)?e.message:"MAINTENANCE")}
+ }
  function handle(body){
   let requestId=null;
   const reply=result=>JSON.stringify({apiVersion:1,requestId,...result});
@@ -97,6 +109,6 @@ function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,n
    return reply(result);
   }catch(e){return reply(no(e.message==="BUSY"?"BUSY":"MAINTENANCE"))}
  }
- return {handle,initializeFixtures};
+ return {handle,initializeFixtures,runScheduledNotifications};
 }
 export {createSyntheticServer};

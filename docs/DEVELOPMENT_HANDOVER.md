@@ -329,3 +329,7 @@ HEIC/HEIF/AVIF/GIF/MOV/M4Aの原本保存、媒体台帳・仮領域・認証API
 
 ## P09 再起動後の取り込み再開（2026-12-23）
 同じZIPを選び直して全件再開できる候補。既存の移行元情報から再開候補を検出、本人のoperation.status成功結果と移行元情報・原本の安定IDを照合し、一致した確定済み記録は原本再転送/記録再登録を省略。整理後の編集や削除を上書きしない。異なる原本・日時等は衝突で停止。ZIP自体の永続保存や無人のバックグラウンド転送はしない。架空試験専用。ffcff465 CI51220252429成功。今回CI未確認。
+
+
+## 定期通知の所有者実行・容量照会（2026-12-23）
+既存notificationPreviewを認証内部ではなく所有者の時刻トリガー用runP03gNotificationsへ接続。共有記録の予約・日付確定検査・会員期限・未利用特典・記念日を生成、既存の通知設定・重複防止・世代CASを使用、HTTP無効時停止。トリガー設置とPushは未実施。storage.usageを認証済み2名向けに追加し、確定原本合計と現在のサーバー設定上限、専用Drive全体の使用量/上限/空きを分離表示。DriveApp.getStorageUsed/getStorageLimitを使用、取得失敗時は不明。通常のログイン/保存には追加呼出なし。Google公式 https://developers.google.com/apps-script/reference/drive/drive-app 。設定画面から明示取得。新GAS配備必要、実Drive/実機未確認。直前の再開実装862ce8cのCIは別途確認、今回CI未確認。

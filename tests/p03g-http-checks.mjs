@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {createHash,createHmac,randomUUID,randomBytes} from "node:crypto";
 const source=readFileSync(new URL("../gas/p03g/Code.gs",import.meta.url),"utf8");
-const {initialize,request,stop,saveTiming,readTiming}=new Function(source+"\nreturn {initialize:p03gInitialize_,request:p03gRequest_,stop:p03gStop_,saveTiming:p03gSaveTiming_,readTiming:p03gReadTiming_};")();
+const {initialize,request,stop,saveTiming,readTiming,tick}=new Function(source+"\nreturn {initialize:p03gInitialize_,request:p03gRequest_,stop:p03gStop_,saveTiming:p03gSaveTiming_,readTiming:p03gReadTiming_,tick:p03gNotificationTick_};")();
 const hash=x=>createHash("sha256").update(x).digest("hex"),sessionHash=x=>createHash("sha256").update(x).digest("base64url"),encode=x=>Buffer.from(JSON.stringify(x)).toString("base64url");
 const owner="fixture@example.invalid",rootId="p03g-root",clientId="1234-fixture.apps.googleusercontent.com",clientSecret="synthetic-test-only-secret",redirectUri="https://chicken-nanban-96.github.io/nyanzManager-test/connected/";
 function setup(){
@@ -27,6 +27,11 @@ function setup(){
  return {d,props,files,call,login,enable:()=>props.set("P03G_HTTP_ENABLE","1"),unsafe:()=>unsafe=true,fail:()=>fail=true,held:()=>held,fetches:()=>fetches,counts:()=>({gets,reads,authReads,fileChecks,headReads}),headFault:v=>headFault=v};
 }
 const rows=[],test=(name,fn)=>{try{fn();rows.push({name,ok:true})}catch(e){rows.push({name,ok:false,error:e.message})}};
+test("容量照会は認証済みのみ・Driveと原本の容量を区別・書込なし",()=>{const x=setup();assert.equal(initialize(x.d).ok,true);x.enable();const token=x.login().data.session;x.d.storageQuota=()=>({used:123456,limit:1000000});const before=x.files.size,r=x.call("storage.usage",{},token);assert.equal(r.ok,true,r.code);assert.deepEqual(r.data.drive,{used:123456,limit:1000000,free:876544});assert.equal(r.data.committedBytes,0);assert.equal(r.data.limits.maxCommittedBytes,24*1024*1024);assert.equal(x.files.size,before);assert.equal(x.call("storage.usage",{},"a".repeat(43)).code,"SESSION_EXPIRED");x.d.storageQuota=()=>{throw Error("DRIVE")};assert.equal(x.call("storage.usage",{},token).data.drive,null);});
+test("所有者の定期通知は記録から生成・再実行で重複なし・HTTPから実行不可",()=>{const x=setup();assert.equal(initialize(x.d).ok,true);assert.equal(tick(x.d).code,"DISABLED");x.enable();const token=x.login().data.session;
+ const z=tick(x.d);assert.equal(z.ok,true,z.code);assert.ok(Number.isInteger(z.data.created));assert.equal(tick(x.d).data.created,0);
+ assert.equal(x.call("runP03gNotifications",{},token).code,"NOT_IMPLEMENTED");assert.equal(x.call("notification.run",{},token).code,"NOT_IMPLEMENTED");
+ x.props.set("P03G_HTTP_ENABLE","0");assert.equal(tick(x.d).code,"DISABLED");});
 test("HTTP初期値無効・所有者初期化のみ・旧名前空間維持",()=>{const x=setup();assert.equal(x.call("session.challenge",{codeChallenge:"a".repeat(43)}).code,"DISABLED");assert.equal(initialize(x.d).ok,true);assert.equal(x.props.get("P03G_INIT"),"COMPLETE");assert.equal(x.props.get("P03G_HTTP_ENABLE"),"0");assert.equal(x.props.has("P03G_ADMIN_EMAIL"),false);assert.equal(x.props.get("P03F_ENABLE"),"preserve");assert.equal(x.call("session.challenge",{codeChallenge:"a".repeat(43)}).code,"DISABLED");const n=x.files.size;assert.equal(initialize(x.d).ok,false);assert.equal(x.files.size,n)});
 test("非空・共有root・先行HTTP有効化を拒否",()=>{const a=setup();a.files.set("unrelated",{});assert.equal(initialize(a.d).ok,false);assert.equal(a.props.has("P03G_INIT"),false);const b=setup();b.unsafe();assert.equal(initialize(b.d).ok,false);const c=setup();c.enable();assert.equal(initialize(c.d).ok,false);assert.equal(c.files.size,0)});
 test("初期化途中失敗は再初期化せずHTTP拒否",()=>{const x=setup();x.fail();assert.equal(initialize(x.d).ok,false);assert.equal(x.props.get("P03G_INIT"),"STARTED");x.enable();assert.equal(x.call("session.challenge",{codeChallenge:"a".repeat(43)}).code,"DISABLED");assert.equal(initialize(x.d).ok,false);assert.equal(x.held(),false)});
