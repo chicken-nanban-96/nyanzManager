@@ -84,6 +84,23 @@ function p03gBackupStep_(d){
  }catch{return {ok:false,code:"MAINTENANCE"}}
 }
 function runP03gBackupStep(){const r=p03gBackupStep_(p03gLiveDeps_());console.log(JSON.stringify(r));return r}
+// Restore only to a new isolated root, never into the running application.
+function p03gRestoreStep_(d){
+ const p=d.properties,archiveId=p.get("P03G_BACKUP_ROOT_ID"),destinationId=p.get("P03G_RESTORE_ROOT_ID");
+ if(p.get("P03G_ENABLE")!=="SYNTHETIC_ONLY"||p.get("P03G_INIT")!=="COMPLETE"||p.get("P03G_HTTP_ENABLE")!=="0"||p.get("P03G_BACKUP_ENABLE")!=="SYNTHETIC_ONLY"||p.get("P03G_RESTORE_ENABLE")!=="SYNTHETIC_ONLY")return {ok:false,code:"DISABLED"};
+ if(![d.rootId,archiveId,destinationId].every(x=>typeof x==="string"&&/^[A-Za-z0-9_-]{1,100}$/.test(x))||new Set([d.rootId,archiveId,destinationId]).size!==3)return {ok:false,code:"UNSAFE_ROOT"};
+ try{
+  const cfg={mode:"SYNTHETIC_ONLY",hash:d.hash,hashBytes:d.hashBytes,byteSize:d.byteSize,detectMedia:p03gDetectMedia_};
+  const archivePort=createDrivePort({...d,rootId:archiveId,keyPrefix:"P03G_BACKUP_",expectedRootName:"NyanzManager-P03g-Backup-SYNTHETIC",filePrefix:"p03g-backup-"});
+  const destinationPort=createDrivePort({...d,rootId:destinationId,keyPrefix:"P03G_RESTORE_",expectedRootName:"NyanzManager-P03g-Restore-SYNTHETIC",filePrefix:"p03g-restore-"});
+  const dest=createP03gJournal_({...cfg,...p03gCapacityProfile_(p),backend:destinationPort,compact:true,reuseParts:true,deferMedia:true});
+  const backup=createP03gBackup_({...cfg,sourceId:d.rootId,archiveId,archivePort,emptyArchive:()=>d.drive.empty(archiveId),now:()=>new Date(d.nowMs()).toISOString()});
+  const raw=p.get("P03G_RESTORE_SELECTION");if(raw!==null&&raw.length>8000)return {ok:false,code:"VALIDATION_ERROR"};
+  const selection=raw===null?null:JSON.parse(raw);if(raw!==null&&(!Array.isArray(selection)||!selection.length))return {ok:false,code:"VALIDATION_ERROR"};
+  const r=backup.restoreStep({destinationId,destinationJournal:dest,emptyDestination:()=>d.drive.empty(destinationId),selection});if(!r.ok)return r;return {ok:true,code:"OK",data:{complete:r.data.complete,progress:r.data.progress,total:r.data.total}};
+ }catch{return {ok:false,code:"MAINTENANCE"}}
+}
+function runP03gRestoreStep(){const r=p03gRestoreStep_(p03gLiveDeps_());console.log(JSON.stringify(r));return r}
 function p03gJson_(s){return ContentService.createTextOutput(s).setMimeType(ContentService.MimeType.JSON)}
 function doGet(){return p03gJson_(JSON.stringify({apiVersion:1,ok:false,code:"P03G_SYNTHETIC_ONLY"}))}
 // No public timing endpoint. Fixed metrics only, temporary cache, successful operations only.

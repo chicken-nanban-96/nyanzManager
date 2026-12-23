@@ -1753,9 +1753,37 @@ function createIndependentBackup({mode,sourceId,archiveId,archivePort,emptyArchi
  function verify(){return guard(()=>ok(summary(load())))}
  // A full backup can be restored to a new isolated destination one original
  // at a time. Never hold the archive lock while entering the destination lock.
- function restoreStep({destinationId,destinationJournal,emptyDestination}){
+ function selectSnapshot(x,selection){
+  if(!Array.isArray(selection)||!selection.length||new Set(selection).size!==selection.length||selection.some(v=>!id(v)))fail("INVALID_REFERENCE");
+  const s=JSON.parse(JSON.stringify(x.snapshot)),groups=["domain","medical","notes"],rows=new Map();
+  for(const k of groups)for(const records of Object.values(s[k][k==="domain"?"shards":"records"]))for(const r of records)rows.set(r.id,r);
+  if(selection.some(v=>!rows.has(v)))fail("INVALID_REFERENCE");
+  const wanted=new Set(selection);
+  function add(v){if(v!=null){if(!rows.has(v))fail("INVALID_REFERENCE");wanted.add(v)}}
+  function dependencies(r){
+   for(const k of ["catId","hospitalId","examinationTypeId","folderId","parentId","previousMembershipId","membershipId"])add(r[k]);
+   for(const v of r.cats||[])add(v.catId);for(const v of r.scope?.catIds||[])add(v);for(const v of r.tagIds||[])add(v);for(const v of r.purposes||[])add(v.purposeId);for(const v of r.benefits||[])add(v.examinationTypeId);
+   if(r.type==="relation"){add(r.from?.id);add(r.to?.id)}if(r.type==="tagAssignment")add(r.target?.id);
+  }
+  let n=-1;while(n!==wanted.size){n=wanted.size;for(const key of [...wanted])dependencies(rows.get(key));
+   for(const r of rows.values()){
+    if(r.type==="tagAssignment"&&wanted.has(r.target?.id))wanted.add(r.id);
+    if(r.type==="benefitUse"&&wanted.has(r.membershipId))wanted.add(r.id);
+    if(r.type==="relation"&&wanted.has(r.from?.id)&&wanted.has(r.to?.id))wanted.add(r.id);
+   }
+  }
+  for(const k of groups){const m=s[k],key=k==="domain"?"shards":"records",ops=k==="domain"?"operations":"ops";for(const t of Object.keys(m[key]))m[key][t]=m[key][t].filter(r=>wanted.has(r.id));m.history=m.history.filter(h=>wanted.has(h.recordId));m.conflicts=m.conflicts.filter(c=>wanted.has(c.recordId??c.current?.id));m[ops]={}}
+  for(const p of Object.values(s.notes.settings)){p.favorites=p.favorites.filter(v=>wanted.has(v.target?.id)).map((v,rank)=>({...v,rank}));p.notePins=p.notePins.filter(v=>wanted.has(v.noteId)).map((v,rank)=>({...v,rank}));p.savedSearches=[];p.searchHistory=[]}
+  for(const a of Object.keys(s.notifications.inbox))s.notifications.inbox[a]=[];
+  delete s.drafts;
+  const needed=new Set();function walk(v){if(!v||typeof v!=="object")return;if(Object.hasOwn(v,"attachmentId")&&!["sample-photo","sample-pdf","sample-video"].includes(v.attachmentId))needed.add(v.attachmentId);for(const y of Object.values(v))walk(y)}walk(s);
+  const media=x.media.filter(m=>needed.has(m.id));checkIndex(s,media);
+  return {snapshot:s,media,selected:[...wanted],dependencies:[...wanted].filter(v=>!selection.includes(v))};
+ }
+ function previewSelection(selection){return guard(()=>{const x=loadIndex(),p=selectSnapshot(x,selection);return ok({selected:p.selected,dependencies:p.dependencies,originals:p.media.length,originalBytes:p.media.reduce((n,m)=>n+m.size,0),sourceGeneration:x.manifest.sourceGeneration})})}
+ function restoreStep({destinationId,destinationJournal,emptyDestination,selection=null}){
   if(!id(destinationId)||destinationId===sourceId||destinationId===archiveId||typeof destinationJournal?.initializeStep!=="function"||typeof emptyDestination!=="function")return no("UNSAFE_ROOT");
-  const r=guard(()=>ok(loadIndex()));if(!r.ok)return r;const x=r.data,expected=x.media.map(cleanMeta);
+  const r=guard(()=>{const x=loadIndex();return ok(selection===null?x:{...x,...selectSnapshot(x,selection)})});if(!r.ok)return r;const x=r.data,expected=x.media.map(cleanMeta);
   const plan=destinationJournal.initializeStep(x.snapshot,expected,null,{emptyDestination});if(!plan.ok||plan.data.complete||plan.data.next===null)return plan;
   const a=guard(()=>{const current=archivePort.readHead();if(JSON.stringify(current)!==JSON.stringify(x.head))return no("STALE_GENERATION");const m=x.media.find(m=>m.id===plan.data.next);return m?ok(readArchiveOriginal(m)):no("INTEGRITY_ERROR")});if(!a.ok)return a;
   return destinationJournal.initializeStep(x.snapshot,expected,a.data,{emptyDestination});
@@ -1768,7 +1796,7 @@ function createIndependentBackup({mode,sourceId,archiveId,archivePort,emptyArchi
   const restored=destinationJournal.readCurrent();if(!restored.ok)return no("OUTCOME_UNKNOWN");
   try{const h=validateData(restored.data.snapshot,restored.data.media);return h.snapshotHash===manifest.snapshotHash&&h.mediaHash===manifest.mediaHash?ok({sourceGeneration:manifest.sourceGeneration,originals:media.length,...h}):no("INTEGRITY_ERROR")}catch{return no("INTEGRITY_ERROR")}
  }
- return {capture,captureStep,verify,verifyIndex,verifyOriginal,restoreIsolated,restoreStep};
+ return {capture,captureStep,verify,verifyIndex,verifyOriginal,restoreIsolated,restoreStep,previewSelection};
 }
 
 return {createIndependentBackup};
@@ -1917,6 +1945,23 @@ function p03gBackupStep_(d){
  }catch{return {ok:false,code:"MAINTENANCE"}}
 }
 function runP03gBackupStep(){const r=p03gBackupStep_(p03gLiveDeps_());console.log(JSON.stringify(r));return r}
+// Restore only to a new isolated root, never into the running application.
+function p03gRestoreStep_(d){
+ const p=d.properties,archiveId=p.get("P03G_BACKUP_ROOT_ID"),destinationId=p.get("P03G_RESTORE_ROOT_ID");
+ if(p.get("P03G_ENABLE")!=="SYNTHETIC_ONLY"||p.get("P03G_INIT")!=="COMPLETE"||p.get("P03G_HTTP_ENABLE")!=="0"||p.get("P03G_BACKUP_ENABLE")!=="SYNTHETIC_ONLY"||p.get("P03G_RESTORE_ENABLE")!=="SYNTHETIC_ONLY")return {ok:false,code:"DISABLED"};
+ if(![d.rootId,archiveId,destinationId].every(x=>typeof x==="string"&&/^[A-Za-z0-9_-]{1,100}$/.test(x))||new Set([d.rootId,archiveId,destinationId]).size!==3)return {ok:false,code:"UNSAFE_ROOT"};
+ try{
+  const cfg={mode:"SYNTHETIC_ONLY",hash:d.hash,hashBytes:d.hashBytes,byteSize:d.byteSize,detectMedia:p03gDetectMedia_};
+  const archivePort=createDrivePort({...d,rootId:archiveId,keyPrefix:"P03G_BACKUP_",expectedRootName:"NyanzManager-P03g-Backup-SYNTHETIC",filePrefix:"p03g-backup-"});
+  const destinationPort=createDrivePort({...d,rootId:destinationId,keyPrefix:"P03G_RESTORE_",expectedRootName:"NyanzManager-P03g-Restore-SYNTHETIC",filePrefix:"p03g-restore-"});
+  const dest=createP03gJournal_({...cfg,...p03gCapacityProfile_(p),backend:destinationPort,compact:true,reuseParts:true,deferMedia:true});
+  const backup=createP03gBackup_({...cfg,sourceId:d.rootId,archiveId,archivePort,emptyArchive:()=>d.drive.empty(archiveId),now:()=>new Date(d.nowMs()).toISOString()});
+  const raw=p.get("P03G_RESTORE_SELECTION");if(raw!==null&&raw.length>8000)return {ok:false,code:"VALIDATION_ERROR"};
+  const selection=raw===null?null:JSON.parse(raw);if(raw!==null&&(!Array.isArray(selection)||!selection.length))return {ok:false,code:"VALIDATION_ERROR"};
+  const r=backup.restoreStep({destinationId,destinationJournal:dest,emptyDestination:()=>d.drive.empty(destinationId),selection});if(!r.ok)return r;return {ok:true,code:"OK",data:{complete:r.data.complete,progress:r.data.progress,total:r.data.total}};
+ }catch{return {ok:false,code:"MAINTENANCE"}}
+}
+function runP03gRestoreStep(){const r=p03gRestoreStep_(p03gLiveDeps_());console.log(JSON.stringify(r));return r}
 function p03gJson_(s){return ContentService.createTextOutput(s).setMimeType(ContentService.MimeType.JSON)}
 function doGet(){return p03gJson_(JSON.stringify({apiVersion:1,ok:false,code:"P03G_SYNTHETIC_ONLY"}))}
 // No public timing endpoint. Fixed metrics only, temporary cache, successful operations only.

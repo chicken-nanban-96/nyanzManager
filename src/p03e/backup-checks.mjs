@@ -63,6 +63,20 @@ function backupChecks({createDemoData,createSnapshotJournal,createIndependentBac
   const after=dest.readCurrent({metadataOnly:true});if(!after.ok||JSON.stringify(after.data.snapshot)!==JSON.stringify(s)||after.data.media.length!==4||dest.readCurrent().code!=="SIZE_LIMIT")return false;
   return ids.every(id=>String(dest.readOriginalRange(id,0,size-2,2).data.bytes)==="255,217")&&x.archive.verifyIndex().ok;
  });
+ test("選択復元は依存マスタ・履歴原本を保全し、未選択データを混ぜない",()=>{
+  const x=setup(),src=x.src.journal,cur=src.readCurrent(),model=createDemoData({uuid,now,initialState:cur.data.snapshot});
+  const tag=model.save("tag",{name:"架空タグ",color:"#123456"},null,"selection-tag");if(!tag.ok)throw Error(tag.code);
+  const folder=model.save("folder",{name:"架空フォルダ",parentId:null},null,"selection-folder");if(!folder.ok)throw Error(folder.code);
+  const n=model.list("note").find(v=>v.title==="架空バックアップ");const edit=model.save("note",{title:n.title,scope:{mode:"selected",catIds:["cat-a"]},hospitalId:null,folderId:folder.item.id,tagIds:[tag.item.id],body:"更新済み"},n,"selection-edit");if(!edit.ok)throw Error(edit.code);
+  const z=src.commit(model.snapshot(),cur.data.generation);if(!z.ok)throw Error(z.code);
+  const capture=x.archive.capture(src);if(!capture.ok)throw Error(capture.code);
+  const p=x.archive.previewSelection([n.id]);if(!p.ok)throw Error(p.code);if(!p.data.dependencies.includes("cat-a")||!p.data.dependencies.includes(folder.item.id)||!p.data.dependencies.includes(tag.item.id)||p.data.originals!==1)return false;
+  const dest=createSnapshotJournal({mode:"SYNTHETIC_ONLY",hash,hashBytes,byteSize,detectMedia,backend:x.dst.p,compact:true,deferMedia:true});
+  const opts={destinationId:"restore",destinationJournal:dest,emptyDestination:x.dst.empty,selection:[n.id]};
+  if(!x.archive.restoreStep(opts).ok)return false;const wrong=x.archive.restoreStep({...opts,selection:["cat-b"]});if(wrong.code!=="RESTORE_MISMATCH")return false;
+  const r=x.archive.restoreStep(opts);if(!r.ok||!r.data.complete)return false;const a=dest.readCurrent();if(!a.ok)return false;
+  const s=a.data.snapshot,restored=createDemoData({uuid,now,initialState:s});return restored.list("note").length===1&&restored.list("cat").map(v=>v.id).join(",")==="cat-a"&&restored.get("note",n.id).folderId===folder.item.id&&s.notes.history.some(h=>h.recordId===n.id)&&a.data.media.length===1&&!s.drafts&&Object.keys(s.notes.ops).length===0;
+ });
  test("保存領域が壊れても独立バックアップから復元",()=>{const x=setup(),a=x.archive.capture(x.src.journal);if(!a.ok)return false;x.src.files.clear();if(x.src.journal.readCurrent().ok)return false;const r=x.archive.restoreIsolated({destinationId:"restore",destinationJournal:x.dst.journal});return r.ok&&r.data.snapshotHash===a.data.snapshotHash&&x.dst.journal.readCurrent().ok});
  test("元/バックアップ領域への復元・使用済み復元先拒否",()=>{const x=setup();if(!x.archive.capture(x.src.journal).ok)return false;if(x.archive.restoreIsolated({destinationId:"source",destinationJournal:x.src.journal}).code!=="UNSAFE_ROOT"||x.archive.restoreIsolated({destinationId:"archive",destinationJournal:x.dst.journal}).code!=="UNSAFE_ROOT")return false;if(!x.archive.restoreIsolated({destinationId:"restore",destinationJournal:x.dst.journal}).ok)return false;const h=x.dst.head();return x.archive.restoreIsolated({destinationId:"restore",destinationJournal:x.dst.journal}).code==="ALREADY_INITIALIZED"&&JSON.stringify(h)===JSON.stringify(x.dst.head())});
  test("非空の未初期化バックアップ・復元領域を拒否",()=>{const x=setup();x.arc.files.set("unrelated",{text:"existing"});if(x.archive.capture(x.src.journal).code!=="ROOT_NOT_EMPTY"||x.arc.files.size!==1)return false;const y=setup();if(!y.archive.capture(y.src.journal).ok)return false;y.dst.files.set("unrelated",{text:"existing"});return !y.archive.restoreIsolated({destinationId:"restore",destinationJournal:y.dst.journal}).ok&&y.dst.files.size===1});

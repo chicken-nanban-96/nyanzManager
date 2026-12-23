@@ -349,3 +349,7 @@ captureStepを追加。元データはメタ情報のみ取得し、原本は1�
 
 ## 大容量の隔離復元を段階実行（2026-12-23）
 独立バックアップのrestoreStepとjournal.initializeStepを追加。空の別rootにのみ、元snapshot/媒体metadataのfingerprint固定、原本単位の検証済み転送、stage checkpoint、最終head一度だけ公開。大容量時は全体原本をメモリへ載せない。完了後同一snapshotの再実行は冪等、異内容・元領域への復元禁止。27MiB超の架空原本と旧原本の段階保全・復元試験を追加。実GASの復元入口、選択復元、本番環境への切替、実Drive性能は未完。前段d3416f5 CI51224433914成功。今回CI未確認。
+
+
+## 選択した記録の隔離復元・所有者復元入口（2026-12-23）
+独立保全のpreviewSelection/restoreStep(selection)で対象記録の依存マスタ・必要関連・履歴/競合原本を含めて別rootへ段階復元。選択復元では操作台帳・下書き・通知履歴・検索履歴/保存条件は戻さず、選択外記録は含めない。全件復元は従来の全snapshotを保持。P03g所有者のrunP03gRestoreStepはHTTP停止・専用backup/restore root・明示許可を要求し、元rootやバックアップrootへの上書きは不可。選択IDはオーナー設定、実アプリUI・既存本番データへのマージ/切替は未実装。前段1a36529のCIは別途確認。今回CI未確認。
