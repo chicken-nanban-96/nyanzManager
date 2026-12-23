@@ -30,7 +30,13 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
   const call=async(a,p)=>{if(e!==epoch)return no("CANCELLED");const z=await client.call(a,p);if(e!==epoch)return no("CANCELLED");if(expired(z))disconnect();return z};
   try{return await fn(call)}catch{return no("OUTCOME_UNKNOWN")}finally{held=false}
  }
- const media=createConnectedMedia({run:auxiliary,uuid,...mediaOptions});
+ let previewHeld=false;
+ async function previewRead(fn){
+  if(previewHeld||held||phase!=="ready"||pending)return no("BUSY");previewHeld=true;const e=epoch;
+  const call=async(action,p)=>{if(!["media.info","media.read"].includes(action)||held||phase!=="ready"||pending||e!==epoch)return no("CANCELLED");const z=await client.call(action,p);if(e!==epoch||held||phase!=="ready"||pending)return no("CANCELLED");if(expired(z))disconnect();return z};
+  try{return await fn(call)}catch{return no("OUTCOME_UNKNOWN")}finally{previewHeld=false}
+ }
+ const media=createConnectedMedia({run:auxiliary,previewRun:previewRead,uuid,...mediaOptions});
  const drafts={
   items:()=>clone(draftRows),list:()=>auxiliary(call=>call("draft.list",{})),
   get:id=>auxiliary(call=>call("draft.get",{id})),
