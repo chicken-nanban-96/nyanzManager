@@ -70,7 +70,7 @@ try{
  });
  await test("欠落・未対応・関連付け不明を完了と数えない",async()=>{
   const m=createConnectedImport(d);const a=zip([{path:"missing.md",raw:"![x](missing.pdf)"},{path:"unsupported.md",raw:"![x](a.heic)"},{path:"a.heic",raw:"not supported"},{path:"orphan.pdf",raw:"%PDF-orphan"}]);
-  assert.equal((await m.load(file("partial.zip",a))).ok,true);const z=await m.commitAll({confirmed:true});assert.equal(z.code,"IMPORT_INCOMPLETE");assert.deepEqual(z.data,{total:2,imported:0,blocked:0,attachmentsPending:2,remaining:0,unmatched:1});
+  assert.equal((await m.load(file("partial.zip",a))).ok,true);const z=await m.commitAll({confirmed:true});assert.equal(z.code,"IMPORT_INCOMPLETE");assert.deepEqual(z.data,{total:3,imported:1,blocked:0,attachmentsPending:2,remaining:0,unmatched:0});
  });
  await test("一括登録の不明結果で停止し後続を送信しない",async()=>{
   let calls=0;const fake={mode:"CONNECTED_SYNTHETIC_ONLY",actor:"fixture-admin",state:()=>({phase:"ready"}),list:()=>[],save:async()=>{calls++;return {ok:false,code:"OUTCOME_UNKNOWN"}}};
@@ -94,8 +94,14 @@ try{
  await test("全件対象を維持した一覧ページ分割と原本容量の事前集計",async()=>{
   const rows=Array.from({length:35},(_,i)=>({path:"n"+i+".md",raw:"架空メモ "+i+"\n![資料](a.pdf)"}));rows.push({path:"a.pdf",raw:"%PDF-capacity",method:0},{path:"orphan.pdf",raw:"%PDF-unmatched",method:0});
   const m=createConnectedImport(d),progress=[];assert.equal((await m.load(file("pages.zip",zip(rows)),{onProgress:p=>progress.push(p)})).ok,true);
-  assert.equal(m.summary().total,35);const j=m.list({offset:30,limit:30,unmatchedLimit:0});assert.equal(j.candidateCount,35);assert.equal(j.candidates.length,5);assert.equal(j.unmatched.length,0);assert.equal(m.summary().unmatched,1);
-  assert.equal(j.capacity.noteFileCount,35);assert.equal(j.capacity.originalCount,2);assert.equal(j.capacity.requiredCount,1);assert.equal(j.capacity.requiredBytes,Buffer.byteLength("%PDF-capacity"));assert.equal(j.capacity.exceedsCurrentServer,false);assert.deepEqual(progress.at(-1),{readNotes:35,noteFileCount:35});
+  assert.equal(m.summary().total,36);const j=m.list({offset:30,limit:30,unmatchedLimit:0});assert.equal(j.candidateCount,36);assert.equal(j.candidates.length,6);assert.equal(j.unmatched.length,0);assert.equal(m.summary().unmatched,0);
+  assert.equal(j.capacity.noteFileCount,35);assert.equal(j.capacity.originalCount,2);assert.equal(j.capacity.requiredCount,2);assert.equal(j.capacity.requiredBytes,Buffer.byteLength("%PDF-capacity")+Buffer.byteLength("%PDF-unmatched"));assert.equal(j.capacity.exceedsCurrentServer,false);assert.deepEqual(progress.at(-1),{readNotes:35,noteFileCount:35});
+ });
+ await test("孤立原本を推測で紐付けず独立資料メモとして保存・未対応は報告",async()=>{
+  const a=zip([{path:"資料/孤立.pdf",raw:"%PDF-standalone",method:0},{path:"unsupported.bin",raw:"unknown"}]),m=createConnectedImport(d);
+  assert.equal((await m.load(file("orphans.zip",a))).ok,true);const z=await m.commitAll({confirmed:true});assert.equal(z.code,"IMPORT_INCOMPLETE");assert.equal(z.data.imported,1);assert.equal(z.data.unmatched,1);
+  const row=m.list().candidates[0],note=d.get("note",row.recordId);assert.equal(row.orphanOriginal,true);assert.equal(note.title,"未関連資料：孤立.pdf");assert.equal(note.importSource.path,"資料/孤立.pdf");assert.equal(note.attachments.length,1);assert.equal(Buffer.from(d.media.bytes(note.attachments[0].attachmentId)).toString(),"%PDF-standalone");assert.equal(d.get("folder",note.folderId).name,"資料");assert.deepEqual(m.list().unmatched,["unsupported.bin"]);
+  assert.equal((await m.load(file("orphans-again.zip",a))).ok,true);assert.equal((await m.commitAll({confirmed:true})).data.imported,1);assert.equal(m.list().candidates[0].recordId,note.id);
  });
  await test("不正UTF-8・未対応拡張子・切断時の読込拒否",async()=>{assert.equal((await i.load(file("a.md",Buffer.from([0xff])))).ok,false);assert.equal((await i.load(file("a.html",enc("x")))).code,"IMPORT_FILE_TYPE");d.disconnect();assert.equal((await i.load(file("a.md",enc(raw)))).code,"REFRESH_REQUIRED")});
 }finally{await h.close()}

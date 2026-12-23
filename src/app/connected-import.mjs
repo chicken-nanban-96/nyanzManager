@@ -72,13 +72,23 @@ function createConnectedImport(data,{digest=sha}={}){
     }
     readNotes++;try{onProgress({readNotes,noteFileCount})}catch{}
    }
-   if(!next.length)return no("NO_MARKDOWN");
    if(e!==epoch||!available()||data.actor!==actor)return no("CANCELLED");
-   const originalPaths=[...entries.keys()].filter(p=>p!==manifestPath&&!p.toLowerCase().endsWith(".md"));
+   const originalPaths=[...entries.keys()].filter(p=>p!==manifestPath&&!p.toLowerCase().endsWith(".md")),unmatched=[];
+   // Preserve an unlinked original as its own note, never guess its parent
+   // note. A reference from a blocked or incomplete note is not an orphan.
+   for(const sourcePath of originalPaths.filter(p=>!referenced.has(p))){
+    if(e!==epoch||!available()||data.actor!==actor)return no("CANCELLED");
+    if(secretLike(sourcePath)){if(next.length>=(lazy?MAX_ARCHIVE_ENTRIES:MAX_ENTRIES))return no("IMPORT_CANDIDATE_LIMIT");next.push({id:"blocked-"+next.length,state:"blocked"});continue}
+    if(!(await supported(sourcePath))){unmatched.push(sourcePath);continue}
+    if(next.length>=(lazy?MAX_ARCHIVE_ENTRIES:MAX_ENTRIES))return no("IMPORT_CANDIDATE_LIMIT");
+    const entry=entries.get(sourcePath),sourceHash=await digest(await entry.read()),originalTitle=sourcePath.split("/").at(-1),id="migration-file-"+await digest(encoder.encode(JSON.stringify([sourcePath,sourceHash])));
+    next.push({id,sourcePath,orphanOriginal:true,importSource:{path:sourcePath,sourceHash,start:0,end:0,originalTitle,createdAt:null,updatedAt:null,fileModifiedAt:entry.fileModifiedAt??null},fileModifiedAt:entry.fileModifiedAt??null,start:0,raw:"",date:null,catIds:[],weights:[],attachments:[{path:sourcePath,status:"found",offset:0,length:0,token:""}],flags:[],requiresTextOnly:true,canAttach:true,state:"unreviewed",recordId:null});
+   }
+   if(!next.length&&!unmatched.length)return no("NO_MARKDOWN");
    const requiredPaths=new Set(next.filter(r=>r.state!=="blocked"&&r.canAttach).flatMap(r=>r.attachments.map(a=>a.path)));
    const sum=paths=>[...paths].reduce((n,p)=>n+entries.get(p).byteSize,0);
    const requiredBytes=sum(requiredPaths),capacity={noteFileCount,originalCount:originalPaths.length,originalBytes:sum(originalPaths),requiredCount:requiredPaths.size,requiredBytes,largestOriginalBytes:originalPaths.reduce((n,p)=>Math.max(n,entries.get(p).byteSize),0),serverOriginalCountLimit:100,serverOriginalBytesLimit:24*1024*1024,exceedsCurrentServer:requiredPaths.size>100||requiredBytes>24*1024*1024};
-   items=next;originals=entries;meta={entryCount:entries.size,sourceBytes:file.size,actor,capacity,unmatched:originalPaths.filter(p=>!referenced.has(p))};return {ok:true,data:list({limit:30,unmatchedLimit:50})};
+   items=next;originals=entries;meta={entryCount:entries.size,sourceBytes:file.size,actor,capacity,unmatched};return {ok:true,data:list({limit:30,unmatchedLimit:50})};
   }catch(err){return no(["ZIP_SIZE_LIMIT","INVALID_ZIP","UNSAFE_ENTRY","ZIP_NAME_ENCODING","AMBIGUOUS_PATH","ZIP_CRC_MISMATCH","ZIP_SIZE_MISMATCH","ENTRY_SIZE_LIMIT","IMPORT_MANIFEST_INVALID"].includes(err.message)?err.message:"IMPORT_READ_FAILED")}
   finally{busy=false}
  }
@@ -138,7 +148,7 @@ function createConnectedImport(data,{digest=sha}={}){
     }
     append(row.raw.slice(cursor));body={value:{editorSchemaVersion:1,doc:{type:"doc",content:paragraphs}},attachments};
    }
-   const title=bulk?(row.importSource.originalTitle.slice(0,200)||"移行・未整理（架空）"):"移行・未整理（架空）";
+   const title=bulk?((row.orphanOriginal?"未関連資料："+row.importSource.originalTitle:row.importSource.originalTitle).slice(0,200)||"移行・未整理（架空）"):"移行・未整理（架空）";
    let folderId=null;
    if(bulk){const f=await ensureFolder(row.sourcePath,e);if(!f.ok)return f;folderId=f.data}
    if(e!==epoch||!available())return no("REFRESH_REQUIRED");
