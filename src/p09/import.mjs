@@ -112,6 +112,18 @@ function examPeriod(line){
  const day=(a,b,c)=>a+"-"+b.padStart(2,"0")+"-"+c.padStart(2,"0"),start=day(m[1],m[2],m[3]),end=day(m[4],m[5],m[6]);
  return validDate(start)&&validDate(end)&&start<=end?{value:null,precision:"range",period:{start,end},source:line.trim(),review:false}:{value:null,precision:"unknown",source:line.trim(),review:true};
 }
+// A missing endpoint is a date boundary, not proof of an exact day or full period.
+// A plain date with an explicit parenthesized facility/annotation retains its
+// written day; uncertain dates and trailing arbitrary prose remain unclassified.
+function examinationDate(line){
+ const period=examPeriod(line);if(period)return period;
+ const source=line.trim().normalize("NFKC");
+ if(/^(?:[-~〜～–]\s*\d{4}[\/.-]\d{1,2}[\/.-]\d{1,2}|\d{4}[\/.-]\d{1,2}[\/.-]\d{1,2}\s*[-~〜～–])/.test(source))return {value:null,precision:"unknown",source,review:true};
+ const m=source.match(/^(\d{4})[\/.-](\d{1,2})[\/.-](\d{1,2})\s*\(([^()]+)\)$/);
+ if(!m)return null;
+ const day=m[1]+"-"+m[2].padStart(2,"0")+"-"+m[3].padStart(2,"0"),valid=validDate(day);
+ return {value:valid?day:null,precision:valid?"day":"unknown",source,review:!valid||/[?？]/.test(source)};
+}
 function scanMarkdown({sourcePath,raw,inventory,excludedRanges=[],aliases={},sourceHash,reviewedForSecrets=false,visitSource=false,sourceTitle=""}){
  if(!archivePath(sourcePath)||!sourcePath.toLowerCase().endsWith(".md")||typeof raw!=="string"||raw.length>20*1024**2||!hashOK(sourceHash)||!inventory||!Array.isArray(inventory.items)||!Array.isArray(excludedRanges))return no("VALIDATION_ERROR");
  if(!reviewedForSecrets)return no("SECRET_REVIEW_REQUIRED");
@@ -137,14 +149,17 @@ function scanMarkdown({sourcePath,raw,inventory,excludedRanges=[],aliases={},sou
    if(/(?:!\[|\]\(|<img\b|<attachment\b)/i.test(remainder)&&!attachments.length)flags.push("LINK_REVIEW");
    const scoped=explicitCats(category?.name||sourceTitle,category?.kind==="examination"?chunk:"",aliases);
    let medicalPlan=null;
-   if(category?.kind==="examination"&&scoped.length===1&&date&&!date.review&&["day","range"].includes(date.precision))medicalPlan={kind:"examination",catId:scoped[0],examName:category.examName,date:date.precision==="day"?date.value:null,period:date.period??null,name:category.name};
+   // Explicit admission/discharge/death events with no test document are notes,
+   // not evidence that a blood test took place on that date.
+   const eventOnly=!attachments.length&&date?.precision==="day"&&chunk.split(/\r?\n/).slice(1).some(l=>/^(?:(?:[0-2]?\d:[0-5]\d|朝|午前|午後|夕方|夜)(?:[ \t　]*から)?[ \t　]*)?(?:入院|退院|永眠|逝去)(?:[ \t　]*(?:しました|した))?[。.]?[ \t　]*$/.test(l.trim()));
+   if(category?.kind==="examination"&&!eventOnly&&scoped.length===1&&date&&!date.review&&["day","range"].includes(date.precision))medicalPlan={kind:"examination",catId:scoped[0],examName:category.examName,date:date.precision==="day"?date.value:null,period:date.period??null,name:category.name};
    else if(category?.kind==="concern"&&chunk.split(/\r?\n/).some(l=>l.trim()&&!/^#{1,6}\s|^-{3,}$/.test(l.trim())))medicalPlan={kind:"concern",name:category.name,catIds:scoped};
    else if(category?.kind==="medicine"&&chunk.trim())medicalPlan={kind:"medicine",name:category.name};
    candidates.push({key:sourceHash+"-"+start+"-"+(start+chunk.length),sourcePath,start,end:start+chunk.length,raw:chunk,date,catIds:[...new Set(catIds)],explicitCatIds:scoped,weights,attachments,flags,kind:"unclassified",status:"review",...(medicalPlan?{medicalPlan}:{}),...(visitSection?{visitPlan:planVisitBlock(chunk,date,aliases)}:{})});
    chunk="";
   }
   for(const line of lines){
-   const d=(category?.kind==="examination"?examPeriod(line):null)||dateCandidate(line,visitSection||category?.kind==="examination");
+   const d=(category?.kind==="examination"?examinationDate(line):null)||dateCandidate(line,visitSection||category?.kind==="examination");
    const heading=line.match(/^(#{1,6})[ \t　]+([^\r\n]*)/),label=heading?cleanHeading(heading[2]):"",section=heading&&sourceCategory(label);
    // The drug catalog has explicitly marked individual drug headings, not dosage schedule entries.
    const drug=catalog&&heading&&/^#{2,6}$/.test(heading[1])&&/^[\s⚫●\uFE0E\uFE0F]+/u.test(heading[2])&&label?{kind:"medicine",name:label}:null;

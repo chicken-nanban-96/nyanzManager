@@ -155,6 +155,14 @@ try{
  const changed=await d.save("examination",{catId:range.catId,date:null,hospitalId:null,examinationTypeId:range.examinationTypeId,title:"編集後",body:"編集後"},range);assert.equal(changed.ok,true,changed.code);assert.deepEqual(changed.item.importPeriod,range.importPeriod);assert.deepEqual(changed.item.importSource,range.importSource);
  const before=sent.length;assert.equal((await m.load(file("mixed-medical.zip",a))).ok,true);assert.equal((await m.commitAll({confirmed:true})).ok,true);assert.equal(sent.slice(before).filter(r=>r.action==="record.create").length,0);
  });
+ await test("検査の片側期間と入院等のメモを別記録へ保全・注記付き確定日を検査へ登録",async()=>{
+ const cat=d.list("cat")[0],title="血液検査（"+cat.name+"）",raw="# "+title+"\n2026/01/01-2026/02/01\n![前](before.pdf)\n-2026/03/01\n![期間不明](open.pdf)\n2026/04/01（救急病院）\n![検査](exact.pdf)\n2026/04/02\n夕方から入院\n",m=createConnectedImport(d),a=zip([{path:title+".md",raw},...["before","open","exact"].map(x=>({path:x+".pdf",raw:"%PDF-"+x,method:0}))]);
+ assert.equal((await m.load(file("exam-boundaries.zip",a))).ok,true);
+ const z=await m.commitAll({confirmed:true});assert.equal(z.ok,true,z.code);const rows=m.list().candidates;assert.equal(rows.map(r=>r.raw).join(""),raw);assert.equal(rows.filter(r=>r.recordType==="examination").length,2);
+ const open=rows.find(r=>r.raw.startsWith("-2026/03/01")),exact=rows.find(r=>r.raw.startsWith("2026/04/01")),event=rows.find(r=>r.raw.startsWith("2026/04/02"));
+ assert.equal(open.recordType,"note");assert.equal(event.recordType,"note");assert.equal(d.get("note",open.recordId).attachments.length,1);assert.deepEqual(d.get("note",event.recordId).scope,{mode:"selected",catIds:[cat.id]});assert.equal(d.get("examination",exact.recordId).date.value,"2026-04-01");
+ const before=sent.length;assert.equal((await m.load(file("exam-boundaries.zip",a))).ok,true);assert.equal((await m.commitAll({confirmed:true})).ok,true);assert.equal(sent.slice(before).filter(r=>r.action==="record.create").length,0);
+ });
  await test("薬の種類は明示された薬だけ登録・既存の薬や投薬メモを上書きしない",async()=>{
  const raw="# お薬の種類\n### ⚫︎架空新薬\n説明A\n### ⚫︎サンプル薬\n説明B\n",cat=d.list("cat")[0],schedule=cat.name+"ちゃんお薬.md",a=zip([{path:"お薬の種類.md",raw},{path:schedule,raw:"架空の在庫と投薬メモ"}]),m=createConnectedImport(d);
  assert.equal((await m.load(file("medicine.zip",a))).ok,true);assert.equal(m.list().candidates.map(r=>r.recordType).filter(x=>x==="medicine").length,1);
