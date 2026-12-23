@@ -277,7 +277,7 @@ const M3=(()=>{
 // (login/revocation/logout) in any future server adapter; journal lock is separate.
 const plain=x=>!!x&&typeof x==="object"&&!Array.isArray(x),own=(x,k)=>Object.hasOwn(x,k),exact=(x,keys)=>plain(x)&&Object.keys(x).length===keys.length&&keys.every(k=>own(x,k));
 const id=x=>typeof x==="string"&&/^[A-Za-z0-9_-]{1,100}$/.test(x),revision=x=>Number.isSafeInteger(x)&&x>=0;
-const core=["cat","hospital","visit","chartNumber"],medical=["medicine","examinationType","appointmentPurpose","examination","concern","appointment","membership","examinationPlan","calendarEvent"],notes=["folder","tag","template","note"],types=[...core,...medical,...notes],actions=["record.list","record.get","record.page","record.searchPage","record.historyPage","record.create","record.update","settings.get","settings.update","operation.status","trash.list","trash.delete","trash.restore","relation.list","relation.link","relation.unlink","tags.get","tags.set","tags.merge","tags.remove","settings.mark","folder.remove","template.remove","concern.append","concern.editEntry","benefit.list","benefit.use","plan.createRecord","appointment.createVisit","notification.list","notification.settings.get","notification.settings.update","notification.settings.reset","notification.mark","notification.markAll","media.begin","media.chunk","media.finish","media.discard","media.info","media.read","media.thumbnail.get","media.thumbnail.put","storage.usage","storage.auditStatus","backup.status","backup.request","backup.restoreList","backup.restorePreview","backup.restorePlan","conflict.list","conflict.get","draft.list","draft.get","draft.save","draft.remove","draft.submit","note.duplicate","record.move","settings.moveFavorite","settings.rememberSearch","cat.appearance","view.load"];
+const core=["cat","hospital","visit","chartNumber"],medical=["medicine","examinationType","appointmentPurpose","examination","concern","appointment","membership","examinationPlan","calendarEvent"],notes=["folder","tag","template","note"],types=[...core,...medical,...notes],actions=["record.list","record.get","record.page","record.searchPage","record.historyPage","record.create","record.update","settings.get","settings.update","operation.status","trash.list","trash.delete","trash.restore","relation.list","relation.link","relation.unlink","tags.get","tags.set","tags.merge","tags.remove","settings.mark","folder.remove","template.remove","concern.append","concern.editEntry","benefit.list","benefit.use","plan.createRecord","appointment.createVisit","notification.list","notification.settings.get","notification.settings.update","notification.settings.reset","notification.mark","notification.markAll","media.begin","media.chunk","media.finish","media.discard","media.info","media.read","media.thumbnail.get","media.thumbnail.put","storage.usage","storage.auditStatus","backup.status","backup.request","backup.schedule","backup.restoreList","backup.restorePreview","backup.restorePlan","conflict.list","conflict.get","draft.list","draft.get","draft.save","draft.remove","draft.submit","note.duplicate","record.move","settings.moveFavorite","settings.rememberSearch","cat.appearance","view.load"];
 const ok=data=>({ok:true,code:"OK",data}),no=code=>({ok:false,code});
 const clone=x=>JSON.parse(JSON.stringify(x));
 function safe(x,depth=0){if(depth>40)return false;if(x===null||typeof x==="boolean")return true;if(typeof x==="number")return Number.isFinite(x);if(typeof x==="string")return x.length<=262144;if(Array.isArray(x))return x.length<=10000&&x.every(v=>safe(v,depth+1));return plain(x)&&Object.keys(x).length<=1000&&Object.keys(x).every(k=>!["__proto__","prototype","constructor"].includes(k)&&safe(x[k],depth+1))}
@@ -339,6 +339,11 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
      if(list){if(!exact(p,["offset","limit","generation"])||!revision(p.offset)||!revision(p.limit)||p.limit<1||p.limit>30||!(p.generation===null||revision(p.generation)))return no("VALIDATION_ERROR")}
      else if(!exact(p,["selection","generation"])||!revision(p.generation)||!(p.selection===null||Array.isArray(p.selection)&&p.selection.length>=1&&p.selection.length<=50&&p.selection.every(id)&&new Set(p.selection).size===p.selection.length))return no("VALIDATION_ERROR");
      return backupControl(list?"restoreList":r.action==="backup.restorePreview"?"restorePreview":"restorePlan",p);
+    }
+    if(r.action==="backup.schedule"){
+     if(u.role!=="admin")return no("FORBIDDEN");
+     if(!exact(p,["schedule"])||!["off","daily","weekly","monthly"].includes(p.schedule))return no("VALIDATION_ERROR");
+     return typeof backupControl==="function"?backupControl("schedule",p):no("NOT_IMPLEMENTED");
     }
     if(r.action==="backup.status"||r.action==="backup.request"){
      if(!exact(p,[]))return no("VALIDATION_ERROR");
@@ -2191,7 +2196,9 @@ function p03gReadBackupStatus_(p){
  let raw={};try{raw=JSON.parse(p.get("P03G_BACKUP_STATUS")||"{}")||{}}catch{}
  const last=raw.lastStep,step=last&&int(last.at)!==null&&/^[A-Z][A-Z0-9_]{1,70}$/.test(last.code||"")?{at:last.at,code:last.code,complete:last.complete===true,progress:int(last.progress),total:int(last.total),sourceGeneration:int(last.sourceGeneration),backupGeneration:int(last.backupGeneration)}:null;
  const queued=p.get("P03G_BACKUP_REQUEST_AT"),requestedAt=queued!==null&&/^\d{1,16}$/.test(queued)?int(Number(queued)):null;
- return {requestedAt,lastStep:step,lastCompleteAt:int(raw.lastCompleteAt),lastCompleteGeneration:int(raw.lastCompleteGeneration)};
+ const history=Array.isArray(raw.history)?raw.history.filter(x=>x&&int(x.at)!==null&&int(x.backupGeneration)!==null&&int(x.sourceGeneration)!==null).slice(-12).map(x=>({at:x.at,backupGeneration:x.backupGeneration,sourceGeneration:x.sourceGeneration,originals:int(x.originals)})):[];
+ const setting=p.get("P03G_BACKUP_SCHEDULE"),schedule=["off","daily","weekly","monthly"].includes(setting)?setting:"weekly";
+ return {requestedAt,lastStep:step,lastCompleteAt:int(raw.lastCompleteAt),lastCompleteGeneration:int(raw.lastCompleteGeneration),lastCheckedAt:int(raw.lastCheckedAt),schedule,history};
 }
 // Called inside the already-authorized request lock. A request only records
 // intent; it never runs a Drive backup synchronously or exposes root IDs.
@@ -2224,7 +2231,11 @@ function p03gBackupControl_(d,action,payload){
    p.set("P03G_RESTORE_PLAN",raw);return {ok:true,code:"OK",data:{...preview.data,requestedAt:plan.requestedAt}};
   }catch{return {ok:false,code:"MAINTENANCE"}}
  }
- if(action==="request"){
+ if(action==="schedule"){
+  if(!configured)return {ok:false,code:"BACKUP_NOT_CONFIGURED"};
+  if(!["off","daily","weekly","monthly"].includes(payload?.schedule))return {ok:false,code:"VALIDATION_ERROR"};
+  p.set("P03G_BACKUP_SCHEDULE",payload.schedule);
+ }else if(action==="request"){
   if(!configured)return {ok:false,code:"BACKUP_NOT_CONFIGURED"};
   if(p03gReadBackupStatus_(p).requestedAt===null)p.set("P03G_BACKUP_REQUEST_AT",String(d.nowMs()));
  }else if(action!=="status")return {ok:false,code:"VALIDATION_ERROR"};
@@ -2252,7 +2263,8 @@ function p03gBackupStep_(d){
   if(!prior.lastStep||prior.lastStep.at<=started){
    const complete=r.ok&&x.complete===true,step={at:started,code:/^[A-Z][A-Z0-9_]{1,70}$/.test(r.code||"")?r.code:"MAINTENANCE",complete,progress:int(x.progress),total:int(x.total),sourceGeneration:int(x.sourceGeneration),backupGeneration:int(x.backupGeneration)};
    const changed=complete&&(prior.lastCompleteAt===null||prior.lastCompleteGeneration!==step.backupGeneration);
-   p.set("P03G_BACKUP_STATUS",JSON.stringify({lastStep:step,lastCompleteAt:changed?d.nowMs():prior.lastCompleteAt,lastCompleteGeneration:changed?step.backupGeneration:prior.lastCompleteGeneration}));
+   const history=changed&&step.backupGeneration!==null&&step.sourceGeneration!==null?[...prior.history,{at:d.nowMs(),backupGeneration:step.backupGeneration,sourceGeneration:step.sourceGeneration,originals:step.total}].slice(-12):prior.history;
+   p.set("P03G_BACKUP_STATUS",JSON.stringify({lastStep:step,lastCompleteAt:changed?d.nowMs():prior.lastCompleteAt,lastCompleteGeneration:changed?step.backupGeneration:prior.lastCompleteGeneration,lastCheckedAt:complete?d.nowMs():prior.lastCheckedAt,history}));
    if(complete&&prior.requestedAt!==null&&prior.requestedAt<=started)p.remove("P03G_BACKUP_REQUEST_AT");
   }
  }catch{}finally{d.lock.releaseLock()}

@@ -79,7 +79,9 @@ function p03gReadBackupStatus_(p){
  let raw={};try{raw=JSON.parse(p.get("P03G_BACKUP_STATUS")||"{}")||{}}catch{}
  const last=raw.lastStep,step=last&&int(last.at)!==null&&/^[A-Z][A-Z0-9_]{1,70}$/.test(last.code||"")?{at:last.at,code:last.code,complete:last.complete===true,progress:int(last.progress),total:int(last.total),sourceGeneration:int(last.sourceGeneration),backupGeneration:int(last.backupGeneration)}:null;
  const queued=p.get("P03G_BACKUP_REQUEST_AT"),requestedAt=queued!==null&&/^\d{1,16}$/.test(queued)?int(Number(queued)):null;
- return {requestedAt,lastStep:step,lastCompleteAt:int(raw.lastCompleteAt),lastCompleteGeneration:int(raw.lastCompleteGeneration)};
+ const history=Array.isArray(raw.history)?raw.history.filter(x=>x&&int(x.at)!==null&&int(x.backupGeneration)!==null&&int(x.sourceGeneration)!==null).slice(-12).map(x=>({at:x.at,backupGeneration:x.backupGeneration,sourceGeneration:x.sourceGeneration,originals:int(x.originals)})):[];
+ const setting=p.get("P03G_BACKUP_SCHEDULE"),schedule=["off","daily","weekly","monthly"].includes(setting)?setting:"weekly";
+ return {requestedAt,lastStep:step,lastCompleteAt:int(raw.lastCompleteAt),lastCompleteGeneration:int(raw.lastCompleteGeneration),lastCheckedAt:int(raw.lastCheckedAt),schedule,history};
 }
 // Called inside the already-authorized request lock. A request only records
 // intent; it never runs a Drive backup synchronously or exposes root IDs.
@@ -112,7 +114,11 @@ function p03gBackupControl_(d,action,payload){
    p.set("P03G_RESTORE_PLAN",raw);return {ok:true,code:"OK",data:{...preview.data,requestedAt:plan.requestedAt}};
   }catch{return {ok:false,code:"MAINTENANCE"}}
  }
- if(action==="request"){
+ if(action==="schedule"){
+  if(!configured)return {ok:false,code:"BACKUP_NOT_CONFIGURED"};
+  if(!["off","daily","weekly","monthly"].includes(payload?.schedule))return {ok:false,code:"VALIDATION_ERROR"};
+  p.set("P03G_BACKUP_SCHEDULE",payload.schedule);
+ }else if(action==="request"){
   if(!configured)return {ok:false,code:"BACKUP_NOT_CONFIGURED"};
   if(p03gReadBackupStatus_(p).requestedAt===null)p.set("P03G_BACKUP_REQUEST_AT",String(d.nowMs()));
  }else if(action!=="status")return {ok:false,code:"VALIDATION_ERROR"};
@@ -140,7 +146,8 @@ function p03gBackupStep_(d){
   if(!prior.lastStep||prior.lastStep.at<=started){
    const complete=r.ok&&x.complete===true,step={at:started,code:/^[A-Z][A-Z0-9_]{1,70}$/.test(r.code||"")?r.code:"MAINTENANCE",complete,progress:int(x.progress),total:int(x.total),sourceGeneration:int(x.sourceGeneration),backupGeneration:int(x.backupGeneration)};
    const changed=complete&&(prior.lastCompleteAt===null||prior.lastCompleteGeneration!==step.backupGeneration);
-   p.set("P03G_BACKUP_STATUS",JSON.stringify({lastStep:step,lastCompleteAt:changed?d.nowMs():prior.lastCompleteAt,lastCompleteGeneration:changed?step.backupGeneration:prior.lastCompleteGeneration}));
+   const history=changed&&step.backupGeneration!==null&&step.sourceGeneration!==null?[...prior.history,{at:d.nowMs(),backupGeneration:step.backupGeneration,sourceGeneration:step.sourceGeneration,originals:step.total}].slice(-12):prior.history;
+   p.set("P03G_BACKUP_STATUS",JSON.stringify({lastStep:step,lastCompleteAt:changed?d.nowMs():prior.lastCompleteAt,lastCompleteGeneration:changed?step.backupGeneration:prior.lastCompleteGeneration,lastCheckedAt:complete?d.nowMs():prior.lastCheckedAt,history}));
    if(complete&&prior.requestedAt!==null&&prior.requestedAt<=started)p.remove("P03G_BACKUP_REQUEST_AT");
   }
  }catch{}finally{d.lock.releaseLock()}

@@ -73,3 +73,32 @@ function nyanzLiveImportTriggers_(){return ScriptApp.getProjectTriggers().filter
 function stopNyanzLiveImport(){for(const t of nyanzLiveImportTriggers_())ScriptApp.deleteTrigger(t)}
 function tickNyanzLiveImport(){const r=runNyanzLiveImportStep();if(r.data?.complete||!r.ok&&r.code!=="BUSY")stopNyanzLiveImport();return r}
 function startNyanzLiveImport(){stopNyanzLiveImport();const r=runNyanzLiveImportStep();if(r.ok&&!r.data?.complete)ScriptApp.newTrigger("tickNyanzLiveImport").timeBased().everyMinutes(5).create();return r}
+
+ 
+// Owner-only scheduling. No trigger is installed by the HTTP API.
+function liveBackupDue_(s,now){
+ if(s.requestedAt!==null)return true;
+ const days={daily:1,weekly:7,monthly:30}[s.schedule];if(!days)return false;
+ if(s.lastStep&&!s.lastStep.complete&&s.lastStep.code==="OK")return true;
+ if(s.lastStep&&!s.lastStep.complete&&now-s.lastStep.at<30*60000)return false;
+ return s.lastCheckedAt===null||now-s.lastCheckedAt>=days*86400000;
+}
+function tickNyanzLiveBackup(){
+ const d=p03gLiveDeps_(),p=d.properties;
+ if(!p03gBackupConfigured_(d)||p.get("P03L_INIT")!=="COMPLETE"||!p03gHttpEnabled_(p))return {ok:false,code:"DISABLED"};
+ if(!liveBackupDue_(p03gReadBackupStatus_(p),d.nowMs()))return {ok:true,code:"NOT_DUE"};
+ const r=p03gBackupStep_(d);console.log(JSON.stringify(r));return r;
+}
+function installNyanzLiveMaintenance(){
+ const d=p03gLiveDeps_(),p=d.properties,id=p.get("P03L_BACKUP_ROOT_ID");
+ try{
+  const ready=createDrivePort(d).withLock(()=>{
+   if(p.get("P03L_INIT")!=="COMPLETE"||!p03gHttpEnabled_(p)||!id||id===d.rootId||id===p.get("P03L_RESTORE_ROOT_ID")||!livePrivate_(d.drive.folder(id),d.ownerEmail)||d.drive.folder(id).name!=="NyanzManager-P03l-Backup-LIVE")return false;
+   p.set("P03L_BACKUP_ENABLE","LIVE_PRIVATE");return true
+  });if(!ready)return {ok:false,code:"NOT_READY"};
+  const names=ScriptApp.getProjectTriggers().map(x=>x.getHandlerFunction());
+  if(!names.includes("tickNyanzLiveBackup"))ScriptApp.newTrigger("tickNyanzLiveBackup").timeBased().everyMinutes(5).create();
+  if(!names.includes("runP03gNotifications"))ScriptApp.newTrigger("runP03gNotifications").timeBased().everyMinutes(15).create();
+  return {ok:true,code:"MAINTENANCE_INSTALLED"};
+ }catch{return {ok:false,code:"MAINTENANCE_SETUP_FAILED"}}
+}
