@@ -214,7 +214,7 @@ function createConnectedImport(data,{digest=sha}={}){
      const matches=data.list("examinationType").filter(x=>x.name.normalize("NFKC")===v.examName.normalize("NFKC"));if(matches.length>1)return no("IMPORT_EXAM_TYPE_AMBIGUOUS");let exam=matches[0];
      if(!exam){const op="import-examtype-"+await digest(encoder.encode(v.examName.normalize("NFKC")));const z=await data.save("examinationType",{name:v.examName,memo:""},null,op);if(!z.ok)return z;if(z.refreshRequired||!available())return no("REFRESH_REQUIRED");exam=z.item??z.data;if(!exam?.id)return no("INVALID_RESPONSE")}
      const hospitals=data.list("hospital").filter(h=>h.name&&row.importSource.originalTitle.includes(h.name));
-     const suffix=v.period?v.period.start+"〜"+v.period.end:v.date;
+     const suffix=v.date;
      fields={catId:v.catId,date:v.date,hospitalId:hospitals.length===1?hospitals[0].id:null,examinationTypeId:exam.id,title:(v.examName+" "+suffix).slice(0,200),body,importSource:row.importSource,...(v.period?{importPeriod:v.period}:{})};
     }else if(type==="concern")fields={scope:{mode:v.catIds.length?"selected":"none",catIds:v.catIds},title:(v.title||v.name).slice(0,200),body,status:"unconfirmed",statusReason:"",lineSent:false,importSource:row.importSource};
     else fields={name:v.name.slice(0,200),memo:body,importSource:row.importSource};

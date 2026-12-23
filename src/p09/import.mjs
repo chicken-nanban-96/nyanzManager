@@ -111,17 +111,18 @@ function explicitCats(label,raw,aliases){
  return [...ids];
 }
 function examPeriod(line){
- const m=line.trim().normalize("NFKC").match(/^(\d{4})[\/.-](\d{1,2})[\/.-](\d{1,2})\s*[-~〜～–]\s*(\d{4})[\/.-](\d{1,2})[\/.-](\d{1,2})(?:\s*\([^)]*\))?$/);
+ const source=line.trim().normalize("NFKC").replace(/^#{1,6}\s+/,"");
+ const m=source.match(/^(\d{4})[\/.-](\d{1,2})[\/.-](\d{1,2})\s*[-~〜～–]\s*(\d{4})[\/.-](\d{1,2})[\/.-](\d{1,2})(?:\s*\([^)]*\))?$/);
  if(!m)return null;
  const day=(a,b,c)=>a+"-"+b.padStart(2,"0")+"-"+c.padStart(2,"0"),start=day(m[1],m[2],m[3]),end=day(m[4],m[5],m[6]);
- return validDate(start)&&validDate(end)&&start<=end?{value:null,precision:"range",period:{start,end},source:line.trim(),review:false}:{value:null,precision:"unknown",source:line.trim(),review:true};
+ return validDate(start)&&validDate(end)&&start<=end&&!/[?？]/.test(source)?{value:null,precision:"range",period:{start,end},source:line.trim(),review:false}:{value:null,precision:"unknown",source:line.trim(),review:true};
 }
 // A missing endpoint is a date boundary, not proof of an exact day or full period.
 // A plain date with an explicit parenthesized facility/annotation retains its
 // written day; uncertain dates and trailing arbitrary prose remain unclassified.
 function examinationDate(line){
  const period=examPeriod(line);if(period)return period;
- const source=line.trim().normalize("NFKC");
+ const source=line.trim().normalize("NFKC").replace(/^#{1,6}\s+/,"");
  if(/^(?:[-~〜～–]\s*\d{4}[\/.-]\d{1,2}[\/.-]\d{1,2}|\d{4}[\/.-]\d{1,2}[\/.-]\d{1,2}\s*[-~〜～–])/.test(source))return {value:null,precision:"unknown",source,review:true};
  const m=source.match(/^(\d{4})[\/.-](\d{1,2})[\/.-](\d{1,2})\s*\(([^()]+)\)$/);
  if(!m)return null;
@@ -156,7 +157,7 @@ function scanMarkdown({sourcePath,raw,inventory,excludedRanges=[],aliases={},sou
    // Explicit admission/discharge/death events with no test document are notes,
    // not evidence that a blood test took place on that date.
    const eventOnly=!attachments.length&&date?.precision==="day"&&chunk.split(/\r?\n/).slice(1).some(l=>/^(?:(?:[0-2]?\d:[0-5]\d|朝|午前|午後|夕方|夜)(?:[ \t　]*から)?[ \t　]*)?(?:入院|退院|永眠|逝去)(?:[ \t　]*(?:しました|した))?[。.]?[ \t　]*$/.test(l.trim()));
-   if(category?.kind==="examination"&&!eventOnly&&scoped.length===1&&date&&!date.review&&["day","range"].includes(date.precision))medicalPlan={kind:"examination",catId:scoped[0],examName:category.examName,date:date.precision==="day"?date.value:null,period:date.period??null,name:category.name};
+   if(category?.kind==="examination"&&!eventOnly&&scoped.length===1&&date&&!date.review&&["day","range"].includes(date.precision))medicalPlan={kind:"examination",catId:scoped[0],examName:category.examName,date:date.precision==="day"?date.value:date.period.end,period:date.period??null,name:category.name};
    else if(category?.kind==="concern"){const first=chunk.split(/\r?\n/).find(concernLine);if(first)medicalPlan={kind:"concern",name:category.name,title:first.trim().slice(0,100),catIds:scoped}}
    else if(category?.kind==="medicine"&&chunk.trim())medicalPlan={kind:"medicine",name:category.name};
    candidates.push({key:sourceHash+"-"+start+"-"+(start+chunk.length),sourcePath,start,end:start+chunk.length,raw:chunk,date,catIds:[...new Set(catIds)],explicitCatIds:scoped,weights,attachments,flags,kind:"unclassified",status:"review",...(medicalPlan?{medicalPlan}:{}),...(visitSection?{visitPlan:planVisitBlock(chunk,date,aliases)}:{})});
