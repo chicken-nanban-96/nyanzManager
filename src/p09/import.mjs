@@ -44,7 +44,16 @@ function locateAttachments(raw,sourcePath,inventory,baseOffset=0){
   const exact=path?inventory.items.filter(e=>e.path===path):[];
   found.push({offset:baseOffset+m.index,length:m[0].length,token:m[0],path,status:!path?"unsafe":exact.length===1?"found":"missing"});
  }
- return found;
+ // Apple Notes may export embedded scans/images as HTML-like tags rather than
+ // Markdown links. Do not invent a local path or silently lose these references.
+ // An HTML tag inside an already matched Markdown token is not a separate attachment.
+ for(const m of raw.matchAll(/<(?:img|attachment)\b[^>\r\n]*>/gi)){
+  if(found.some(a=>baseOffset+m.index<a.offset+a.length&&baseOffset+m.index+m[0].length>a.offset))continue;
+  const remote=/^<img\b/i.test(m[0])&&/\bsrc\s*=\s*["']https?:\/\//i.test(m[0]);
+  if(remote)continue;
+  found.push({offset:baseOffset+m.index,length:m[0].length,token:m[0],path:null,status:"missing"});
+ }
+ return found.sort((a,b)=>a.offset-b.offset);
 }
 // Resolve common Japanese name suffixes, refusing ambiguous aliases shared by multiple cats.
 function catAliases(name){const root=name.replace(/(?:ちゃん|さん|くん|君)$/,"");return [...new Set([name,root,...["ちゃん","さん","くん","君"].map(s=>root+s)].filter(Boolean))]}
@@ -123,7 +132,9 @@ function scanMarkdown({sourcePath,raw,inventory,excludedRanges=[],aliases={},sou
    const weights=[...chunk.matchAll(/(\d+(?:\.\d{1,3})?)\s*(?:kg|㎏)/gi)].map(m=>({grams:Math.round(Number(m[1])*1000),offset:start+m.index,original:m[0]})).filter(x=>Number.isSafeInteger(x.grams)&&x.grams>0);
    const attachments=locateAttachments(chunk,sourcePath,inventory,start);
    const flags=[];if(!date||date.review)flags.push("DATE_REVIEW");if(!catIds.length)flags.push("CAT_REVIEW");if(catIds.length>1&&weights.length)flags.push("WEIGHT_MAPPING_REVIEW");if(attachments.some(a=>a.status!=="found"))flags.push("ATTACHMENT_REVIEW");
-   if(/(?:!\[|\]\(|<img\b|<attachment\b)/i.test(chunk)&&!attachments.length)flags.push("LINK_REVIEW");
+   // Well-formed external Markdown links do not refer to local archive originals.
+   const remainder=chunk.replace(/!?\[[^\]\r\n]*\]\((<[^>\r\n]*>|[^)\r\n]+)\)/g,"").replace(/<(?:img|attachment)\b[^>\r\n]*>/gi,"");
+   if(/(?:!\[|\]\(|<img\b|<attachment\b)/i.test(remainder)&&!attachments.length)flags.push("LINK_REVIEW");
    const scoped=explicitCats(category?.name||sourceTitle,category?.kind==="examination"?chunk:"",aliases);
    let medicalPlan=null;
    if(category?.kind==="examination"&&scoped.length===1&&date&&!date.review&&["day","range"].includes(date.precision))medicalPlan={kind:"examination",catId:scoped[0],examName:category.examName,date:date.precision==="day"?date.value:null,period:date.period??null,name:category.name};

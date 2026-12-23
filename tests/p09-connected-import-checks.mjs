@@ -84,6 +84,12 @@ try{
   const note=d.get("note",m.list().candidates[0].recordId);assert.equal(d.body(note),raw.replace("![不足](missing.pdf)","![不足](missing.pdf) 【元のメモに添付あり・原本未取得】"));assert.equal(note.attachments.length,1);assert.equal(Buffer.from(d.media.bytes(note.attachments[0].attachmentId)).toString(),"%PDF-mixed");
   assert.equal((await m.load(file("mixed.zip",a))).ok,true);const before=sent.length;assert.equal((await m.commitAll({confirmed:true})).code,"IMPORT_INCOMPLETE");assert.equal(m.list().candidates[0].recordId,note.id);assert.equal(sent.slice(before).filter(r=>["record.create","media.begin","media.chunk"].includes(r.action)).length,0);
  });
+ await test("HTML形式の原本未取得を通常添付と共に表示・外部リンクは対象外",async()=>{
+  const m=createConnectedImport(d),raw='![原本](good.pdf)\n<attachment id="scan" />\n[病院](https://example.invalid/)',a=zip([{path:"html-scan.md",raw},{path:"external-link.md",raw:"[病院](https://example.invalid/)"},{path:"good.pdf",raw:"%PDF-html",method:0}]);
+  assert.equal((await m.load(file("html-scan.zip",a))).ok,true);const z=await m.commitAll({confirmed:true});assert.equal(z.code,"IMPORT_INCOMPLETE");assert.equal(z.data.imported,2);assert.equal(z.data.attachmentsPending,1);
+  const row=m.list().candidates.find(r=>r.sourcePath==="html-scan.md"),note=d.get("note",row.recordId);assert.equal(note.attachments.length,1);assert.equal(d.body(note),raw.replace('<attachment id="scan" />','<attachment id="scan" /> 【元のメモに添付あり・原本未取得】'));
+  const ext=m.list().candidates.find(r=>r.sourcePath==="external-link.md");assert.equal(ext.requiresTextOnly,false);
+ });
  await test("一括登録の不明結果で停止し後続を送信しない",async()=>{
   let calls=0;const fake={mode:"CONNECTED_SYNTHETIC_ONLY",actor:"fixture-admin",state:()=>({phase:"ready"}),list:()=>[],save:async()=>{calls++;return {ok:false,code:"OUTCOME_UNKNOWN"}}};
   const m=createConnectedImport(fake);assert.equal((await m.load(file("unknown.md",enc(raw+"# 2026/12/23 架空\n本文\n")))).ok,true);
