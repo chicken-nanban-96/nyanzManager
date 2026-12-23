@@ -59,13 +59,15 @@ function locateAttachments(raw,sourcePath,inventory,baseOffset=0){
 function catAliases(name){const root=name.replace(/(?:ちゃん|さん|くん|君)$/,"");return [...new Set([name,root,...["ちゃん","さん","くん","君"].map(s=>root+s)].filter(Boolean))]}
 // Exact cat headings and explicit regular-care values only. Unknown prose remains common text.
 const visitHeading=/^#{1,6}[ \t　]+[▼●・]?[ \t　]*(?:診察[メめ][モも]|通院記録|診療記録)[ \t　]*\r?$/m;
+const regularVisitValues={"爪切り":"爪切り","爪きり":"爪切り","肛門腺":"肛門腺絞り","肛門腺絞り":"肛門腺絞り","肛門腺しぼり":"肛門腺絞り","肛門腺搾り":"肛門腺絞り","耳掃除":"耳掃除","耳そうじ":"耳掃除","歯磨き":"歯磨き","歯みがき":"歯磨き"};
+const visitWeight=v=>{const m=v.match(/^(?:体重\s*[:=]?\s*)?(\d+(?:\.\d{1,3})?)\s*kg$/i);return m&&Number(m[1])>0?Math.round(Number(m[1])*1000):null};
+const visitRegular=v=>{const m=v.match(/^レギュラー(?:チェック)?\s*[=:]\s*(.+)$/);return m?{matched:true,value:Object.hasOwn(regularVisitValues,m[1].trim())?regularVisitValues[m[1].trim()]:null}:{matched:false,value:null}};
 function planVisitBlock(raw,date,aliases){
  if(date?.precision!=="day"||date.review)return null;
  const names=new Map();
  for(const [name,id] of Object.entries(aliases)){if(!ident(id)||!name)continue;for(const alias of catAliases(name)){if(!alias)continue;const key=alias.normalize("NFKC");if(!names.has(key))names.set(key,new Set());names.get(key).add(id)}}
  const rows=new Map(),commonRanges=[];let current=null,offset=0;
  const add=(ranges,start,end)=>{const prev=ranges.at(-1);if(prev&&prev.end===start)prev.end=end;else ranges.push({start,end})};
- const regular={"爪切り":"爪切り","爪きり":"爪切り","肛門腺":"肛門腺絞り","肛門腺絞り":"肛門腺絞り","肛門腺しぼり":"肛門腺絞り","肛門腺搾り":"肛門腺絞り","耳掃除":"耳掃除","耳そうじ":"耳掃除","歯磨き":"歯磨き","歯みがき":"歯磨き"};
  for(const line of raw.match(/[^\n]*\n|[^\n]+$/g)||[]){
   const v=line.trim().normalize("NFKC"),indented=/^[ \t　]/.test(line),inline=!indented?v.match(/^(.+?)[ \t]+(\d+(?:\.\d{1,3})?)\s*kg$/i):null,idSet=!indented?names.get(inline?inline[1].trim():v.replace(/[：:]$/,"")):null;
   if(idSet?.size===1){const catId=[...idSet][0];if(!rows.has(catId))rows.set(catId,{catId,ranges:[],weights:new Set(),regular:new Set()});current=rows.get(catId);if(inline&&Number(inline[2])>0)current.weights.add(Math.round(Number(inline[2])*1000))}
@@ -74,9 +76,8 @@ function planVisitBlock(raw,date,aliases){
   else if(idSet&&idSet.size>1)current=null;
   add(current?current.ranges:commonRanges,offset,offset+line.length);
   if(current){
-   const care=v.match(/^レギュラー\s*[=：:]\s*(.+)$/);
-   if(care)current.regular.add(Object.hasOwn(regular,care[1].trim())?regular[care[1].trim()]:null);
-   const w=v.match(/^(\d+(?:\.\d{1,3})?)\s*kg$/i);if(w&&Number(w[1])>0)current.weights.add(Math.round(Number(w[1])*1000));
+   const care=visitRegular(v);if(care.matched)current.regular.add(care.value);
+   const w=visitWeight(v);if(w!==null)current.weights.add(w);
   }
   offset+=line.length;
  }
@@ -95,6 +96,7 @@ function visitBodyRanges(raw,plan,aliases){
    if(cat){
     const m=v.match(/^(.+?)[ \t]+(\d+(?:\.\d{1,3})?)\s*kg$/i),name=m?m[1].trim():v.replace(/[:：]$/,""),ids=names.get(name);
     omit=ids?.size===1&&ids.has(cat.catId)&&!(/^[ \t　]/.test(line))&&(!m||cat.weightGrams===Math.round(Number(m[2])*1000));
+    const w=visitWeight(v),care=visitRegular(v);if(w!==null&&cat.weightGrams===w||care.matched&&care.value!==null&&cat.regularCheck===care.value)omit=true;
    }else if(at===0){const d=dateCandidate(line,true);omit=!!d&&!d.review&&d.value===plan.date&&/^(?:#{1,6}\s+)?\d{4}[\/-]\d{1,2}[\/-]\d{1,2}$/.test(v)}
    if(!omit){
     // One indentation level in the source denoted the cat's section. Keep

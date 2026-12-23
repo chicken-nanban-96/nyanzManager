@@ -37,6 +37,7 @@ function importChecks(path,inventory,scan,make){
  test("再開時に同じ操作ID",()=>{const s=setup(),k=s.c[1].key;s.j.review(s.id,k,decision);const a=s.j.prepare(s.id,[k]),b=s.j.prepare(s.id,[k]);return a.data[0].operationId===b.data[0].operationId});
  test("取り込み完了の冪等確認",()=>{const s=setup(),k=s.c[1].key;s.j.review(s.id,k,decision);const p=s.j.prepare(s.id,[k]).data[0];return s.j.acknowledge(s.id,k,p.operationId,"record1").ok&&s.j.acknowledge(s.id,k,p.operationId,"record1").ok&&s.j.acknowledge(s.id,k,p.operationId,"record2").code==="OPERATION_MISMATCH"});
  test("同じ登録先への二重確認拒否",()=>{const s=setup(),keys=s.c.slice(0,2).map(c=>c.key);for(const k of keys)s.j.review(s.id,k,decision);const p=s.j.prepare(s.id,keys).data;s.j.acknowledge(s.id,keys[0],p[0].operationId,"record1");return s.j.acknowledge(s.id,keys[1],p[1].operationId,"record1").code==="DUPLICATE_DESTINATION"});
+ test("体重とレギュラーの転記済み単独行だけを除去、曖昧な値と診療文は保持",()=>{const r="## ▼診察めも\n2026/12/01\nソラ\n　体重：4.25kg\n　レギュラーチェック：耳そうじ\n　4.25kgを目安にする\n　耳掃除のあとに診察\nムギ\n　5.1kg\n　5.2kg\n　レギュラー＝爪切り\n　レギュラー＝歯磨き\n",cs=parse({raw:r,visitSource:true}).data.candidates,c=cs.find(x=>x.visitPlan),v=c.visitPlan,body=x=>x.ranges.map(a=>c.raw.slice(a.start,a.end)).join("");return cs.map(x=>x.raw).join("")===r&&v.cats[0].weightGrams===4250&&v.cats[0].regularCheck==="耳掃除"&&body(v.cats[0])==="4.25kgを目安にする\n耳掃除のあとに診察\n"&&v.cats[1].weightGrams===null&&v.cats[1].regularCheck===null&&body(v.cats[1]).includes("5.1kg\n5.2kg")&&body(v.cats[1]).includes("レギュラー＝爪切り\nレギュラー＝歯磨き")});
  return out;
 }
 export {importChecks};
