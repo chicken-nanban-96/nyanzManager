@@ -21,7 +21,7 @@ function p03gServer_(d,{http=false}={}){
   if(http&&(!p03gHttpEnabled_(p)||p.get("P03G_INIT")!=="COMPLETE"))throw Error("DISABLED");
   return fn();
  })};
- return createP03gServer_({mode:"SYNTHETIC_ONLY",authPolicy:"GOOGLE_BOUND",reuseParts:true,compact:true,deferMedia:true,cacheAuth:true,cacheHead:true,deltaViews:true,...p03gCapacityProfile_(p),storageQuota:d.storageQuota,backupControl:action=>p03gBackupControl_(d,action),port,hash:d.hash,hashBytes:d.hashBytes,byteSize:d.byteSize,uuid:d.uuid,now:d.nowMs,authEnv:{config,hash:d.sessionHash,equal:(a,b)=>{if(typeof a!=="string"||typeof b!=="string"||a.length!==b.length)return false;let n=0;for(let i=0;i<a.length;i++)n|=a.charCodeAt(i)^b.charCodeAt(i);return n===0},derive:x=>d.derive(x,config.seed),exchange:(code,verifier)=>p03gDirectExchange_({fetch:d.fetch,decode:d.decode},config,code,verifier)}});
+ return createP03gServer_({mode:"SYNTHETIC_ONLY",authPolicy:"GOOGLE_BOUND",reuseParts:true,compact:true,deferMedia:true,cacheAuth:true,cacheHead:true,deltaViews:true,...p03gCapacityProfile_(p),storageQuota:d.storageQuota,backupControl:(action,payload)=>p03gBackupControl_(d,action,payload),port,hash:d.hash,hashBytes:d.hashBytes,byteSize:d.byteSize,uuid:d.uuid,now:d.nowMs,authEnv:{config,hash:d.sessionHash,equal:(a,b)=>{if(typeof a!=="string"||typeof b!=="string"||a.length!==b.length)return false;let n=0;for(let i=0;i<a.length;i++)n|=a.charCodeAt(i)^b.charCodeAt(i);return n===0},derive:x=>d.derive(x,config.seed),exchange:(code,verifier)=>p03gDirectExchange_({fetch:d.fetch,decode:d.decode},config,code,verifier)}});
 }
 function p03gInitialize_(d){
  const p=d.properties,port=createDrivePort(d),gmail=x=>typeof x==="string"&&x.length<=254&&/^[a-z0-9._+%-]+@gmail\.com$/.test(x);
@@ -83,8 +83,29 @@ function p03gReadBackupStatus_(p){
 }
 // Called inside the already-authorized request lock. A request only records
 // intent; it never runs a Drive backup synchronously or exposes root IDs.
-function p03gBackupControl_(d,action){
+// Only called under the live port's physical request lock. The archive adapter
+// reuses that lock, verifies its own private root, and exposes read methods only.
+function p03gRestoreRead_(d){
+ const p=d.properties,archiveId=p.get("P03G_BACKUP_ROOT_ID"),port=createDrivePort({...d,rootId:archiveId,keyPrefix:"P03G_BACKUP_",expectedRootName:"NyanzManager-P03g-Backup-SYNTHETIC",filePrefix:"p03g-backup-",lock:{tryLock:()=>true,releaseLock:()=>{}}});
+ const archivePort={withLock:port.withLock,readHead:port.readHead,getBlob:port.getBlob};
+ return createP03gBackup_({mode:"SYNTHETIC_ONLY",sourceId:d.rootId,archiveId,archivePort,emptyArchive:()=>false,hash:d.hash,hashBytes:d.hashBytes,byteSize:d.byteSize,detectMedia:p03gDetectMedia_,...p03gCapacityProfile_(p)});
+}
+function p03gBackupControl_(d,action,payload){
  const p=d.properties,configured=p03gBackupConfigured_(d);
+ if(["restoreList","restorePreview","restorePlan"].includes(action)){
+  if(!configured)return {ok:false,code:"BACKUP_NOT_CONFIGURED"};
+  try{
+   const backup=p03gRestoreRead_(d);
+   if(action==="restoreList")return backup.restoreCatalogue({offset:payload.offset,limit:payload.limit,expectedGeneration:payload.generation});
+   const preview=backup.restorePreview(payload.selection,payload.generation);
+   if(!preview.ok||action==="restorePreview")return preview;
+   // A saved plan is only a request. It never enables HTTP restore or selects a root.
+   const plan={schema:1,backupGeneration:payload.generation,selection:payload.selection,requestedAt:d.nowMs()};
+   const raw=JSON.stringify(plan);if(d.byteSize(raw)>8000)return {ok:false,code:"SIZE_LIMIT"};
+   const prior=p.get("P03G_RESTORE_PLAN");if(prior!==null){const old=JSON.parse(prior);if(old.backupGeneration===plan.backupGeneration&&JSON.stringify(old.selection)===JSON.stringify(plan.selection))return {ok:true,code:"OK",data:{...preview.data,requestedAt:old.requestedAt}};return {ok:false,code:"RESTORE_PLAN_EXISTS"}}
+   p.set("P03G_RESTORE_PLAN",raw);return {ok:true,code:"OK",data:{...preview.data,requestedAt:plan.requestedAt}};
+  }catch{return {ok:false,code:"MAINTENANCE"}}
+ }
  if(action==="request"){
   if(!configured)return {ok:false,code:"BACKUP_NOT_CONFIGURED"};
   if(p03gReadBackupStatus_(p).requestedAt===null)p.set("P03G_BACKUP_REQUEST_AT",String(d.nowMs()));
@@ -131,9 +152,12 @@ function p03gRestoreStep_(d){
   const destinationPort=createDrivePort({...d,rootId:destinationId,keyPrefix:"P03G_RESTORE_",expectedRootName:"NyanzManager-P03g-Restore-SYNTHETIC",filePrefix:"p03g-restore-"});
   const dest=createP03gJournal_({...cfg,...p03gCapacityProfile_(p),backend:destinationPort,compact:true,reuseParts:true,deferMedia:true});
   const backup=createP03gBackup_({...cfg,sourceId:d.rootId,archiveId,archivePort,emptyArchive:()=>d.drive.empty(archiveId),now:()=>new Date(d.nowMs()).toISOString()});
-  const raw=p.get("P03G_RESTORE_SELECTION");if(raw!==null&&raw.length>8000)return {ok:false,code:"VALIDATION_ERROR"};
-  const selection=raw===null?null:JSON.parse(raw);if(raw!==null&&(!Array.isArray(selection)||!selection.length))return {ok:false,code:"VALIDATION_ERROR"};
-  const r=backup.restoreStep({destinationId,destinationJournal:dest,emptyDestination:()=>d.drive.empty(destinationId),selection});if(!r.ok)return r;return {ok:true,code:"OK",data:{complete:r.data.complete,progress:r.data.progress,total:r.data.total}};
+  const raw=p.get("P03G_RESTORE_SELECTION"),queued=p.get("P03G_RESTORE_PLAN");
+  if(raw!==null&&raw.length>8000||queued!==null&&queued.length>8000||raw!==null&&queued!==null)return {ok:false,code:"VALIDATION_ERROR"};
+  let selection=raw===null?null:JSON.parse(raw),expectedBackupGeneration=null;
+  if(raw!==null&&(!Array.isArray(selection)||!selection.length))return {ok:false,code:"VALIDATION_ERROR"};
+  if(queued!==null){const q=JSON.parse(queued);if(!q||q.schema!==1||!Number.isSafeInteger(q.backupGeneration)||q.backupGeneration<0||!(q.selection===null||Array.isArray(q.selection)&&q.selection.length>0&&q.selection.length<=50&&q.selection.every(x=>typeof x==="string"&&/^[A-Za-z0-9_-]{1,100}$/.test(x))&&new Set(q.selection).size===q.selection.length))return {ok:false,code:"VALIDATION_ERROR"};selection=q.selection;expectedBackupGeneration=q.backupGeneration}
+  const r=backup.restoreStep({destinationId,destinationJournal:dest,emptyDestination:()=>d.drive.empty(destinationId),selection,expectedBackupGeneration});if(!r.ok)return r;return {ok:true,code:"OK",data:{complete:r.data.complete,progress:r.data.progress,total:r.data.total}};
  }catch{return {ok:false,code:"MAINTENANCE"}}
 }
 function runP03gRestoreStep(){const r=p03gRestoreStep_(p03gLiveDeps_());console.log(JSON.stringify(r));return r}

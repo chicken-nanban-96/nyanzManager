@@ -272,7 +272,7 @@ const M3=(()=>{
 // (login/revocation/logout) in any future server adapter; journal lock is separate.
 const plain=x=>!!x&&typeof x==="object"&&!Array.isArray(x),own=(x,k)=>Object.hasOwn(x,k),exact=(x,keys)=>plain(x)&&Object.keys(x).length===keys.length&&keys.every(k=>own(x,k));
 const id=x=>typeof x==="string"&&/^[A-Za-z0-9_-]{1,100}$/.test(x),revision=x=>Number.isSafeInteger(x)&&x>=0;
-const core=["cat","hospital","visit","chartNumber"],medical=["medicine","examinationType","appointmentPurpose","examination","concern","appointment","membership","examinationPlan","calendarEvent"],notes=["folder","tag","template","note"],types=[...core,...medical,...notes],actions=["record.list","record.get","record.page","record.searchPage","record.historyPage","record.create","record.update","settings.get","settings.update","operation.status","trash.list","trash.delete","trash.restore","relation.list","relation.link","relation.unlink","tags.get","tags.set","tags.merge","tags.remove","settings.mark","folder.remove","template.remove","concern.append","concern.editEntry","benefit.list","benefit.use","plan.createRecord","appointment.createVisit","notification.list","notification.settings.get","notification.settings.update","notification.settings.reset","notification.mark","notification.markAll","media.begin","media.chunk","media.finish","media.discard","media.info","media.read","media.thumbnail.get","media.thumbnail.put","storage.usage","backup.status","backup.request","conflict.list","conflict.get","draft.list","draft.get","draft.save","draft.remove","draft.submit","note.duplicate","record.move","settings.moveFavorite","settings.rememberSearch","cat.appearance","view.load"];
+const core=["cat","hospital","visit","chartNumber"],medical=["medicine","examinationType","appointmentPurpose","examination","concern","appointment","membership","examinationPlan","calendarEvent"],notes=["folder","tag","template","note"],types=[...core,...medical,...notes],actions=["record.list","record.get","record.page","record.searchPage","record.historyPage","record.create","record.update","settings.get","settings.update","operation.status","trash.list","trash.delete","trash.restore","relation.list","relation.link","relation.unlink","tags.get","tags.set","tags.merge","tags.remove","settings.mark","folder.remove","template.remove","concern.append","concern.editEntry","benefit.list","benefit.use","plan.createRecord","appointment.createVisit","notification.list","notification.settings.get","notification.settings.update","notification.settings.reset","notification.mark","notification.markAll","media.begin","media.chunk","media.finish","media.discard","media.info","media.read","media.thumbnail.get","media.thumbnail.put","storage.usage","backup.status","backup.request","backup.restoreList","backup.restorePreview","backup.restorePlan","conflict.list","conflict.get","draft.list","draft.get","draft.save","draft.remove","draft.submit","note.duplicate","record.move","settings.moveFavorite","settings.rememberSearch","cat.appearance","view.load"];
 const ok=data=>({ok:true,code:"OK",data}),no=code=>({ok:false,code});
 const clone=x=>JSON.parse(JSON.stringify(x));
 function safe(x,depth=0){if(depth>40)return false;if(x===null||typeof x==="boolean")return true;if(typeof x==="number")return Number.isFinite(x);if(typeof x==="string")return x.length<=262144;if(Array.isArray(x))return x.length<=10000&&x.every(v=>safe(v,depth+1));return plain(x)&&Object.keys(x).length<=1000&&Object.keys(x).every(k=>!["__proto__","prototype","constructor"].includes(k)&&safe(x[k],depth+1))}
@@ -322,6 +322,14 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
      if(!exact(p,["id"])||!id(p.id))return no("VALIDATION_ERROR");
      const matches=rows.filter(c=>c.id===p.id);if(matches.length!==1)return no("NOT_FOUND");
      const c=matches[0];return ok(clone({...describe(c),current:c.current,draft:c.draft}));
+    }
+    if(["backup.restoreList","backup.restorePreview","backup.restorePlan"].includes(r.action)){
+     if(u.role!=="admin")return no("FORBIDDEN");
+     if(typeof backupControl!=="function")return no("NOT_IMPLEMENTED");
+     const list=r.action==="backup.restoreList";
+     if(list){if(!exact(p,["offset","limit","generation"])||!revision(p.offset)||!revision(p.limit)||p.limit<1||p.limit>30||!(p.generation===null||revision(p.generation)))return no("VALIDATION_ERROR")}
+     else if(!exact(p,["selection","generation"])||!revision(p.generation)||!(p.selection===null||Array.isArray(p.selection)&&p.selection.length>=1&&p.selection.length<=50&&p.selection.every(id)&&new Set(p.selection).size===p.selection.length))return no("VALIDATION_ERROR");
+     return backupControl(list?"restoreList":r.action==="backup.restorePreview"?"restorePreview":"restorePlan",p);
     }
     if(r.action==="backup.status"||r.action==="backup.request"){
      if(!exact(p,[]))return no("VALIDATION_ERROR");
@@ -1955,9 +1963,25 @@ function createIndependentBackup({mode,sourceId,archiveId,archivePort,emptyArchi
   return {snapshot:s,media,selected:[...wanted],dependencies:[...wanted].filter(v=>!selection.includes(v))};
  }
  function previewSelection(selection){return guard(()=>{const x=loadIndex(),p=selectSnapshot(x,selection);return ok({selected:p.selected,dependencies:p.dependencies,originals:p.media.length,originalBytes:p.media.reduce((n,m)=>n+m.size,0),sourceGeneration:x.manifest.sourceGeneration})})}
- function restoreStep({destinationId,destinationJournal,emptyDestination,selection=null}){
+ // Read-only catalogue of a verified backup, excluding private inputs and internal rows.
+ function restoreCatalogue({offset=0,limit=30,expectedGeneration=null}={}){
+  return guard(()=>{const x=loadIndex();if(expectedGeneration!==null&&expectedGeneration!==x.manifest.generation)return no("STALE_GENERATION");
+   if(!gen(offset)||!gen(limit)||limit<1||limit>30)return no("INVALID_REFERENCE");
+   const types=new Set(["cat","hospital","visit","chartNumber","examination","concern","appointment","membership","examinationPlan","calendarEvent","medicine","folder","tag","template","examinationType","appointmentPurpose"]);
+   const rows=[...Object.values(x.snapshot.domain.shards),...Object.values(x.snapshot.medical.records),...Object.values(x.snapshot.notes.records)].flat().filter(r=>types.has(r.type)).map(r=>({id:r.id,type:r.type,title:String(r.title||r.name||r.courseName||r.purposeText||r.typeNameSnapshot||r.hospitalNameSnapshot||r.type).slice(0,200),date:r.date?.value??r.scheduled?.date??r.plannedDate?.value??r.eventDate??"",deleted:!!r.deletedAt}));
+   rows.sort((a,b)=>String(b.date).localeCompare(String(a.date))||a.type.localeCompare(b.type)||a.id.localeCompare(b.id));
+   const items=rows.slice(offset,offset+limit);return ok({backupGeneration:x.manifest.generation,sourceGeneration:x.manifest.sourceGeneration,createdAt:x.manifest.createdAt,total:rows.length,offset,nextOffset:offset+items.length<rows.length?offset+items.length:null,items});
+  })
+ }
+ function restorePreview(selection,expectedGeneration){
+  return guard(()=>{const x=loadIndex();if(expectedGeneration!==x.manifest.generation)return no("STALE_GENERATION");
+   const selected=selection===null?null:selectSnapshot(x,selection),media=selected?.media??x.media;
+   return ok({backupGeneration:x.manifest.generation,sourceGeneration:x.manifest.sourceGeneration,selected:selection===null?null:selection.length,dependencies:selected?.dependencies.length??null,originals:media.length,originalBytes:media.reduce((n,m)=>n+m.size,0)});
+  })
+ }
+ function restoreStep({destinationId,destinationJournal,emptyDestination,selection=null,expectedBackupGeneration=null}){
   if(!id(destinationId)||destinationId===sourceId||destinationId===archiveId||typeof destinationJournal?.initializeStep!=="function"||typeof emptyDestination!=="function")return no("UNSAFE_ROOT");
-  const r=guard(()=>{const x=loadIndex();return ok(selection===null?x:{...x,...selectSnapshot(x,selection)})});if(!r.ok)return r;const x=r.data,expected=x.media.map(cleanMeta);
+  const r=guard(()=>{const x=loadIndex();if(expectedBackupGeneration!==null&&x.manifest.generation!==expectedBackupGeneration)return no("STALE_GENERATION");return ok(selection===null?x:{...x,...selectSnapshot(x,selection)})});if(!r.ok)return r;const x=r.data,expected=x.media.map(cleanMeta);
   const plan=destinationJournal.initializeStep(x.snapshot,expected,null,{emptyDestination});if(!plan.ok||plan.data.complete||plan.data.next===null)return plan;
   const a=guard(()=>{const current=archivePort.readHead();if(JSON.stringify(current)!==JSON.stringify(x.head))return no("STALE_GENERATION");const m=x.media.find(m=>m.id===plan.data.next);return m?ok(readArchiveOriginal(m)):no("INTEGRITY_ERROR")});if(!a.ok)return a;
   return destinationJournal.initializeStep(x.snapshot,expected,a.data,{emptyDestination});
@@ -1970,7 +1994,7 @@ function createIndependentBackup({mode,sourceId,archiveId,archivePort,emptyArchi
   const restored=destinationJournal.readCurrent();if(!restored.ok)return no("OUTCOME_UNKNOWN");
   try{const h=validateData(restored.data.snapshot,restored.data.media);return h.snapshotHash===manifest.snapshotHash&&h.mediaHash===manifest.mediaHash?ok({sourceGeneration:manifest.sourceGeneration,originals:media.length,...h}):no("INTEGRITY_ERROR")}catch{return no("INTEGRITY_ERROR")}
  }
- return {capture,captureStep,verify,verifyIndex,verifyOriginal,restoreIsolated,restoreStep,previewSelection};
+ return {capture,captureStep,verify,verifyIndex,verifyOriginal,restoreIsolated,restoreStep,previewSelection,restoreCatalogue,restorePreview};
 }
 
 return {createIndependentBackup};
@@ -2074,7 +2098,7 @@ function p03gServer_(d,{http=false}={}){
   if(http&&(!p03gHttpEnabled_(p)||p.get("P03G_INIT")!=="COMPLETE"))throw Error("DISABLED");
   return fn();
  })};
- return createP03gServer_({mode:"SYNTHETIC_ONLY",authPolicy:"GOOGLE_BOUND",reuseParts:true,compact:true,deferMedia:true,cacheAuth:true,cacheHead:true,deltaViews:true,...p03gCapacityProfile_(p),storageQuota:d.storageQuota,backupControl:action=>p03gBackupControl_(d,action),port,hash:d.hash,hashBytes:d.hashBytes,byteSize:d.byteSize,uuid:d.uuid,now:d.nowMs,authEnv:{config,hash:d.sessionHash,equal:(a,b)=>{if(typeof a!=="string"||typeof b!=="string"||a.length!==b.length)return false;let n=0;for(let i=0;i<a.length;i++)n|=a.charCodeAt(i)^b.charCodeAt(i);return n===0},derive:x=>d.derive(x,config.seed),exchange:(code,verifier)=>p03gDirectExchange_({fetch:d.fetch,decode:d.decode},config,code,verifier)}});
+ return createP03gServer_({mode:"SYNTHETIC_ONLY",authPolicy:"GOOGLE_BOUND",reuseParts:true,compact:true,deferMedia:true,cacheAuth:true,cacheHead:true,deltaViews:true,...p03gCapacityProfile_(p),storageQuota:d.storageQuota,backupControl:(action,payload)=>p03gBackupControl_(d,action,payload),port,hash:d.hash,hashBytes:d.hashBytes,byteSize:d.byteSize,uuid:d.uuid,now:d.nowMs,authEnv:{config,hash:d.sessionHash,equal:(a,b)=>{if(typeof a!=="string"||typeof b!=="string"||a.length!==b.length)return false;let n=0;for(let i=0;i<a.length;i++)n|=a.charCodeAt(i)^b.charCodeAt(i);return n===0},derive:x=>d.derive(x,config.seed),exchange:(code,verifier)=>p03gDirectExchange_({fetch:d.fetch,decode:d.decode},config,code,verifier)}});
 }
 function p03gInitialize_(d){
  const p=d.properties,port=createDrivePort(d),gmail=x=>typeof x==="string"&&x.length<=254&&/^[a-z0-9._+%-]+@gmail\.com$/.test(x);
@@ -2136,8 +2160,29 @@ function p03gReadBackupStatus_(p){
 }
 // Called inside the already-authorized request lock. A request only records
 // intent; it never runs a Drive backup synchronously or exposes root IDs.
-function p03gBackupControl_(d,action){
+// Only called under the live port's physical request lock. The archive adapter
+// reuses that lock, verifies its own private root, and exposes read methods only.
+function p03gRestoreRead_(d){
+ const p=d.properties,archiveId=p.get("P03G_BACKUP_ROOT_ID"),port=createDrivePort({...d,rootId:archiveId,keyPrefix:"P03G_BACKUP_",expectedRootName:"NyanzManager-P03g-Backup-SYNTHETIC",filePrefix:"p03g-backup-",lock:{tryLock:()=>true,releaseLock:()=>{}}});
+ const archivePort={withLock:port.withLock,readHead:port.readHead,getBlob:port.getBlob};
+ return createP03gBackup_({mode:"SYNTHETIC_ONLY",sourceId:d.rootId,archiveId,archivePort,emptyArchive:()=>false,hash:d.hash,hashBytes:d.hashBytes,byteSize:d.byteSize,detectMedia:p03gDetectMedia_,...p03gCapacityProfile_(p)});
+}
+function p03gBackupControl_(d,action,payload){
  const p=d.properties,configured=p03gBackupConfigured_(d);
+ if(["restoreList","restorePreview","restorePlan"].includes(action)){
+  if(!configured)return {ok:false,code:"BACKUP_NOT_CONFIGURED"};
+  try{
+   const backup=p03gRestoreRead_(d);
+   if(action==="restoreList")return backup.restoreCatalogue({offset:payload.offset,limit:payload.limit,expectedGeneration:payload.generation});
+   const preview=backup.restorePreview(payload.selection,payload.generation);
+   if(!preview.ok||action==="restorePreview")return preview;
+   // A saved plan is only a request. It never enables HTTP restore or selects a root.
+   const plan={schema:1,backupGeneration:payload.generation,selection:payload.selection,requestedAt:d.nowMs()};
+   const raw=JSON.stringify(plan);if(d.byteSize(raw)>8000)return {ok:false,code:"SIZE_LIMIT"};
+   const prior=p.get("P03G_RESTORE_PLAN");if(prior!==null){const old=JSON.parse(prior);if(old.backupGeneration===plan.backupGeneration&&JSON.stringify(old.selection)===JSON.stringify(plan.selection))return {ok:true,code:"OK",data:{...preview.data,requestedAt:old.requestedAt}};return {ok:false,code:"RESTORE_PLAN_EXISTS"}}
+   p.set("P03G_RESTORE_PLAN",raw);return {ok:true,code:"OK",data:{...preview.data,requestedAt:plan.requestedAt}};
+  }catch{return {ok:false,code:"MAINTENANCE"}}
+ }
  if(action==="request"){
   if(!configured)return {ok:false,code:"BACKUP_NOT_CONFIGURED"};
   if(p03gReadBackupStatus_(p).requestedAt===null)p.set("P03G_BACKUP_REQUEST_AT",String(d.nowMs()));
@@ -2184,9 +2229,12 @@ function p03gRestoreStep_(d){
   const destinationPort=createDrivePort({...d,rootId:destinationId,keyPrefix:"P03G_RESTORE_",expectedRootName:"NyanzManager-P03g-Restore-SYNTHETIC",filePrefix:"p03g-restore-"});
   const dest=createP03gJournal_({...cfg,...p03gCapacityProfile_(p),backend:destinationPort,compact:true,reuseParts:true,deferMedia:true});
   const backup=createP03gBackup_({...cfg,sourceId:d.rootId,archiveId,archivePort,emptyArchive:()=>d.drive.empty(archiveId),now:()=>new Date(d.nowMs()).toISOString()});
-  const raw=p.get("P03G_RESTORE_SELECTION");if(raw!==null&&raw.length>8000)return {ok:false,code:"VALIDATION_ERROR"};
-  const selection=raw===null?null:JSON.parse(raw);if(raw!==null&&(!Array.isArray(selection)||!selection.length))return {ok:false,code:"VALIDATION_ERROR"};
-  const r=backup.restoreStep({destinationId,destinationJournal:dest,emptyDestination:()=>d.drive.empty(destinationId),selection});if(!r.ok)return r;return {ok:true,code:"OK",data:{complete:r.data.complete,progress:r.data.progress,total:r.data.total}};
+  const raw=p.get("P03G_RESTORE_SELECTION"),queued=p.get("P03G_RESTORE_PLAN");
+  if(raw!==null&&raw.length>8000||queued!==null&&queued.length>8000||raw!==null&&queued!==null)return {ok:false,code:"VALIDATION_ERROR"};
+  let selection=raw===null?null:JSON.parse(raw),expectedBackupGeneration=null;
+  if(raw!==null&&(!Array.isArray(selection)||!selection.length))return {ok:false,code:"VALIDATION_ERROR"};
+  if(queued!==null){const q=JSON.parse(queued);if(!q||q.schema!==1||!Number.isSafeInteger(q.backupGeneration)||q.backupGeneration<0||!(q.selection===null||Array.isArray(q.selection)&&q.selection.length>0&&q.selection.length<=50&&q.selection.every(x=>typeof x==="string"&&/^[A-Za-z0-9_-]{1,100}$/.test(x))&&new Set(q.selection).size===q.selection.length))return {ok:false,code:"VALIDATION_ERROR"};selection=q.selection;expectedBackupGeneration=q.backupGeneration}
+  const r=backup.restoreStep({destinationId,destinationJournal:dest,emptyDestination:()=>d.drive.empty(destinationId),selection,expectedBackupGeneration});if(!r.ok)return r;return {ok:true,code:"OK",data:{complete:r.data.complete,progress:r.data.progress,total:r.data.total}};
  }catch{return {ok:false,code:"MAINTENANCE"}}
 }
 function runP03gRestoreStep(){const r=p03gRestoreStep_(p03gLiveDeps_());console.log(JSON.stringify(r));return r}

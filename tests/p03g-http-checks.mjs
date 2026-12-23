@@ -37,6 +37,14 @@ test("バックアップ依頼と状態は認証済み・依頼は管理者の�
  const step1=backupStep(x.d);assert.equal(step1.ok,true,step1.code);assert.equal(step1.data.complete,false);assert.equal(x.call("backup.status",{},a).data.lastStep.complete,false);
  const step2=backupStep(x.d);assert.equal(step2.ok,true,step2.code);assert.equal(step2.data.complete,true);const status=x.call("backup.status",{},a).data;assert.equal(status.requestedAt,null);assert.equal(status.lastStep.complete,true);assert.equal(typeof status.lastCompleteAt,"number");assert.ok(!JSON.stringify(status).includes("p03g-backup-root"));
 });
+test("復元計画は検証済みバックアップ世代に固定・管理者のみ・HTTP書込なし",()=>{
+ const x=setup();assert.equal(initialize(x.d).ok,true);x.enable();const a=x.login().data.session,b=x.login("fixture.member@gmail.com","subject-b").data.session;
+ x.props.set("P03G_BACKUP_ENABLE","SYNTHETIC_ONLY");x.props.set("P03G_BACKUP_ROOT_ID","p03g-backup-root");assert.equal(backupStep(x.d).ok,true);assert.equal(backupStep(x.d).data.complete,true);
+ const before=x.files.size,q={offset:0,limit:30,generation:null},list=x.call("backup.restoreList",q,a);assert.equal(list.ok,true,list.code);assert.ok(list.data.total>0);assert.ok(!JSON.stringify(list.data).includes("operations"));assert.equal(x.call("backup.restoreList",q,b).code,"FORBIDDEN");
+ const p={selection:[list.data.items[0].id],generation:list.data.backupGeneration},preview=x.call("backup.restorePreview",p,a);assert.equal(preview.ok,true,preview.code);assert.equal(preview.data.selected,1);assert.equal(x.call("backup.restorePreview",{...p,generation:p.generation+1},a).code,"STALE_GENERATION");
+ assert.equal(x.call("backup.restorePlan",p,b).code,"FORBIDDEN");assert.equal(x.call("backup.restorePlan",p,a).ok,true);assert.equal(x.call("backup.restorePlan",p,a).ok,true);assert.equal(x.call("backup.restorePlan",{...p,selection:null},a).code,"RESTORE_PLAN_EXISTS");assert.equal(x.files.size,before);
+ assert.equal(x.props.get("P03G_HTTP_ENABLE"),"1");assert.equal(x.props.has("P03G_RESTORE_ENABLE"),false);assert.equal(restoreStep(x.d).code,"DISABLED");
+});
 test("所有者の定期通知は記録から生成・再実行で重複なし・HTTPから実行不可",()=>{const x=setup();assert.equal(initialize(x.d).ok,true);assert.equal(tick(x.d).code,"DISABLED");x.enable();const token=x.login().data.session;
  const z=tick(x.d);assert.equal(z.ok,true,z.code);assert.ok(Number.isInteger(z.data.created));assert.equal(tick(x.d).data.created,0);
  assert.equal(x.call("runP03gNotifications",{},token).code,"NOT_IMPLEMENTED");assert.equal(x.call("notification.run",{},token).code,"NOT_IMPLEMENTED");
