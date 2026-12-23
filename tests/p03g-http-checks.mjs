@@ -38,10 +38,11 @@ test("バックアップ依頼と状態は認証済み・依頼は管理者の�
  const x=setup();assert.equal(initialize(x.d).ok,true);x.enable();const a=x.login().data.session,b=x.login("fixture.member@gmail.com","subject-b").data.session;
  assert.equal(x.call("backup.status",{},a).data.configured,false);assert.equal(x.call("backup.request",{},a).code,"BACKUP_NOT_CONFIGURED");assert.equal(x.call("backup.request",{},b).code,"FORBIDDEN");
  x.props.set("P03G_BACKUP_ENABLE","SYNTHETIC_ONLY");x.props.set("P03G_BACKUP_ROOT_ID","p03g-backup-root");
+ assert.equal(x.call("backup.schedule",{schedule:"daily"},b).code,"FORBIDDEN");assert.equal(x.call("backup.schedule",{schedule:"bad"},a).code,"VALIDATION_ERROR");assert.equal(x.call("backup.schedule",{schedule:"off"},a).data.schedule,"off");assert.equal(x.call("backup.status",{},b).data.schedule,"off");
  const n=x.files.size,r=x.call("backup.request",{},a);assert.equal(r.ok,true,r.code);assert.equal(typeof r.data.requestedAt,"number");assert.equal(x.files.size,n);assert.equal(x.call("backup.request",{},a).data.requestedAt,r.data.requestedAt);
  assert.equal(x.call("backup.status",{},b).data.requestedAt,r.data.requestedAt);assert.equal(x.call("backup.status",{root:"bad"},a).code,"VALIDATION_ERROR");assert.equal(x.call("backup.status",{},"a".repeat(43)).code,"SESSION_EXPIRED");
  const step1=backupStep(x.d);assert.equal(step1.ok,true,step1.code);assert.equal(step1.data.complete,false);assert.equal(x.call("backup.status",{},a).data.lastStep.complete,false);
- const step2=backupStep(x.d);assert.equal(step2.ok,true,step2.code);assert.equal(step2.data.complete,true);const status=x.call("backup.status",{},a).data;assert.equal(status.requestedAt,null);assert.equal(status.lastStep.complete,true);assert.equal(typeof status.lastCompleteAt,"number");assert.ok(!JSON.stringify(status).includes("p03g-backup-root"));
+ const step2=backupStep(x.d);assert.equal(step2.ok,true,step2.code);assert.equal(step2.data.complete,true);const status=x.call("backup.status",{},a).data;assert.equal(status.requestedAt,null);assert.equal(status.lastStep.complete,true);assert.equal(typeof status.lastCompleteAt,"number");assert.equal(typeof status.lastCheckedAt,"number");assert.equal(status.history.length,1);assert.equal(status.history[0].backupGeneration,status.lastCompleteGeneration);assert.ok(!JSON.stringify(status).includes("p03g-backup-root"));
 });
 test("復元計画は検証済みバックアップ世代に固定・管理者のみ・HTTP書込なし",()=>{
  const x=setup();assert.equal(initialize(x.d).ok,true);x.enable();const a=x.login().data.session,b=x.login("fixture.member@gmail.com","subject-b").data.session;

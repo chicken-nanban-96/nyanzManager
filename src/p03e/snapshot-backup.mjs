@@ -86,7 +86,7 @@ function createIndependentBackup({mode,sourceId,archiveId,archivePort,emptyArchi
    let p=stage===null?null:readLarge(stage.manifest);
    if(p&&(!exact(p,["schemaVersion","sourceId","sourceGeneration","snapshotHash","mediaHash","previous","parts","expected","completed","createdAt"])||p.schemaVersion!==1||p.sourceId!==sourceId||!gen(p.sourceGeneration)||!digest(p.snapshotHash)||!digest(p.mediaHash)||!plain(p.parts)||!Array.isArray(p.expected)||!Array.isArray(p.completed)||p.completed.length>p.expected.length||!Number.isFinite(Date.parse(p.createdAt))))fail("INTEGRITY_ERROR");
    if(p&&p.sourceGeneration>generation)fail("STALE_GENERATION");
-   if(!p||p.sourceGeneration!==generation||JSON.stringify(p.previous)!==JSON.stringify(oldHead?.manifest??null)){
+   if(!p||JSON.stringify(p.previous)!==JSON.stringify(oldHead?.manifest??null)){
     if(!old&&!stage&&emptyArchive()!==true)fail("ROOT_NOT_EMPTY");
     const parts={};for(const k of ["domain","medical","notes","notifications",...(s.drafts?["drafts"]:[])])parts[k]=putLarge({kind:k,state:s[k]});
     p={schemaVersion:1,sourceId,sourceGeneration:generation,...h,previous:oldHead?.manifest??null,parts,expected,completed:[],createdAt:now()};
@@ -94,29 +94,36 @@ function createIndependentBackup({mode,sourceId,archiveId,archivePort,emptyArchi
     if(JSON.stringify(archivePort.readStageHead())!==JSON.stringify(checkpoint))fail("OUTCOME_UNKNOWN");
     return ok({complete:false,checkpoint,progress:0,total:expected.length,initialized:true});
    }
-   if(p.snapshotHash!==h.snapshotHash||p.mediaHash!==h.mediaHash||JSON.stringify(p.expected)!==JSON.stringify(expected))fail("SOURCE_MISMATCH");
-   for(const [i,a] of p.completed.entries()){checkEntry(a);if(JSON.stringify(cleanMeta(a))!==JSON.stringify(expected[i]))fail("INTEGRITY_ERROR")}
-   if(p.completed.length===expected.length){
-    const manifest={schemaVersion:1,sourceId,generation:(oldHead?.generation??-1)+1,sourceGeneration:generation,createdAt:p.createdAt,...h,parts:p.parts,media:p.completed,previous:p.previous};
+   // A running backup is pinned to its initial record snapshot. Subsequent
+   // writes must not reset progress. Originals have immutable IDs and hashes.
+   const pinned={schemaVersion:2,mode:s.mode};for(const [k,ref] of Object.entries(p.parts)){const part=readLarge(ref);if(part.kind!==k)fail("INTEGRITY_ERROR");pinned[k]=part.state}
+   const pinnedHash=checkIndex(pinned,p.expected);
+   if(p.snapshotHash!==pinnedHash.snapshotHash||p.mediaHash!==pinnedHash.mediaHash)fail("SOURCE_MISMATCH");
+   if(p.sourceGeneration===generation&&(p.snapshotHash!==h.snapshotHash||p.mediaHash!==h.mediaHash||JSON.stringify(p.expected)!==JSON.stringify(expected)))fail("SOURCE_MISMATCH");
+   const currentById=new Map(expected.map(x=>[x.id,x]));
+   if(p.expected.some(x=>JSON.stringify(currentById.get(x.id))!==JSON.stringify(x)))fail("SOURCE_MISMATCH");
+   for(const [i,a] of p.completed.entries()){checkEntry(a);if(JSON.stringify(cleanMeta(a))!==JSON.stringify(p.expected[i]))fail("INTEGRITY_ERROR")}
+   if(p.completed.length===p.expected.length){
+    const manifest={schemaVersion:1,sourceId,generation:(oldHead?.generation??-1)+1,sourceGeneration:p.sourceGeneration,createdAt:p.createdAt,...pinnedHash,parts:p.parts,media:p.completed,previous:p.previous};
     const head={generation:manifest.generation,manifest:putLarge(manifest)};
     try{archivePort.writeHead(head)}catch{if(JSON.stringify(archivePort.readHead())!==JSON.stringify(head))return no("OUTCOME_UNKNOWN")}
     if(JSON.stringify(archivePort.readHead())!==JSON.stringify(head))return no("OUTCOME_UNKNOWN");
     return ok({complete:true,...summary(loadIndex())});
    }
-   const a=expected[p.completed.length],prior=old?.media.find(x=>x.id===a.id);
-   return ok({complete:false,checkpoint:stage,next:a,prior:prior&&JSON.stringify(cleanMeta(prior))===JSON.stringify(a)?prior:null,progress:p.completed.length,total:expected.length});
+   const a=p.expected[p.completed.length],prior=old?.media.find(x=>x.id===a.id);
+   return ok({complete:false,checkpoint:stage,next:a,prior:prior&&JSON.stringify(cleanMeta(prior))===JSON.stringify(a)?prior:null,progress:p.completed.length,total:p.expected.length,sourceGeneration:p.sourceGeneration});
   });
   if(!plan.ok||plan.data.complete||plan.data.initialized)return plan;
   const q=plan.data;let original=null;
   if(!q.prior){const r=sourceJournal.readOriginal(q.next.id,generation);if(!r.ok)return r;original=r.data;if(JSON.stringify(mediaMeta(original))!==JSON.stringify(q.next))return no("SOURCE_MISMATCH")}
   return guard(()=>{
    if(JSON.stringify(archivePort.readStageHead())!==JSON.stringify(q.checkpoint))return no("STALE_GENERATION");
-   const p=readLarge(q.checkpoint.manifest);if(p.sourceGeneration!==generation||p.completed.length!==q.progress)return no("STALE_GENERATION");
+   const p=readLarge(q.checkpoint.manifest);if(p.sourceGeneration!==q.sourceGeneration||p.completed.length!==q.progress)return no("STALE_GENERATION");
    let entry=q.prior;
    if(entry){readArchiveOriginal(entry)}else{const chunks=[];for(let offset=0;offset<original.bytes.length;offset+=chunk)chunks.push(put({id:original.id,offset,hex:hex(original.bytes.subarray(offset,offset+chunk))}));entry={...q.next,chunks};readArchiveOriginal(entry)}
    p.completed.push(entry);const checkpoint={generation:q.checkpoint.generation+1,manifest:putLarge(p)};archivePort.writeStageHead(checkpoint);
    if(JSON.stringify(archivePort.readStageHead())!==JSON.stringify(checkpoint))return no("OUTCOME_UNKNOWN");
-   return ok({complete:false,sourceGeneration:generation,progress:p.completed.length,total:p.expected.length});
+   return ok({complete:false,sourceGeneration:p.sourceGeneration,progress:p.completed.length,total:p.expected.length});
   });
  }
  function verifyIndex(){return guard(()=>ok(summary(loadIndex())))}

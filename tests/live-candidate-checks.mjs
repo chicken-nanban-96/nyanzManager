@@ -67,3 +67,10 @@ const id=upload.data.id;assert.equal(call("media.chunk",{id,offset:0,hex:"ffd8ff
 const hospital=call("record.create",{operationId:"live-hospital-media",type:"hospital",fields:{name:"架空病院",isPrimary:false,primaryDoctorName:"",memo:{value:{editorSchemaVersion:1,doc:{type:"doc",content:[{type:"paragraph",content:[{type:"attachment",attrs:{useId:"live-use"}}]}]}},attachments:[{id:"live-use",attachmentId:id,placement:"inline",displayMode:"card",previewSize:"medium"}]}}},token);
 assert.equal(hospital.ok,true,hospital.code);assert.equal(call("media.info",{id},b.data.session).data.size,6);assert.equal(call("media.read",{id,offset:0,length:6},b.data.session).data.hex,"ffd8ff00ffd9");assert.equal(props.has("P03L_STAGE_HEAD"),true);
 console.log("Live candidate: failed HEAD write, idempotent retry, stale update and hospital media readback passed.");
+
+const due=new Function(body+"\nreturn liveBackupDue_;")(),now=Date.now(),baseStatus={requestedAt:null,schedule:"weekly",lastStep:null,lastCheckedAt:now};
+assert.equal(due(baseStatus,now),false);assert.equal(due({...baseStatus,lastCheckedAt:null},now),true);
+assert.equal(due({...baseStatus,lastCheckedAt:now-7*86400000},now),true);assert.equal(due({...baseStatus,schedule:"off",lastCheckedAt:null},now),false);
+assert.equal(due({...baseStatus,schedule:"off",requestedAt:now},now),true);assert.equal(due({...baseStatus,lastStep:{at:now,code:"OK",complete:false}},now),true);
+assert.equal(due({...baseStatus,lastStep:{at:now,code:"BUSY",complete:false},lastCheckedAt:null},now),false);
+console.log("Live candidate: owner schedule due checks passed.");
