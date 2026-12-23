@@ -21,7 +21,7 @@ function p03gServer_(d,{http=false}={}){
   if(http&&(!p03gHttpEnabled_(p)||p.get("P03G_INIT")!=="COMPLETE"))throw Error("DISABLED");
   return fn();
  })};
- return createP03gServer_({mode:"SYNTHETIC_ONLY",authPolicy:"GOOGLE_BOUND",reuseParts:true,compact:true,deferMedia:true,cacheAuth:true,cacheHead:true,deltaViews:true,...p03gCapacityProfile_(p),storageQuota:d.storageQuota,port,hash:d.hash,hashBytes:d.hashBytes,byteSize:d.byteSize,uuid:d.uuid,now:d.nowMs,authEnv:{config,hash:d.sessionHash,equal:(a,b)=>{if(typeof a!=="string"||typeof b!=="string"||a.length!==b.length)return false;let n=0;for(let i=0;i<a.length;i++)n|=a.charCodeAt(i)^b.charCodeAt(i);return n===0},derive:x=>d.derive(x,config.seed),exchange:(code,verifier)=>p03gDirectExchange_({fetch:d.fetch,decode:d.decode},config,code,verifier)}});
+ return createP03gServer_({mode:"SYNTHETIC_ONLY",authPolicy:"GOOGLE_BOUND",reuseParts:true,compact:true,deferMedia:true,cacheAuth:true,cacheHead:true,deltaViews:true,...p03gCapacityProfile_(p),storageQuota:d.storageQuota,backupControl:action=>p03gBackupControl_(d,action),port,hash:d.hash,hashBytes:d.hashBytes,byteSize:d.byteSize,uuid:d.uuid,now:d.nowMs,authEnv:{config,hash:d.sessionHash,equal:(a,b)=>{if(typeof a!=="string"||typeof b!=="string"||a.length!==b.length)return false;let n=0;for(let i=0;i<a.length;i++)n|=a.charCodeAt(i)^b.charCodeAt(i);return n===0},derive:x=>d.derive(x,config.seed),exchange:(code,verifier)=>p03gDirectExchange_({fetch:d.fetch,decode:d.decode},config,code,verifier)}});
 }
 function p03gInitialize_(d){
  const p=d.properties,port=createDrivePort(d),gmail=x=>typeof x==="string"&&x.length<=254&&/^[a-z0-9._+%-]+@gmail\.com$/.test(x);
@@ -70,7 +70,28 @@ function p03gNotificationTick_(d){
 function runP03gNotifications(){const r=p03gNotificationTick_(p03gLiveDeps_());console.log(JSON.stringify(r));return r}
 // Separate private archive, never the live data root. Owner supplies the root
 // and enables the job only after a synthetic test. One step per invocation.
-function p03gBackupStep_(d){
+function p03gBackupConfigured_(d){
+ const p=d.properties,id=p.get("P03G_BACKUP_ROOT_ID");
+ return p.get("P03G_BACKUP_ENABLE")==="SYNTHETIC_ONLY"&&typeof id==="string"&&/^[A-Za-z0-9_-]{1,100}$/.test(id)&&id!==d.rootId;
+}
+function p03gReadBackupStatus_(p){
+ const int=x=>Number.isSafeInteger(x)&&x>=0?x:null;
+ let raw={};try{raw=JSON.parse(p.get("P03G_BACKUP_STATUS")||"{}")||{}}catch{}
+ const last=raw.lastStep,step=last&&int(last.at)!==null&&/^[A-Z][A-Z0-9_]{1,70}$/.test(last.code||"")?{at:last.at,code:last.code,complete:last.complete===true,progress:int(last.progress),total:int(last.total),sourceGeneration:int(last.sourceGeneration),backupGeneration:int(last.backupGeneration)}:null;
+ const queued=p.get("P03G_BACKUP_REQUEST_AT"),requestedAt=queued!==null&&/^\d{1,16}$/.test(queued)?int(Number(queued)):null;
+ return {requestedAt,lastStep:step,lastCompleteAt:int(raw.lastCompleteAt),lastCompleteGeneration:int(raw.lastCompleteGeneration)};
+}
+// Called inside the already-authorized request lock. A request only records
+// intent; it never runs a Drive backup synchronously or exposes root IDs.
+function p03gBackupControl_(d,action){
+ const p=d.properties,configured=p03gBackupConfigured_(d);
+ if(action==="request"){
+  if(!configured)return {ok:false,code:"BACKUP_NOT_CONFIGURED"};
+  if(p03gReadBackupStatus_(p).requestedAt===null)p.set("P03G_BACKUP_REQUEST_AT",String(d.nowMs()));
+ }else if(action!=="status")return {ok:false,code:"VALIDATION_ERROR"};
+ return {ok:true,code:"OK",data:{configured,...p03gReadBackupStatus_(p)}};
+}
+function p03gBackupStepInternal_(d){
  const p=d.properties,archiveId=p.get("P03G_BACKUP_ROOT_ID");
  if(p.get("P03G_ENABLE")!=="SYNTHETIC_ONLY"||p.get("P03G_INIT")!=="COMPLETE"||!p03gHttpEnabled_(p)||p.get("P03G_BACKUP_ENABLE")!=="SYNTHETIC_ONLY")return {ok:false,code:"DISABLED"};
  if(typeof archiveId!=="string"||!/^[A-Za-z0-9_-]{1,100}$/.test(archiveId)||archiveId===d.rootId)return {ok:false,code:"UNSAFE_ROOT"};
@@ -82,6 +103,21 @@ function p03gBackupStep_(d){
   const r=backup.captureStep(src);if(!r.ok)return r;const x=r.data;
   return {ok:true,code:"OK",data:{complete:x.complete,progress:x.progress??x.originals??0,total:x.total??x.originals??0,sourceGeneration:x.sourceGeneration??null,backupGeneration:x.backupGeneration??null}};
  }catch{return {ok:false,code:"MAINTENANCE"}}
+}
+function p03gBackupStep_(d){
+ const started=d.nowMs(),r=p03gBackupStepInternal_(d),p=d.properties;
+ // Capture already acquired and released its own locks. Record coarse status
+ // in a separate lock; never overwrite a newer status with an older step.
+ if(r.code!=="DISABLED"&&p03gBackupConfigured_(d)&&d.lock.tryLock(5000))try{
+  const prior=p03gReadBackupStatus_(p),x=r.data||{},int=v=>Number.isSafeInteger(v)&&v>=0?v:null;
+  if(!prior.lastStep||prior.lastStep.at<=started){
+   const complete=r.ok&&x.complete===true,step={at:started,code:/^[A-Z][A-Z0-9_]{1,70}$/.test(r.code||"")?r.code:"MAINTENANCE",complete,progress:int(x.progress),total:int(x.total),sourceGeneration:int(x.sourceGeneration),backupGeneration:int(x.backupGeneration)};
+   const changed=complete&&(prior.lastCompleteAt===null||prior.lastCompleteGeneration!==step.backupGeneration);
+   p.set("P03G_BACKUP_STATUS",JSON.stringify({lastStep:step,lastCompleteAt:changed?d.nowMs():prior.lastCompleteAt,lastCompleteGeneration:changed?step.backupGeneration:prior.lastCompleteGeneration}));
+   if(complete&&prior.requestedAt!==null&&prior.requestedAt<=started)p.remove("P03G_BACKUP_REQUEST_AT");
+  }
+ }catch{}finally{d.lock.releaseLock()}
+ return r;
 }
 function runP03gBackupStep(){const r=p03gBackupStep_(p03gLiveDeps_());console.log(JSON.stringify(r));return r}
 // Restore only to a new isolated root, never into the running application.

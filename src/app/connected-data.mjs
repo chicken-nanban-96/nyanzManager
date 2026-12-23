@@ -178,9 +178,10 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
  };
  const operationStatus=operationId=>auxiliary(call=>call("operation.status",{operationId}));
  const storageUsage=()=>auxiliary(call=>call("storage.usage",{}));
+ const backups={status:()=>auxiliary(call=>call("backup.status",{})),request:()=>auxiliary(call=>call("backup.request",{}))};
  const conflicts={list:(offset=0,limit=30)=>auxiliary(call=>call("conflict.list",{offset,limit})),get:id=>auxiliary(call=>call("conflict.get",{id}))};
  const mediaLimits=()=>clone(projection?.mediaLimits??{maxFile:12*1024*1024,maxCommittedBytes:24*1024*1024,maxCommittedCount:100,maxStageBytes:24*1024*1024});
- const api={mode:"CONNECTED_SYNTHETIC_ONLY",operationStatus,storageUsage,conflicts,mediaLimits,refresh,disconnect,state,write,resolveUnknown,retryUnknown,acknowledgeUnknown,settings,notifications,media,drafts,submitDraft,...methods};
+ const api={mode:"CONNECTED_SYNTHETIC_ONLY",operationStatus,storageUsage,backups,conflicts,mediaLimits,refresh,disconnect,state,write,resolveUnknown,retryUnknown,acknowledgeUnknown,settings,notifications,media,drafts,submitDraft,...methods};
  for(const k of readMethods)api[k]=(...args)=>requireModel()[k](...args);
  for(const k of ["actor","otherActor","names","visible","trashTypes","relationKinds"])Object.defineProperty(api,k,{get:()=>requireModel()[k],enumerable:true});
  return api;
