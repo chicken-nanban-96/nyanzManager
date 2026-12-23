@@ -305,14 +305,18 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
     const draftState=s.drafts||{generation:0,owners:{"fixture-admin":{},"fixture-member":{}}};
     function refs(x,out){if(!x||typeof x!=="object")return;if(own(x,"attachmentId"))out.add(x.attachmentId);for(const v of Object.values(x))refs(v,out)}
     if(r.action==="view.load"){
-     if(!exact(p,[])&&!(exact(p,["includeDrafts"])&&p.includeDrafts===true)&&!(deltaViews&&exact(p,["includeDrafts","knownGeneration"])&&p.includeDrafts===true&&revision(p.knownGeneration)))return no("VALIDATION_ERROR");
+     const paged=p.historyMode==="paged",keys=Object.keys(p).filter(k=>k!=="historyMode");if(Object.hasOwn(p,"historyMode")&&(!paged||p.includeDrafts!==true))return no("VALIDATION_ERROR");
+     const bare=Object.fromEntries(keys.map(k=>[k,p[k]]));
+     if(!exact(bare,[])&&!(exact(bare,["includeDrafts"])&&p.includeDrafts===true)&&!(deltaViews&&exact(bare,["includeDrafts","knownGeneration"])&&p.includeDrafts===true&&revision(p.knownGeneration)))return no("VALIDATION_ERROR");
      const mediaLimits={maxFile:fileLimit,maxCommittedBytes:totalLimit,maxCommittedCount:countLimit,maxStageBytes:stageLimit};
-     if(deltaViews&&p.knownGeneration===generation)return ok({generation,actor,notModified:true,mediaLimits});
-     const part=(x,key)=>({generation:x.generation,[key]:x[key],history:x.history});
+     if(deltaViews&&p.knownGeneration===generation)return ok({generation,actor,notModified:true,mediaLimits,...(paged?{historyMode:"paged"}:{})});
+     // A negotiated lightweight projection preserves the concern status timeline.
+     // Full before/after bodies remain in the journal and history page endpoint.
+     const part=(x,key)=>({generation:x.generation,[key]:x[key],history:paged?(x===s.medical?x.history.filter(h=>h.type==="concern"&&h.before&&h.before.status!==h.after?.status).map(h=>({type:h.type,recordId:h.recordId,at:h.at,actor:h.actor,before:{status:h.before.status},after:{status:h.after.status,statusReason:h.after.statusReason??""}})):[]):x.history});
      const notification=s.notifications;
      const visibleMedia=new Set(),shared={domain:part(s.domain,"shards"),medical:part(s.medical,"records"),notes:part(s.notes,"records")};
      refs(shared,visibleMedia);refs(draftState.owners[actor],visibleMedia);
-     return ok(clone({generation,actor,shared,settings:s.notes.settings[actor],notification:{generation:notification.generation,sequence:notification.sequence,settings:notification.settings[actor],inbox:notification.inbox[actor]},media:media.filter(m=>visibleMedia.has(m.id)).map(meta),...(p.includeDrafts===true?{drafts:{generation,items:Object.values(draftState.owners[actor])},inlineView:true,...(deltaViews?{deltaView:true,mediaLimits}:{})}:{})}));
+     return ok(clone({generation,actor,shared,...(paged?{historyMode:"paged"}:{}),settings:s.notes.settings[actor],notification:{generation:notification.generation,sequence:notification.sequence,settings:notification.settings[actor],inbox:notification.inbox[actor]},media:media.filter(m=>visibleMedia.has(m.id)).map(meta),...(p.includeDrafts===true?{drafts:{generation,items:Object.values(draftState.owners[actor])},inlineView:true,...(deltaViews?{deltaView:true,mediaLimits}:{})}:{})}));
     }
     // Conflicts are private to the authenticated author. Shared projections
     // never include either user's attempted payload.
@@ -1762,7 +1766,7 @@ function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,n
   return {upsert,remove,...(!same(order,prior)?{order}:{})};
  }
  function projectionDelta(base,next){
-  if(base.actor!==next.actor||next.generation<base.generation)return null;
+  if(base.actor!==next.actor||base.historyMode!==next.historyMode||next.generation<base.generation)return null;
   const patch={baseGeneration:base.generation,generation:next.generation,actor:next.actor,shared:{}};
   for(const [group,key] of [["domain","shards"],["medical","records"],["notes","records"]]){
    const a=base.shared[group],b=next.shared[group];if(same(a,b))continue;
@@ -1785,23 +1789,24 @@ function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,n
    if(!plain(r)||!ident(r.requestId))return reply(no("VALIDATION_ERROR"));requestId=r.requestId;
    const unauth=anonymous.includes(r.action),keys=unauth?["apiVersion","requestId","action","payload"]:["apiVersion","requestId","action","auth","payload"];
    const inline=own(r,"includeView");if(inline){if(r.includeView!==true||!inlineActions.includes(r.action))return reply(no("VALIDATION_ERROR"));keys.push("includeView")}
+   const paged=own(r,"historyMode");if(paged){if(!inline||r.historyMode!=="paged")return reply(no("VALIDATION_ERROR"));keys.push("historyMode")}
    const delta=own(r,"deltaBase");if(delta){if(!deltaViews||!inline||unauth||!Number.isSafeInteger(r.deltaBase)||r.deltaBase<0)return reply(no("VALIDATION_ERROR"));keys.push("deltaBase")}
    if(r.apiVersion!==1||typeof r.action!=="string"||!plain(r.payload)||Object.keys(r).length!==keys.length||!keys.every(k=>own(r,k)))return reply(no("VALIDATION_ERROR"));
-   const deltaBase=delta?r.deltaBase:null;if(delta)delete r.deltaBase;if(inline)delete r.includeView;
+   const deltaBase=delta?r.deltaBase:null;if(delta)delete r.deltaBase;if(inline)delete r.includeView;if(paged)delete r.historyMode;
    if(!unauth&&(typeof r.auth!=="string"||!/^[A-Za-z0-9_-]{43}$/.test(r.auth)))return reply(no("UNAUTHENTICATED"));
    const result=withRequest(()=>{
     let z,base=null;
-    if(delta){try{const a=gateway.dispatch({apiVersion:1,requestId:r.requestId,action:"view.load",auth:r.auth,payload:{includeDrafts:true}});if(a.ok&&a.data.generation===deltaBase)base=a.data}catch{}}
+    if(delta){try{const a=gateway.dispatch({apiVersion:1,requestId:r.requestId,action:"view.load",auth:r.auth,payload:{includeDrafts:true,...(paged?{historyMode:"paged"}:{})}});if(a.ok&&a.data.generation===deltaBase)base=a.data}catch{}}
     if(authActions.includes(r.action))z=auth.dispatch(r);
     else if(!staging&&!allowVolatileMedia&&volatileMedia.includes(r.action)){const a=auth.dispatch({apiVersion:1,action:"session.me",auth:r.auth,payload:{}});return a.ok?no("STAGING_NOT_CONNECTED"):a}
     else z=gateway.dispatch(r);
     // Announce optional protocol only after a successful request.
-    if(r.action==="session.challenge"&&z.ok)z={...z,data:{...z.data,inlineView:true}};
+    if(r.action==="session.challenge"&&z.ok)z={...z,data:{...z.data,inlineView:true,pagedHistory:true}};
     if(!inline||!(z.ok||["CONFLICT","STALE_REVISION","STALE_NOTIFICATION_GENERATION","STALE_GENERATION"].includes(z.code)))return z;
     // Same physical lock and request-local verified blob cache. Never repeat the mutation.
     // Preserve confirmed mutation/login result even if projection construction fails.
     const token=r.action==="session.login"?z.data?.session:r.auth;
-    try{const v=gateway.dispatch({apiVersion:1,requestId:r.requestId,action:"view.load",auth:token,payload:{includeDrafts:true}});if(!v.ok)return {...z,viewCode:v.code};const diff=base?projectionDelta(base,v.data):null;return diff&&byteSize(JSON.stringify(diff))<byteSize(JSON.stringify(v.data))?{...z,viewDelta:diff}:{...z,view:v.data}}catch{return {...z,viewCode:"MAINTENANCE"}}
+    try{const v=gateway.dispatch({apiVersion:1,requestId:r.requestId,action:"view.load",auth:token,payload:{includeDrafts:true,...(paged?{historyMode:"paged"}:{})}});if(!v.ok)return {...z,viewCode:v.code};const diff=base?projectionDelta(base,v.data):null;return diff&&byteSize(JSON.stringify(diff))<byteSize(JSON.stringify(v.data))?{...z,viewDelta:diff}:{...z,view:v.data}}catch{return {...z,viewCode:"MAINTENANCE"}}
    });
    return reply(result);
   }catch(e){return reply(no(e.message==="BUSY"?"BUSY":"MAINTENANCE"))}

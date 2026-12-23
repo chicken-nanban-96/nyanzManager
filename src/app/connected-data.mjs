@@ -4,10 +4,10 @@ import {createConnectedMedia} from "./connected-media.mjs";
 const clone=x=>JSON.parse(JSON.stringify(x)),plain=x=>!!x&&typeof x==="object"&&!Array.isArray(x),no=code=>({ok:false,code}),actorIds=["fixture-admin","fixture-member"];
 const readMethods=["list","get","ids","title","date","text","body","matches","filterRecords","medicalList","search","folderName","noteQuery","calendar","calendarPartial","catMaterials","allRecords","trash","partialPlans","exportCalendar","relations","compatible","planStatus","concernParts","concernExcerpt","historyFor","folderImpact","tagImpact","recordTags","tagAssignment","latest","remaining","benefitUses"];
 const ref=r=>({type:r.type,id:r.id}),revRef=r=>({...ref(r),revision:r.revision});
-function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onChange=()=>{},mediaOptions={}}){
+function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onChange=()=>{},mediaOptions={},preferPagedHistory=false}){
  if(!client||typeof client.call!=="function"||typeof uuid!=="function")throw Error("INVALID_CONFIG");
- let model=null,projection=null,phase="disconnected",lastCode=null,held=false,epoch=0,pending=null,draftRows=[],combinedView=true,inlineView=false,deltaView=false;
- const state=()=>({phase,lastCode,generation:projection?.generation??null,actor:projection?.actor??null,pending:pending?{action:pending.action,operationId:pending.payload.operationId??null}:null});
+ let model=null,projection=null,phase="disconnected",lastCode=null,held=false,epoch=0,pending=null,draftRows=[],combinedView=true,inlineView=false,deltaView=false,wantPaged=preferPagedHistory===true;
+ const state=()=>({phase,lastCode,generation:projection?.generation??null,actor:projection?.actor??null,historyMode:projection?.historyMode??"full",pending:pending?{action:pending.action,operationId:pending.payload.operationId??null}:null});
  function notify(){try{onChange(state())}catch{}}
  function status(p,code=null){phase=p;lastCode=code;notify()}
  function disconnect(){epoch++;media.clear();model=null;projection=null;pending=null;draftRows=[];status("disconnected")}
@@ -21,7 +21,7 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
   // The other user's local placeholder settings contain no actual other-user data.
   const initialState={schemaVersion:2,mode:"SYNTHETIC_ONLY",domain:{...s.domain,conflicts:[],operations:{}},medical:{...s.medical,conflicts:[],ops:{}},notes:{...s.notes,conflicts:[],ops:{},settings:{[a]:v.settings,[b]:{...clone(v.settings),favorites:[],notePins:[],searchHistory:[],savedSearches:[]}}},notifications:{generation:n.generation,sequence:n.sequence,settings:{[a]:n.settings,[b]:clone(n.settings)},inbox:{[a]:n.inbox,[b]:[]}}};
   const next=createDemoData({uuid,now,actor:a,initialState,mediaLookup:id=>meta.get(id)});
-  model=next;projection=clone(v);delete projection.drafts;inlineView=v.inlineView===true;deltaView=inlineView&&v.deltaView===true;media.configure(v.mediaLimits);media.reconcile(v.media);
+  model=next;projection=clone(v);if(v.historyMode==="paged")wantPaged=true;delete projection.drafts;inlineView=v.inlineView===true;deltaView=inlineView&&v.deltaView===true;media.configure(v.mediaLimits);media.reconcile(v.media);
  }
  const expired=z=>["UNAUTHENTICATED","SESSION_EXPIRED","FORBIDDEN"].includes(z.code);
  async function auxiliary(fn){
@@ -78,11 +78,13 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
   // New servers return private drafts and the shared view in one verified generation.
   // Older deployments explicitly reject the option; retain their two-read fallback.
   for(let attempt=0;attempt<3;attempt++){
-   let z=await client.call("view.load",combinedView?{includeDrafts:true,...(deltaView&&projection&&model?{knownGeneration:projection.generation}:{})}:{});
+   const params=()=>({includeDrafts:true,...(wantPaged?{historyMode:"paged"}:{}),...(deltaView&&projection&&model&&(projection.historyMode==="paged")===wantPaged?{knownGeneration:projection.generation}:{})});
+   let z=await client.call("view.load",combinedView?params():{});
    if(e!==epoch)return no("CANCELLED");
+   if(combinedView&&wantPaged&&!z.ok&&z.code==="VALIDATION_ERROR"){wantPaged=false;z=await client.call("view.load",params());if(e!==epoch)return no("CANCELLED")}
    if(combinedView&&!z.ok&&z.code==="VALIDATION_ERROR"){combinedView=false;z=await client.call("view.load");if(e!==epoch)return no("CANCELLED")}
    if(!z.ok){if(expired(z)){disconnect();return z}status("stale",z.code);return z}
-   if(z.data?.notModified===true){if(!deltaView||!projection||!model||z.data.actor!==projection.actor||z.data.generation!==projection.generation){status("stale","INVALID_VIEW");return no("INVALID_VIEW")}try{media.configure(z.data.mediaLimits);if(z.data.mediaLimits)projection.mediaLimits=clone(z.data.mediaLimits)}catch{status("stale","INVALID_MEDIA_LIMIT");return no("INVALID_MEDIA_LIMIT")}status(pending?"unknown":"ready");return {ok:true,code:"OK",data:{...clone(projection),drafts:{generation:projection.generation,items:clone(draftRows)}}}}
+   if(z.data?.notModified===true){if(!deltaView||!projection||!model||z.data.actor!==projection.actor||z.data.generation!==projection.generation||(z.data.historyMode??"full")!==(projection.historyMode??"full")){status("stale","INVALID_VIEW");return no("INVALID_VIEW")}try{media.configure(z.data.mediaLimits);if(z.data.mediaLimits)projection.mediaLimits=clone(z.data.mediaLimits)}catch{status("stale","INVALID_MEDIA_LIMIT");return no("INVALID_MEDIA_LIMIT")}status(pending?"unknown":"ready");return {ok:true,code:"OK",data:{...clone(projection),drafts:{generation:projection.generation,items:clone(draftRows)}}}}
    const dr=combinedView?{ok:true,data:z.data?.drafts}:await client.call("draft.list",{});if(e!==epoch)return no("CANCELLED");
    if(!dr.ok){if(expired(dr)){disconnect();return dr}status("stale",dr.code);return dr}
    if(!Number.isSafeInteger(dr.data?.generation)){status("stale","INVALID_DRAFT_LIST");return no("INVALID_DRAFT_LIST")}
@@ -101,7 +103,7 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
   if(!model||phase!=="ready"||pending)return no("REFRESH_REQUIRED");
   held=true;const e=epoch;status("saving");
   try{
-   const z=await client.call(action,payload,inlineView?{includeView:true,...(deltaView?{deltaBase:projection.generation}:{})}:{});if(e!==epoch)return no("CANCELLED");
+   const z=await client.call(action,payload,inlineView?{includeView:true,...(projection.historyMode==="paged"?{historyMode:"paged"}:{}),...(deltaView?{deltaBase:projection.generation}:{})}:{});if(e!==epoch)return no("CANCELLED");
    if(expired(z)){disconnect();return z}
    if(z.code==="OUTCOME_UNKNOWN"){pending={action,payload:clone(payload)};status("unknown",z.code);return z}
    // Re-read on known success or conflict. A failed refresh never converts a

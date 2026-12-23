@@ -60,6 +60,13 @@ try{
  assert.equal((await member.call("record.page",{type:"note",offset:0,limit:31,generation:null})).code,"VALIDATION_ERROR");
  assert.equal((await member.call("record.historyPage",{target:{type:"note",id:"missing"},offset:0,limit:1,generation:null})).code,"NOT_FOUND");
  });
+ await test("軽量履歴の接続ビューとページ取得・更新後も履歴モードを維持",async()=>{
+ const d=createConnectedData({client:admin,uuid:randomUUID,preferPagedHistory:true});assert.equal((await d.refresh()).ok,true);assert.equal(d.state().historyMode,"paged");
+ const z=await d.save("note",{title:"架空軽量履歴",scope:{mode:"none",catIds:[]},hospitalId:null,folderId:null,tagIds:[],body:"編集前"});assert.equal(z.ok,true,z.code);
+ const n=z.item,p={title:n.title,scope:n.scope,hospitalId:n.hospitalId,folderId:n.folderId,tagIds:n.tagIds,body:"編集後"},edit=await d.save("note",p,n);assert.equal(edit.ok,true,edit.code);assert.equal(d.state().historyMode,"paged");assert.deepEqual(d.historyFor("note",n.id),[]);
+ const page=await d.recordPages.history("note",n.id);assert.equal(page.ok,true,page.code);assert.equal(page.data.items[0].before.body.doc.content[0].content[0].text,"編集前");
+ const full=await admin.call("view.load",{includeDrafts:true});assert.ok(full.data.shared.notes.history.some(h=>h.recordId===n.id));
+ });
  await test("ログアウト後のHTTPアクセス拒否",async()=>{assert.equal((await member.call("session.logout")).ok,true);assert.equal((await member.call("record.list",{type:"cat"})).code,"SESSION_EXPIRED")});
 }finally{await host.close()}
 console.table(rows);if(rows.some(r=>!r.ok))process.exitCode=1;
