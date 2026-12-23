@@ -85,6 +85,8 @@ function createConnectedImport(data,{digest=sha}={}){
     next.push({id,sourcePath,orphanOriginal:true,importSource:{path:sourcePath,sourceHash,start:0,end:0,originalTitle,createdAt:null,updatedAt:null,fileModifiedAt:entry.fileModifiedAt??null},fileModifiedAt:entry.fileModifiedAt??null,start:0,raw:"",date:null,catIds:[],weights:[],attachments:[{path:sourcePath,status:"found",offset:0,length:0,token:""}],flags:[],requiresTextOnly:true,canAttach:true,state:"unreviewed",recordId:null});
    }
    if(!next.length&&!unmatched.length)return no("NO_MARKDOWN");
+   const knownSources=new Set((typeof data.allRecords==="function"?data.allRecords():data.list("note")).filter(n=>n.type==="note"&&n.importSource).map(n=>JSON.stringify([n.importSource.path,n.importSource.sourceHash,n.importSource.start,n.importSource.end])));
+   for(const row of next)if(row.importSource){const s=row.importSource;row.resumeCandidate=knownSources.has(JSON.stringify([s.path,s.sourceHash,s.start,s.end]))}
    const requiredPaths=new Set(next.filter(r=>r.state!=="blocked"&&r.canAttach).flatMap(r=>r.attachments.map(a=>a.path)));
    const sum=paths=>[...paths].reduce((n,p)=>n+entries.get(p).byteSize,0);
    const requiredBytes=sum(requiredPaths),capacity={noteFileCount,originalCount:originalPaths.length,originalBytes:sum(originalPaths),requiredCount:requiredPaths.size,requiredBytes,largestOriginalBytes:originalPaths.reduce((n,p)=>Math.max(n,entries.get(p).byteSize),0),serverOriginalCountLimit:100,serverOriginalBytesLimit:24*1024*1024,exceedsCurrentServer:requiredPaths.size>100||requiredBytes>24*1024*1024};
@@ -130,6 +132,18 @@ function createConnectedImport(data,{digest=sha}={}){
    // Stable source-block operation ID survives page reloads, network ambiguity and
    // retries. Existing gateway rejects reuse for another actor or different payload.
    let body=row.raw;
+   // Only the authoritative successful operation result can prove a prior import.
+   // Do not overwrite edits or resurrect deleted notes on resume.
+   if(bulk&&row.resumeCandidate&&typeof data.operationStatus==="function"){
+    const prior=await data.operationStatus(row.id);if(e!==epoch)return no("CANCELLED");
+    if(!prior.ok&&prior.code!=="NOT_FOUND")return prior;
+    if(prior.ok){const saved=prior.data?.result;if(!saved?.ok)return no("OPERATION_MISMATCH");const n=saved.data;
+     if(n?.type!=="note"||typeof n.id!=="string"||JSON.stringify(n.importSource)!==JSON.stringify(row.importSource))return no("OPERATION_MISMATCH");
+     const expected=[];for(const [index,a] of row.attachments.entries()){const entry=originals.get(a.path);if(!entry)return no("MISSING_ATTACHMENT");const h=await digest(await entry.read()),uploadId="imp-"+await digest(encoder.encode(JSON.stringify([a.path,h])));expected.push([row.id+"-"+index,"local-"+meta.actor+"-"+uploadId])}
+     if(JSON.stringify((n.attachments??[]).map(a=>[a.id,a.attachmentId]))!==JSON.stringify(expected))return no("OPERATION_MISMATCH");
+     if(e!==epoch||!available())return no("CANCELLED");row.state="imported";row.recordId=n.id;return {ok:true,data:{id:n.id},resumed:true};
+    }
+   }
    if(bulk&&row.requiresTextOnly){
     if(!row.canAttach)return no("ATTACHMENT_REVIEW_REQUIRED");
     const attachments=[],paragraphs=[{type:"paragraph",content:[]}];let cursor=0;

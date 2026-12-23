@@ -132,7 +132,8 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
   setMany:(actor,patches)=>actor===projection?.actor?write("notification.settings.update",{expectedGeneration:projection.notification.generation,patches}):Promise.resolve(no("FORBIDDEN")),
   reset:actor=>actor===projection?.actor?write("notification.settings.reset",{expectedGeneration:projection.notification.generation}):Promise.resolve(no("FORBIDDEN"))
  };
- const api={mode:"CONNECTED_SYNTHETIC_ONLY",refresh,disconnect,state,write,resolveUnknown,acknowledgeUnknown,settings,notifications,media,drafts,submitDraft,...methods};
+ const operationStatus=operationId=>auxiliary(call=>call("operation.status",{operationId}));
+ const api={mode:"CONNECTED_SYNTHETIC_ONLY",operationStatus,refresh,disconnect,state,write,resolveUnknown,acknowledgeUnknown,settings,notifications,media,drafts,submitDraft,...methods};
  for(const k of readMethods)api[k]=(...args)=>requireModel()[k](...args);
  for(const k of ["actor","otherActor","names","visible","trashTypes","relationKinds"])Object.defineProperty(api,k,{get:()=>requireModel()[k],enumerable:true});
  return api;

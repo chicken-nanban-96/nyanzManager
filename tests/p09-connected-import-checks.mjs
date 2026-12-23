@@ -56,7 +56,7 @@ try{
   assert.equal(sent.slice(n).filter(r=>r.action==="record.create").length,3);
   const row=m.list().candidates.find(x=>x.raw===raw2),note=d.get("note",row.recordId);assert.equal(note.title,"all");assert.equal(d.body(note),raw2);assert.equal(note.attachments.length,1);const mediaId=note.attachments[0].attachmentId;assert.equal(Buffer.from(d.media.bytes(mediaId)).toString(),"%PDF-fixture");
   assert.equal((await m.commitAll({confirmed:true})).code,"IMPORT_INCOMPLETE");
-  assert.equal((await m.load(file("renamed.zip",a))).ok,true);const again=await m.commitAll({confirmed:true});assert.deepEqual(again.data,z.data);
+  assert.equal((await m.load(file("renamed.zip",a))).ok,true);const beforeResume=sent.length,again=await m.commitAll({confirmed:true});assert.deepEqual(again.data,z.data);assert.equal(sent.slice(beforeResume).filter(r=>["record.create","media.begin","media.chunk"].includes(r.action)).length,0);
   assert.equal(d.list("note").filter(x=>d.body(x)==="別の架空メモ").length,1);assert.equal(m.list().candidates.find(x=>x.raw===raw2).recordId,note.id);assert.equal(d.get("note",note.id).attachments[0].attachmentId,mediaId);
  });
  await test("階層フォルダと空メモを保存・再取り込みで増えない",async()=>{
@@ -110,6 +110,14 @@ try{
  const note=d.get("note",m.list().candidates[0].recordId);assert.equal(note.attachments.length,3);
  const member=createConnectedData({client:await client("member"),uuid:randomUUID});assert.equal((await member.refresh()).ok,true);
  for(const [index,a] of note.attachments.entries()){const [ext,brand,mime]=formats[index],r=await member.media.load(a.attachmentId);assert.equal(r.ok,true,r.code);assert.equal(r.data.mime,mime);assert.equal(r.data.ext,ext);assert.deepEqual(Buffer.from(member.media.bytes(a.attachmentId)),ftyp(brand))}member.disconnect();
+ });
+ await test("終了後の再開は確定済み記録を再送せず、後からの編集を保持する",async()=>{
+ const a=zip([{path:"resume.md",raw:"架空の再開用本文\n![資料](resume.pdf)"},{path:"resume.pdf",raw:"%PDF-resume",method:0}]),m=createConnectedImport(d);
+ assert.equal((await m.load(file("resume.zip",a))).ok,true);assert.equal((await m.commitAll({confirmed:true})).ok,true);const n=d.get("note",m.list().candidates[0].recordId);
+ assert.equal((await d.save("note",{title:"後から整理",scope:n.scope,hospitalId:null,folderId:null,tagIds:[],body:"編集済み"},n)).ok,true);m.clear();
+ const fresh=createConnectedData({client:c,uuid:randomUUID});assert.equal((await fresh.refresh()).ok,true);const resume=createConnectedImport(fresh);assert.equal((await resume.load(file("resume.zip",a))).ok,true);const before=sent.length;
+ assert.equal((await resume.commitAll({confirmed:true})).ok,true);assert.equal(fresh.get("note",n.id).title,"後から整理");assert.equal(sent.slice(before).filter(r=>["record.create","media.begin","media.chunk"].includes(r.action)).length,0);
+ const changed=zip([{path:"resume.md",raw:"架空の再開用本文\n![資料](resume.pdf)"},{path:"resume.pdf",raw:"%PDF-changed",method:0}]);assert.equal((await resume.load(file("changed.zip",changed))).ok,true);assert.equal((await resume.commitAll({confirmed:true})).code,"OPERATION_MISMATCH");
  });
  await test("不正UTF-8・未対応拡張子・切断時の読込拒否",async()=>{assert.equal((await i.load(file("a.md",Buffer.from([0xff])))).ok,false);assert.equal((await i.load(file("a.html",enc("x")))).code,"IMPORT_FILE_TYPE");d.disconnect();assert.equal((await i.load(file("a.md",enc(raw)))).code,"REFRESH_REQUIRED")});
 }finally{await h.close()}
