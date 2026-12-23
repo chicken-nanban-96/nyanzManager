@@ -39,10 +39,10 @@ function createP03({now=()=>new Date().toISOString(),uuid=()=>crypto.randomUUID(
   if(type==="visit"){
    if(!(exact(p,["date","hospitalId","doctorKind","doctorName","cats","commonBody"])||exact(p,["date","hospitalId","doctorKind","doctorName","cats","commonBody","primaryDoctorSnapshot"]))||(Object.hasOwn(p,"primaryDoctorSnapshot")&&(p.doctorKind!=="primary"||!name(p.primaryDoctorSnapshot)))||!date(p.date)||!["primary","other","none"].includes(p.doctorKind)||typeof p.doctorName!=="string"||p.doctorName.length>200||!bodyOK(p.commonBody)||!Array.isArray(p.cats)||p.cats.length===0||new Set(p.cats.map(c=>c?.catId)).size!==p.cats.length)return null;
    const h=active(s,"hospital",p.hospitalId);if(!h)return null;
-   if(p.cats.some(c=>!exact(c,["catId","weightGrams","body"])||!active(s,"cat",c.catId)||!(c.weightGrams===null||Number.isSafeInteger(c.weightGrams)&&c.weightGrams>0)||!bodyOK(c.body)))return null;
+   if(p.cats.some(c=>!(exact(c,["catId","weightGrams","body"])||exact(c,["catId","weightGrams","body","regularCheck"]))||Object.hasOwn(c,"regularCheck")&&![null,"爪切り","肛門腺絞り","耳掃除","歯磨き"].includes(c.regularCheck)||!active(s,"cat",c.catId)||!(c.weightGrams===null||Number.isSafeInteger(c.weightGrams)&&c.weightGrams>0)||!bodyOK(c.body)))return null;
    const doctor=p.doctorKind==="none"?null:{kind:p.doctorKind,nameSnapshot:p.doctorKind==="primary"?(old?.hospitalId===h.id&&old?.doctor?.kind==="primary"?old.doctor.nameSnapshot:p.primaryDoctorSnapshot??h.primaryDoctorName):(p.doctorName.trim()||null)};
    if(p.doctorKind==="primary"&&!doctor.nameSnapshot)return null;
-   return {date:{value:p.date,precision:"day",estimated:false},hospitalId:h.id,hospitalNameSnapshot:old?.hospitalId===h.id?old.hospitalNameSnapshot:h.name,doctor,cats:p.cats.map(c=>({...c,body:rich(c.body),attachments:uses(c.body)})),commonBody:rich(p.commonBody),commonAttachments:uses(p.commonBody)};
+   return {date:{value:p.date,precision:"day",estimated:false},hospitalId:h.id,hospitalNameSnapshot:old?.hospitalId===h.id?old.hospitalNameSnapshot:h.name,doctor,cats:p.cats.map(c=>({...c,regularCheck:Object.hasOwn(c,"regularCheck")?c.regularCheck:old?.cats?.find(x=>x.catId===c.catId)?.regularCheck??null,body:rich(c.body),attachments:uses(c.body)})),commonBody:rich(p.commonBody),commonAttachments:uses(p.commonBody)};
   }
   return null;
  }
