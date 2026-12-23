@@ -21,7 +21,7 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
   // The other user's local placeholder settings contain no actual other-user data.
   const initialState={schemaVersion:2,mode:"SYNTHETIC_ONLY",domain:{...s.domain,conflicts:[],operations:{}},medical:{...s.medical,conflicts:[],ops:{}},notes:{...s.notes,conflicts:[],ops:{},settings:{[a]:v.settings,[b]:{...clone(v.settings),favorites:[],notePins:[],searchHistory:[],savedSearches:[]}}},notifications:{generation:n.generation,sequence:n.sequence,settings:{[a]:n.settings,[b]:clone(n.settings)},inbox:{[a]:n.inbox,[b]:[]}}};
   const next=createDemoData({uuid,now,actor:a,initialState,mediaLookup:id=>meta.get(id)});
-  model=next;projection=clone(v);delete projection.drafts;inlineView=v.inlineView===true;deltaView=inlineView&&v.deltaView===true;media.reconcile(v.media);
+  model=next;projection=clone(v);delete projection.drafts;inlineView=v.inlineView===true;deltaView=inlineView&&v.deltaView===true;media.configure(v.mediaLimits);media.reconcile(v.media);
  }
  const expired=z=>["UNAUTHENTICATED","SESSION_EXPIRED","FORBIDDEN"].includes(z.code);
  async function auxiliary(fn){
@@ -44,7 +44,7 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
  function acceptDelta(p){
   try{
    if(!plain(p)||!projection||!deltaView||p.actor!==projection.actor||p.baseGeneration!==projection.generation||!Number.isSafeInteger(p.generation)||p.generation<p.baseGeneration||!plain(p.shared))throw Error("INVALID_DELTA");
-   if(Object.keys(p).some(k=>!["baseGeneration","generation","actor","shared","settings","notification","drafts","media"].includes(k)))throw Error("INVALID_DELTA");
+   if(Object.keys(p).some(k=>!["baseGeneration","generation","actor","shared","settings","notification","drafts","media","mediaLimits"].includes(k)))throw Error("INVALID_DELTA");
    function patchRows(rows,patch){
     if(!Array.isArray(rows)||!plain(patch)||!Array.isArray(patch.upsert)||!Array.isArray(patch.remove)||Object.keys(patch).some(k=>!["upsert","remove","order"].includes(k)))throw Error("INVALID_DELTA");
     const map=new Map(rows.map(r=>[r.id,r])),ids=new Set();
@@ -63,7 +63,7 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
     if(Object.hasOwn(patch.history,"replace")){if(!Array.isArray(patch.history.replace))throw Error("INVALID_DELTA");group.history=patch.history.replace}
     else{if(patch.history.baseLength!==group.history.length||!Array.isArray(patch.history.append))throw Error("INVALID_DELTA");group.history.push(...patch.history.append)}
    }
-   for(const k of ["settings","notification","drafts"])if(Object.hasOwn(p,k))v[k]=p[k];
+   for(const k of ["settings","notification","drafts","mediaLimits"])if(Object.hasOwn(p,k))v[k]=p[k];
    if(Object.hasOwn(p,"media"))v.media=patchRows(v.media,p.media);
    return acceptInline(v);
   }catch{media.clear();model=null;projection=null;draftRows=[];status("stale","INVALID_DELTA");return no("INVALID_DELTA")}
@@ -76,7 +76,7 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
    if(e!==epoch)return no("CANCELLED");
    if(combinedView&&!z.ok&&z.code==="VALIDATION_ERROR"){combinedView=false;z=await client.call("view.load");if(e!==epoch)return no("CANCELLED")}
    if(!z.ok){if(expired(z)){disconnect();return z}status("stale",z.code);return z}
-   if(z.data?.notModified===true){if(!deltaView||!projection||!model||z.data.actor!==projection.actor||z.data.generation!==projection.generation){status("stale","INVALID_VIEW");return no("INVALID_VIEW")}status(pending?"unknown":"ready");return {ok:true,code:"OK",data:{...clone(projection),drafts:{generation:projection.generation,items:clone(draftRows)}}}}
+   if(z.data?.notModified===true){if(!deltaView||!projection||!model||z.data.actor!==projection.actor||z.data.generation!==projection.generation){status("stale","INVALID_VIEW");return no("INVALID_VIEW")}try{media.configure(z.data.mediaLimits);if(z.data.mediaLimits)projection.mediaLimits=clone(z.data.mediaLimits)}catch{status("stale","INVALID_MEDIA_LIMIT");return no("INVALID_MEDIA_LIMIT")}status(pending?"unknown":"ready");return {ok:true,code:"OK",data:{...clone(projection),drafts:{generation:projection.generation,items:clone(draftRows)}}}}
    const dr=combinedView?{ok:true,data:z.data?.drafts}:await client.call("draft.list",{});if(e!==epoch)return no("CANCELLED");
    if(!dr.ok){if(expired(dr)){disconnect();return dr}status("stale",dr.code);return dr}
    if(!Number.isSafeInteger(dr.data?.generation)){status("stale","INVALID_DRAFT_LIST");return no("INVALID_DRAFT_LIST")}
@@ -162,7 +162,8 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
  };
  const operationStatus=operationId=>auxiliary(call=>call("operation.status",{operationId}));
  const storageUsage=()=>auxiliary(call=>call("storage.usage",{}));
- const api={mode:"CONNECTED_SYNTHETIC_ONLY",operationStatus,storageUsage,refresh,disconnect,state,write,resolveUnknown,acknowledgeUnknown,settings,notifications,media,drafts,submitDraft,...methods};
+ const mediaLimits=()=>clone(projection?.mediaLimits??{maxFile:12*1024*1024,maxCommittedBytes:24*1024*1024,maxCommittedCount:100,maxStageBytes:24*1024*1024});
+ const api={mode:"CONNECTED_SYNTHETIC_ONLY",operationStatus,storageUsage,mediaLimits,refresh,disconnect,state,write,resolveUnknown,acknowledgeUnknown,settings,notifications,media,drafts,submitDraft,...methods};
  for(const k of readMethods)api[k]=(...args)=>requireModel()[k](...args);
  for(const k of ["actor","otherActor","names","visible","trashTypes","relationKinds"])Object.defineProperty(api,k,{get:()=>requireModel()[k],enumerable:true});
  return api;

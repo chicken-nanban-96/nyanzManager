@@ -41,10 +41,10 @@ function createConnectedImport(data,{digest=sha}={}){
    }
    const metadata=await readSourceManifest(entries);
    const inventory={items:[...entries].map(([path,x])=>({path,byteSize:x.byteSize,compressedBytes:x.compressedBytes}))};
-   const eligible=new Map();let textUnits=0;
+   const eligible=new Map(),limits=typeof data.mediaLimits==="function"?data.mediaLimits():{maxFile:12*1024*1024,maxCommittedBytes:24*1024*1024,maxCommittedCount:100};let textUnits=0;
    async function supported(path){
     if(eligible.has(path))return eligible.get(path);
-    const x=entries.get(path);if(!x||x.byteSize<1||x.byteSize>MAX_ORIGINAL)return false;
+    const x=entries.get(path);if(!x||x.byteSize<1||x.byteSize>Math.min(MAX_ORIGINAL,limits.maxFile))return false;
     const ok=!!detectMedia(await x.read());eligible.set(path,ok);return ok;
    }
    const aliases=Object.fromEntries(data.list("cat").map(c=>[c.name,c.id])),next=[],referenced=new Set();
@@ -89,7 +89,7 @@ function createConnectedImport(data,{digest=sha}={}){
    for(const row of next)if(row.importSource){const s=row.importSource;row.resumeCandidate=knownSources.has(JSON.stringify([s.path,s.sourceHash,s.start,s.end]))}
    const requiredPaths=new Set(next.filter(r=>r.state!=="blocked"&&r.canAttach).flatMap(r=>r.attachments.map(a=>a.path)));
    const sum=paths=>[...paths].reduce((n,p)=>n+entries.get(p).byteSize,0);
-   const requiredBytes=sum(requiredPaths),capacity={noteFileCount,originalCount:originalPaths.length,originalBytes:sum(originalPaths),requiredCount:requiredPaths.size,requiredBytes,largestOriginalBytes:originalPaths.reduce((n,p)=>Math.max(n,entries.get(p).byteSize),0),serverOriginalCountLimit:100,serverOriginalBytesLimit:24*1024*1024,exceedsCurrentServer:requiredPaths.size>100||requiredBytes>24*1024*1024};
+   const requiredBytes=sum(requiredPaths),capacity={noteFileCount,originalCount:originalPaths.length,originalBytes:sum(originalPaths),requiredCount:requiredPaths.size,requiredBytes,largestOriginalBytes:originalPaths.reduce((n,p)=>Math.max(n,entries.get(p).byteSize),0),serverOriginalCountLimit:limits.maxCommittedCount,serverOriginalBytesLimit:limits.maxCommittedBytes,serverOriginalFileLimit:limits.maxFile,exceedsCurrentServer:requiredPaths.size>limits.maxCommittedCount||requiredBytes>limits.maxCommittedBytes};
    items=next;originals=entries;meta={entryCount:entries.size,sourceBytes:file.size,actor,capacity,unmatched};return {ok:true,data:list({limit:30,unmatchedLimit:50})};
   }catch(err){return no(["ZIP_SIZE_LIMIT","INVALID_ZIP","UNSAFE_ENTRY","ZIP_NAME_ENCODING","AMBIGUOUS_PATH","ZIP_CRC_MISMATCH","ZIP_SIZE_MISMATCH","ENTRY_SIZE_LIMIT","IMPORT_MANIFEST_INVALID"].includes(err.message)?err.message:"IMPORT_READ_FAILED")}
   finally{busy=false}

@@ -44,11 +44,11 @@ async function readImportZip(bytes,{decompress=inflate}={}){
 }
 // File-backed ZIP32 index. Only the tail, central directory, local headers and
 // one requested original are read; no full-archive arrayBuffer allocation.
-const MAX_ARCHIVE=2*1024**3,MAX_ARCHIVE_TOTAL=4*1024**3,MAX_ARCHIVE_ENTRIES=10000,MAX_DIRECTORY=16*MiB,MAX_ORIGINAL=12*MiB;
+const MAX_ARCHIVE=2*1024**3,MAX_ARCHIVE_TOTAL=4*1024**3,MAX_ARCHIVE_ENTRIES=10000,MAX_DIRECTORY=16*MiB,MAX_ORIGINAL=24*MiB;
 async function openImportZip(file,{decompress=inflate}={}){
  if(!file||!Number.isSafeInteger(file.size)||file.size<22||file.size>MAX_ARCHIVE||typeof file.slice!=="function")fail("ZIP_SIZE_LIMIT");
  async function read(at,n){
-  if(!Number.isSafeInteger(at)||!Number.isSafeInteger(n)||at<0||n<0||at+n>file.size||n>MAX_DIRECTORY)fail("INVALID_ZIP");
+  if(!Number.isSafeInteger(at)||!Number.isSafeInteger(n)||at<0||n<0||at+n>file.size||n>Math.max(MAX_DIRECTORY,MAX_ORIGINAL+65536))fail("INVALID_ZIP");
   const b=new Uint8Array(await file.slice(at,at+n).arrayBuffer());if(b.length!==n)fail("ZIP_SIZE_MISMATCH");return b;
  }
  const view=b=>{const v=new DataView(b.buffer,b.byteOffset,b.byteLength);return {u16:i=>v.getUint16(i,true),u32:i=>v.getUint32(i,true)}};

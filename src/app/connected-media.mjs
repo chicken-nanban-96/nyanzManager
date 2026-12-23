@@ -1,9 +1,10 @@
 import {detectMedia} from "./media.mjs";
-const no=code=>({ok:false,code}),max=12*1024*1024,chunk=65536;
+const no=code=>({ok:false,code}),legacyMax=12*1024*1024,hardMax=24*1024*1024,chunk=65536;
 const hex=b=>Array.from(b,x=>x.toString(16).padStart(2,"0")).join("");
 function createConnectedMedia({run,uuid,makeURL=(b,mime)=>URL.createObjectURL(new Blob([b],{type:mime})),revokeURL=u=>URL.revokeObjectURL(u),cacheLimit=24*1024*1024}){
- const known=new Map(),cache=new Map(),urls=new Map(),published=new Set();let epoch=0,cachedBytes=0;
- if(!Number.isSafeInteger(cacheLimit)||cacheLimit<max)throw Error("INVALID_CACHE_LIMIT");
+ const known=new Map(),cache=new Map(),urls=new Map(),published=new Set();let epoch=0,cachedBytes=0,max=legacyMax;
+ if(!Number.isSafeInteger(cacheLimit)||cacheLimit<legacyMax)throw Error("INVALID_CACHE_LIMIT");
+ function configure(limits){const n=limits?.maxFile??legacyMax;if(!Number.isSafeInteger(n)||n<1||n>hardMax||n>cacheLimit)throw Error("INVALID_MEDIA_LIMIT");max=n;}
  function dropBytes(id){const b=cache.get(id);if(b)cachedBytes-=b.length;if(urls.has(id))revokeURL(urls.get(id));urls.delete(id);cache.delete(id)}
  function touch(id){const b=cache.get(id);if(b){cache.delete(id);cache.set(id,b)}return b}
  function clear(){epoch++;for(const u of urls.values())revokeURL(u);known.clear();cache.clear();urls.clear();published.clear();cachedBytes=0}
@@ -53,6 +54,6 @@ function createConnectedMedia({run,uuid,makeURL=(b,mime)=>URL.createObjectURL(ne
   });
  }
  async function info(id){return run(async call=>{const r=await call("media.info",{id});if(r.ok)install([r.data]);return r})}
- return {add,load,info,install,reconcile,get,url,bytes,clear,evict};
+ return {add,load,info,install,reconcile,get,url,bytes,clear,evict,configure};
 }
 export {createConnectedMedia};
