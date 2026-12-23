@@ -139,10 +139,10 @@ try{
  });
  await test("病院メモの単独日付・猫別記録・レギュラーと共通資料を診察記録へ移行",async()=>{
  const cats=d.list("cat").slice(0,2),[ca,cb]=cats;assert.equal(cats.length,2);
- const raw="## ▼診察めも\n\n2026/12/20\n"+ca.name+"\n　4.89kg\n　レギュラー＝肛門腺\n　![不足](missing.pdf)\n\n"+cb.name+"\n　レギュラー＝耳掃除\n　![原本](exam.pdf)\n\n共通の架空メモ\n";
+ const raw="## ▼診察めも\n\n2026/12/20\n共通の架空メモ\n"+ca.name+"\n　4.89kg\n　レギュラー＝肛門腺\n　![不足](missing.pdf)\n\n"+cb.name+"\n　レギュラー＝耳掃除\n　![原本](exam.pdf)\n\n字下げなしの続き\n";
  const a=zip([{path:"診察めも.md",raw},{path:"exam.pdf",raw:"%PDF-visit",method:0}]),m=createConnectedImport(d);
  assert.equal((await m.load(file("visit.zip",a))).ok,true);const candidate=m.list().candidates.find(x=>x.visitPlan);assert.ok(candidate);assert.deepEqual(candidate.visitPlan.cats.map(c=>c.regularCheck),["肛門腺絞り","耳掃除"]);
- const z=await m.commitAll({confirmed:true});assert.equal(z.code,"IMPORT_INCOMPLETE");const row=m.list().candidates.find(x=>x.visitPlan),v=d.get("visit",row.recordId);assert.ok(v);assert.equal(v.hospitalId,null);assert.equal(v.date.value,"2026-12-20");assert.equal(v.cats[0].weightGrams,4890);assert.equal(v.cats[0].regularCheck,"肛門腺絞り");assert.equal(v.cats[1].regularCheck,"耳掃除");assert.ok(d.text(v.cats[0].body).includes("元のメモに添付あり"));assert.equal(v.cats[1].attachments.length,1);assert.ok(d.text(v.commonBody).includes("共通の架空メモ"));assert.equal(v.importSource.path,"診察めも.md");
+ const z=await m.commitAll({confirmed:true});assert.equal(z.code,"IMPORT_INCOMPLETE");const row=m.list().candidates.find(x=>x.visitPlan),v=d.get("visit",row.recordId);assert.ok(v);assert.equal(v.hospitalId,null);assert.equal(v.date.value,"2026-12-20");assert.equal(v.cats[0].weightGrams,4890);assert.equal(v.cats[0].regularCheck,"肛門腺絞り");assert.equal(v.cats[1].regularCheck,"耳掃除");assert.ok(d.text(v.cats[0].body).includes("元のメモに添付あり"));assert.equal(v.cats[1].attachments.length,1);assert.equal(d.text(v.commonBody),"共通の架空メモ\n");assert.ok(d.text(v.cats[1].body).includes("字下げなしの続き"));assert.ok(!d.text(v.cats[0].body).startsWith(ca.name));assert.ok(!d.text(v.cats[0].body).startsWith("　"));assert.equal(v.importSource.path,"診察めも.md");
  assert.equal((await m.load(file("visit.zip",a))).ok,true);const before=sent.length;assert.equal((await m.commitAll({confirmed:true})).code,"IMPORT_INCOMPLETE");assert.equal(m.list().candidates.find(x=>x.visitPlan).recordId,v.id);assert.equal(sent.slice(before).filter(r=>r.action==="record.create").length,0);
  });
  await test("混在メモを診察・検査・気になること・自由メモへ分類し原文・期間を保持",async()=>{

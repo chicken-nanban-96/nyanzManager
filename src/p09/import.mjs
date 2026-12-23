@@ -69,9 +69,11 @@ function planVisitBlock(raw,date,aliases){
  for(const line of raw.match(/[^\n]*\n|[^\n]+$/g)||[]){
   const v=line.trim().normalize("NFKC"),indented=/^[ \t　]/.test(line),inline=!indented?v.match(/^(.+?)[ \t]+(\d+(?:\.\d{1,3})?)\s*kg$/i):null,idSet=!indented?names.get(inline?inline[1].trim():v.replace(/[：:]$/,"")):null;
   if(idSet?.size===1){const catId=[...idSet][0];if(!rows.has(catId))rows.set(catId,{catId,ranges:[],weights:new Set(),regular:new Set()});current=rows.get(catId);if(inline&&Number(inline[2])>0)current.weights.add(Math.round(Number(inline[2])*1000))}
-  else if(v&&!indented)current=null;
+  // A cat owns all lines until the next explicit cat label or date boundary.
+  // Blank lines and unindented prose do not terminate its section.
+  else if(idSet&&idSet.size>1)current=null;
   add(current?current.ranges:commonRanges,offset,offset+line.length);
-  if(current&&indented){
+  if(current){
    const care=v.match(/^レギュラー\s*[=：:]\s*(.+)$/);
    if(care)current.regular.add(Object.hasOwn(regular,care[1].trim())?regular[care[1].trim()]:null);
    const w=v.match(/^(\d+(?:\.\d{1,3})?)\s*kg$/i);if(w&&Number(w[1])>0)current.weights.add(Math.round(Number(w[1])*1000));
@@ -94,7 +96,12 @@ function visitBodyRanges(raw,plan,aliases){
     const m=v.match(/^(.+?)[ \t]+(\d+(?:\.\d{1,3})?)\s*kg$/i),name=m?m[1].trim():v.replace(/[:：]$/,""),ids=names.get(name);
     omit=ids?.size===1&&ids.has(cat.catId)&&!(/^[ \t　]/.test(line))&&(!m||cat.weightGrams===Math.round(Number(m[2])*1000));
    }else if(at===0){const d=dateCandidate(line,true);omit=!!d&&!d.review&&d.value===plan.date&&/^(?:#{1,6}\s+)?\d{4}[\/-]\d{1,2}[\/-]\d{1,2}$/.test(v)}
-   if(!omit){const prev=out.at(-1);if(prev&&prev.end===at)prev.end=at+line.length;else out.push({start:at,end:at+line.length})}
+   if(!omit){
+    // One indentation level in the source denoted the cat's section. Keep
+    // deeper indentation as meaningful hierarchy and preserve inline offsets.
+    const indent=cat?(line.match(/^(?:　|\t| {1,2})/)?.[0].length??0):0,start=at+indent,end=at+line.length;
+    if(start<end){const prev=out.at(-1);if(prev&&prev.end===start)prev.end=end;else out.push({start,end})}
+   }
    at+=line.length;
   }}
   return out;
