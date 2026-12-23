@@ -3,7 +3,7 @@
 // (login/revocation/logout) in any future server adapter; journal lock is separate.
 const plain=x=>!!x&&typeof x==="object"&&!Array.isArray(x),own=(x,k)=>Object.hasOwn(x,k),exact=(x,keys)=>plain(x)&&Object.keys(x).length===keys.length&&keys.every(k=>own(x,k));
 const id=x=>typeof x==="string"&&/^[A-Za-z0-9_-]{1,100}$/.test(x),revision=x=>Number.isSafeInteger(x)&&x>=0;
-const core=["cat","hospital","visit","chartNumber"],medical=["medicine","examinationType","appointmentPurpose","examination","concern","appointment","membership","examinationPlan","calendarEvent"],notes=["folder","tag","template","note"],types=[...core,...medical,...notes],actions=["record.list","record.get","record.create","record.update","settings.get","settings.update","operation.status","trash.list","trash.delete","trash.restore","relation.list","relation.link","relation.unlink","tags.get","tags.set","tags.merge","tags.remove","settings.mark","folder.remove","template.remove","concern.append","concern.editEntry","benefit.list","benefit.use","plan.createRecord","appointment.createVisit","notification.list","notification.settings.get","notification.settings.update","notification.settings.reset","notification.mark","notification.markAll","media.begin","media.chunk","media.finish","media.discard","media.info","media.read","storage.usage","draft.list","draft.get","draft.save","draft.remove","draft.submit","note.duplicate","record.move","settings.moveFavorite","settings.rememberSearch","cat.appearance","view.load"];
+const core=["cat","hospital","visit","chartNumber"],medical=["medicine","examinationType","appointmentPurpose","examination","concern","appointment","membership","examinationPlan","calendarEvent"],notes=["folder","tag","template","note"],types=[...core,...medical,...notes],actions=["record.list","record.get","record.create","record.update","settings.get","settings.update","operation.status","trash.list","trash.delete","trash.restore","relation.list","relation.link","relation.unlink","tags.get","tags.set","tags.merge","tags.remove","settings.mark","folder.remove","template.remove","concern.append","concern.editEntry","benefit.list","benefit.use","plan.createRecord","appointment.createVisit","notification.list","notification.settings.get","notification.settings.update","notification.settings.reset","notification.mark","notification.markAll","media.begin","media.chunk","media.finish","media.discard","media.info","media.read","storage.usage","conflict.list","conflict.get","draft.list","draft.get","draft.save","draft.remove","draft.submit","note.duplicate","record.move","settings.moveFavorite","settings.rememberSearch","cat.appearance","view.load"];
 const ok=data=>({ok:true,code:"OK",data}),no=code=>({ok:false,code});
 const clone=x=>JSON.parse(JSON.stringify(x));
 function safe(x,depth=0){if(depth>40)return false;if(x===null||typeof x==="boolean")return true;if(typeof x==="number")return Number.isFinite(x);if(typeof x==="string")return x.length<=262144;if(Array.isArray(x))return x.length<=10000&&x.every(v=>safe(v,depth+1));return plain(x)&&Object.keys(x).length<=1000&&Object.keys(x).every(k=>!["__proto__","prototype","constructor"].includes(k)&&safe(x[k],depth+1))}
@@ -40,6 +40,20 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
      refs(shared,visibleMedia);refs(draftState.owners[actor],visibleMedia);
      return ok(clone({generation,actor,shared,settings:s.notes.settings[actor],notification:{generation:notification.generation,sequence:notification.sequence,settings:notification.settings[actor],inbox:notification.inbox[actor]},media:media.filter(m=>visibleMedia.has(m.id)).map(meta),...(p.includeDrafts===true?{drafts:{generation,items:Object.values(draftState.owners[actor])},inlineView:true,...(deltaViews?{deltaView:true,mediaLimits}:{})}:{})}));
     }
+    // Conflicts are private to the authenticated author. Shared projections
+    // never include either user's attempted payload.
+    if(r.action==="conflict.list"||r.action==="conflict.get"){
+     const rows=[...s.domain.conflicts,...s.medical.conflicts,...s.notes.conflicts].filter(c=>(c.actor??c.createdBy)===actor);
+     const describe=c=>({id:c.id,type:c.type,recordId:c.recordId??c.current?.id??null,at:c.at??c.createdAt,baseRevision:c.baseRevision??null,currentRevision:c.current?.revision??null});
+     if(r.action==="conflict.list"){
+      if(!exact(p,["offset","limit"])||!revision(p.offset)||!Number.isSafeInteger(p.limit)||p.limit<1||p.limit>30)return no("VALIDATION_ERROR");
+      const sorted=rows.map(describe).sort((a,b)=>String(b.at).localeCompare(String(a.at))||a.id.localeCompare(b.id));
+      return ok({generation,total:sorted.length,items:sorted.slice(p.offset,p.offset+p.limit)});
+     }
+     if(!exact(p,["id"])||!id(p.id))return no("VALIDATION_ERROR");
+     const matches=rows.filter(c=>c.id===p.id);if(matches.length!==1)return no("NOT_FOUND");
+     const c=matches[0];return ok(clone({...describe(c),current:c.current,draft:c.draft}));
+    }
     if(r.action==="storage.usage"){
      if(!exact(p,[]))return no("VALIDATION_ERROR");
      const committedBytes=media.reduce((n,m)=>n+(m.size??m.bytes.length),0);let drive=null;
@@ -54,7 +68,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
     // Conflict copies and operation results are not published records.
     for(const [k,records] of [["domain","shards"],["medical","records"],["notes","records"]]){
      refs(s[k][records],sharedRefs);refs(s[k].history,sharedRefs);
-     for(const c of s[k].conflicts)if(c.actor===actor)refs(c,ownRefs);
+     for(const c of s[k].conflicts)if((c.actor??c.createdBy)===actor)refs(c,ownRefs);
      for(const e of Object.values(s[k][k==="domain"?"operations":"ops"]))if(JSON.parse(e.signature).actor===actor)refs(e.result,ownRefs);
     }
     refs(draftState.owners[actor],ownRefs);

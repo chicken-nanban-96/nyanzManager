@@ -38,6 +38,15 @@ try{
  const muted={...p,operationId:randomUUID()};assert.equal((await admin.call("record.create",muted)).ok,true);assert.ok(!(await n(member)).data.items.some(x=>x.dedupeKey==="other_update:"+muted.operationId));
  const draft={id:"notify-private-draft",expectedRevision:0,value:{title:"非公開架空下書き"}};const count=(await n(member)).data.items.length;assert.equal((await admin.call("draft.save",draft)).ok,true);assert.equal((await n(member)).data.items.length,count);
  });
+ await test("競合控えを本人だけが一覧・取得・比較できる",async()=>{
+ const d=data();assert.equal((await d.refresh()).ok,true);const old=d.list("cat")[0],fields={name:old.name,birth:old.birth,arrival:old.arrival,death:old.death,memo:"共有者の確定入力"};
+ const updated=await member.call("record.update",{operationId:randomUUID(),target:{type:"cat",id:old.id},expectedRevision:old.revision,fields});assert.equal(updated.ok,true,updated.code);
+ const clash=await admin.call("record.update",{operationId:randomUUID(),target:{type:"cat",id:old.id},expectedRevision:old.revision,fields:{...fields,memo:"本人だけの競合入力"}});assert.equal(clash.code,"CONFLICT");
+ const list=await admin.call("conflict.list",{offset:0,limit:30});assert.equal(list.ok,true,list.code);const item=list.data.items.find(x=>x.type==="cat"&&x.recordId===old.id);assert.ok(item);assert.ok(!Object.hasOwn(item,"draft"));
+ const mine=await admin.call("conflict.get",{id:item.id});assert.equal(mine.ok,true);assert.equal(mine.data.draft.memo,"本人だけの競合入力");assert.equal(mine.data.current.revision,updated.data.revision);
+ assert.equal((await member.call("conflict.get",{id:item.id})).code,"NOT_FOUND");assert.ok(!(await member.call("conflict.list",{offset:0,limit:30})).data.items.some(x=>x.id===item.id));
+ assert.equal((await admin.call("conflict.list",{offset:0,limit:31})).code,"VALIDATION_ERROR");assert.equal((await admin.call("record.get",{target:{type:"cat",id:old.id}})).data.item.revision,updated.data.revision);
+ });
  await test("ログアウト後のHTTPアクセス拒否",async()=>{assert.equal((await member.call("session.logout")).ok,true);assert.equal((await member.call("record.list",{type:"cat"})).code,"SESSION_EXPIRED")});
 }finally{await host.close()}
 console.table(rows);if(rows.some(r=>!r.ok))process.exitCode=1;
