@@ -3,7 +3,9 @@ import {archivePath} from "./import.mjs";
 import {crc32} from "../app/zip.mjs";
 const MiB=1024*1024,MAX_INPUT=16*MiB,MAX_TOTAL=32*MiB,MAX_ENTRY=8*MiB,MAX_ENTRIES=500;
 const fail=code=>{throw Error(code)};
-const decode=b=>new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(b);
+// Apple Notes exports may contain valid UTF-8 filenames without general-purpose bit 11.
+// Accept only strict UTF-8; never guess another character encoding or replace invalid bytes.
+const decode=b=>{try{return new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(b)}catch{fail("ZIP_NAME_ENCODING")}};
 async function inflate(bytes,expected){
  const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw")),reader=stream.getReader(),out=new Uint8Array(expected);let offset=0;
  try{for(;;){const {done,value}=await reader.read();if(done)break;if(offset+value.length>expected)fail("ZIP_SIZE_MISMATCH");out.set(value,offset);offset+=value.length}}finally{await reader.cancel().catch(()=>{});reader.releaseLock()}
@@ -17,7 +19,7 @@ async function readImportZip(bytes,{decompress=inflate}={}){
  const count=u16(end+10),size=u32(end+12),base=u32(end+16);
  if(!count||count>MAX_ENTRIES||base+size!==end)bad();
  let c=base,total=0;const rows=[],seen=new Set(),spans=[];
- const name=(p,n,flags)=>{const b=bytes.subarray(p,p+n);if(!(flags&0x800)&&b.some(x=>x>127))fail("ZIP_NAME_ENCODING");const s=decode(b),dir=s.endsWith("/"),key=archivePath(dir?s.slice(0,-1):s);if(!key||/[\u0000-\u001f\u007f:%?#]/.test(key))fail("UNSAFE_ENTRY");return {raw:s,key,dir}};
+ const name=(p,n,flags)=>{const b=bytes.subarray(p,p+n);const s=decode(b),dir=s.endsWith("/"),key=archivePath(dir?s.slice(0,-1):s);if(!key||/[\u0000-\u001f\u007f:%?#]/.test(key))fail("UNSAFE_ENTRY");return {raw:s,key,dir}};
  for(let i=0;i<count;i++){
   if(c+46>end||u32(c)!==0x02014b50)bad();
   const flags=u16(c+8),method=u16(c+10),crc=u32(c+16),compressed=u32(c+20),length=u32(c+24),n=u16(c+28),extra=u16(c+30),comment=u16(c+32),disk=u16(c+34),external=u32(c+38),local=u32(c+42),os=u16(c+4)>>8;
@@ -59,7 +61,7 @@ async function openImportZip(file,{decompress=inflate}={}){
  if(!count||count>MAX_ARCHIVE_ENTRIES||size>MAX_DIRECTORY||base+size!==tailStart+e)fail("ZIP_SIZE_LIMIT");
  const central=await read(base,size),v=view(central),rows=[],seen=new Set();let c=0,total=0;
  function name(b,flags){
-  if(!(flags&0x800)&&b.some(x=>x>127))fail("ZIP_NAME_ENCODING");
+  
   const raw=decode(b),dir=raw.endsWith("/"),key=archivePath(dir?raw.slice(0,-1):raw);
   if(!key||/[\u0000-\u001f\u007f:%?#]/.test(key))fail("UNSAFE_ENTRY");
   return {raw,dir,key};

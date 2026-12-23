@@ -11,10 +11,10 @@ const enc=s=>Buffer.from(s,"utf8");
 function zip(entries,{descriptor=false}={}){
  let offset=0;const locals=[],centrals=[];
  for(const x of entries){
-  const name=enc(x.path),raw=Buffer.from(x.raw),method=x.method??8,packed=method===8?deflateRawSync(raw):raw,crc=crc32(raw),flags=0x800|(descriptor?8:0);
+  const name=Buffer.isBuffer(x.path)?x.path:enc(x.path),raw=Buffer.from(x.raw),method=x.method??8,packed=method===8?deflateRawSync(raw):raw,crc=crc32(raw),flags=(x.utf8===false?0:0x800)|(descriptor?8:0);
   const l=Buffer.alloc(30);l.writeUInt32LE(0x04034b50);l.writeUInt16LE(20,4);l.writeUInt16LE(flags,6);l.writeUInt16LE(method,8);if(!descriptor){l.writeUInt32LE(crc,14);l.writeUInt32LE(packed.length,18);l.writeUInt32LE(raw.length,22)}l.writeUInt16LE(name.length,26);
   const dd=Buffer.alloc(descriptor?16:0);if(descriptor){dd.writeUInt32LE(0x08074b50);dd.writeUInt32LE(crc,4);dd.writeUInt32LE(packed.length,8);dd.writeUInt32LE(raw.length,12)}
-  const c=Buffer.alloc(46);c.writeUInt32LE(0x02014b50);c.writeUInt16LE(0x314,4);c.writeUInt16LE(20,6);c.writeUInt16LE(flags,8);c.writeUInt16LE(method,10);c.writeUInt32LE(crc,16);c.writeUInt32LE(packed.length,20);c.writeUInt32LE(raw.length,24);c.writeUInt16LE(name.length,28);c.writeUInt32LE(x.external??(x.path.endsWith("/")?0x41ed0010:0x81a40000),38);c.writeUInt32LE(offset,42);
+  const c=Buffer.alloc(46);c.writeUInt32LE(0x02014b50);c.writeUInt16LE(0x314,4);c.writeUInt16LE(20,6);c.writeUInt16LE(flags,8);c.writeUInt16LE(method,10);c.writeUInt32LE(crc,16);c.writeUInt32LE(packed.length,20);c.writeUInt32LE(raw.length,24);c.writeUInt16LE(name.length,28);c.writeUInt32LE(x.external??(name.at(-1)===47?0x41ed0010:0x81a40000),38);c.writeUInt32LE(offset,42);
   locals.push(l,name,packed,dd);centrals.push(c,name);offset+=l.length+name.length+packed.length+dd.length;
  }
  const central=Buffer.concat(centrals),end=Buffer.alloc(22);end.writeUInt32LE(0x06054b50);end.writeUInt16LE(entries.length,8);end.writeUInt16LE(entries.length,10);end.writeUInt32LE(central.length,12);end.writeUInt32LE(offset,16);return Buffer.concat([...locals,central,end]);
@@ -24,6 +24,11 @@ const archive=zip([{path:"猫/",raw:"",method:0},{path:"猫/記録.md",raw:raw+r
 const file=(name,bytes)=>({name,size:bytes.length,arrayBuffer:async()=>Uint8Array.from(bytes).buffer});
 const tests=[];const test=async(name,fn)=>{try{await fn();tests.push({name,ok:true})}catch(e){tests.push({name,ok:false,error:e.message})}};
 await test("UTF-8名・stored/deflate・descriptor・原文バイト一致",async()=>{const m=await readImportZip(archive);assert.equal(m.size,2);assert.equal(Buffer.from(m.get("猫/記録.md").bytes).toString(),raw+raw2+secret);assert.equal(Buffer.from(m.get("猫/資料.pdf").bytes).toString(),"%PDF-fixture")});
+await test("UTF-8フラグなしの日本語ZIPを両経路で読み込む・不正UTF-8は拒否",async()=>{
+ const a=zip([{path:"猫/記録.md",raw:"架空本文",utf8:false},{path:"猫/資料.pdf",raw:"%PDF-fixture",utf8:false,method:0}]);
+ const m=await readImportZip(a),n=await openImportZip(new Blob([a]));assert.equal(Buffer.from(m.get("猫/記録.md").bytes).toString(),"架空本文");assert.equal(Buffer.from(await n.get("猫/資料.pdf").read()).toString(),"%PDF-fixture");
+ const bad=zip([{path:Buffer.from([255,46,109,100]),raw:"x",utf8:false}]);await assert.rejects(()=>readImportZip(bad),/ZIP_NAME_ENCODING/);await assert.rejects(()=>openImportZip(new Blob([bad])),/ZIP_NAME_ENCODING/);
+});
 await test("危険パス・大小文字重複・symlink拒否",async()=>{for(const entries of [[{path:"../bad.md",raw:"x"}],[{path:"a.md",raw:"x"},{path:"A.md",raw:"y"}],[{path:"link.md",raw:"x",external:0xa1ff0000}],[{path:"a",raw:"x"},{path:"a/b.md",raw:"y"}]])await assert.rejects(()=>readImportZip(zip(entries)))});
 await test("CRC破損・展開比率超過・切断拒否",async()=>{const x=zip([{path:"a.md",raw:"test",method:0}]);x[34]^=1;await assert.rejects(()=>readImportZip(x));await assert.rejects(()=>readImportZip(zip([{path:"a.md",raw:"x".repeat(50000)}])));await assert.rejects(()=>readImportZip(archive.subarray(0,archive.length-3)))});
 await test("約1GiBの仮想ZIPを部分読込・全体arrayBuffer禁止・原文一致",async()=>{
