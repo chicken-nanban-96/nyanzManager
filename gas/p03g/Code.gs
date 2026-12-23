@@ -272,11 +272,11 @@ const M3=(()=>{
 // (login/revocation/logout) in any future server adapter; journal lock is separate.
 const plain=x=>!!x&&typeof x==="object"&&!Array.isArray(x),own=(x,k)=>Object.hasOwn(x,k),exact=(x,keys)=>plain(x)&&Object.keys(x).length===keys.length&&keys.every(k=>own(x,k));
 const id=x=>typeof x==="string"&&/^[A-Za-z0-9_-]{1,100}$/.test(x),revision=x=>Number.isSafeInteger(x)&&x>=0;
-const core=["cat","hospital","visit","chartNumber"],medical=["medicine","examinationType","appointmentPurpose","examination","concern","appointment","membership","examinationPlan","calendarEvent"],notes=["folder","tag","template","note"],types=[...core,...medical,...notes],actions=["record.list","record.get","record.page","record.searchPage","record.historyPage","record.create","record.update","settings.get","settings.update","operation.status","trash.list","trash.delete","trash.restore","relation.list","relation.link","relation.unlink","tags.get","tags.set","tags.merge","tags.remove","settings.mark","folder.remove","template.remove","concern.append","concern.editEntry","benefit.list","benefit.use","plan.createRecord","appointment.createVisit","notification.list","notification.settings.get","notification.settings.update","notification.settings.reset","notification.mark","notification.markAll","media.begin","media.chunk","media.finish","media.discard","media.info","media.read","storage.usage","backup.status","backup.request","conflict.list","conflict.get","draft.list","draft.get","draft.save","draft.remove","draft.submit","note.duplicate","record.move","settings.moveFavorite","settings.rememberSearch","cat.appearance","view.load"];
+const core=["cat","hospital","visit","chartNumber"],medical=["medicine","examinationType","appointmentPurpose","examination","concern","appointment","membership","examinationPlan","calendarEvent"],notes=["folder","tag","template","note"],types=[...core,...medical,...notes],actions=["record.list","record.get","record.page","record.searchPage","record.historyPage","record.create","record.update","settings.get","settings.update","operation.status","trash.list","trash.delete","trash.restore","relation.list","relation.link","relation.unlink","tags.get","tags.set","tags.merge","tags.remove","settings.mark","folder.remove","template.remove","concern.append","concern.editEntry","benefit.list","benefit.use","plan.createRecord","appointment.createVisit","notification.list","notification.settings.get","notification.settings.update","notification.settings.reset","notification.mark","notification.markAll","media.begin","media.chunk","media.finish","media.discard","media.info","media.read","media.thumbnail.get","media.thumbnail.put","storage.usage","backup.status","backup.request","conflict.list","conflict.get","draft.list","draft.get","draft.save","draft.remove","draft.submit","note.duplicate","record.move","settings.moveFavorite","settings.rememberSearch","cat.appearance","view.load"];
 const ok=data=>({ok:true,code:"OK",data}),no=code=>({ok:false,code});
 const clone=x=>JSON.parse(JSON.stringify(x));
 function safe(x,depth=0){if(depth>40)return false;if(x===null||typeof x==="boolean")return true;if(typeof x==="number")return Number.isFinite(x);if(typeof x==="string")return x.length<=262144;if(Array.isArray(x))return x.length<=10000&&x.every(v=>safe(v,depth+1));return plain(x)&&Object.keys(x).length<=1000&&Object.keys(x).every(k=>!["__proto__","prototype","constructor"].includes(k)&&safe(x[k],depth+1))}
-function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSize,detectMedia,staging=null,now=()=>Date.now(),deferMedia=false,storageQuota=null,deltaViews=false,backupControl=null}){
+function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSize,detectMedia,staging=null,now=()=>Date.now(),deferMedia=false,storageQuota=null,deltaViews=false,backupControl=null,thumbnailStore=null}){
  if(mode!=="SYNTHETIC_ONLY"||typeof withRequestLock!=="function")throw Error("DISABLED");
  // Private staging is deliberately volatile until a record commits the original.
  const volatilePending=new Map(),chunkLimit=65536,uploadChunkLimit=131072,fileLimit=journal.mediaLimits?.maxFile??12*1024*1024,stageLimit=24*1024*1024,totalLimit=journal.mediaLimits?.maxCommittedBytes??stageLimit,countLimit=journal.mediaLimits?.maxCommittedCount??100;
@@ -363,6 +363,27 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
       const row={id:key,actor,name:p.name,mime:p.mime,size:p.size,received:0,ready:false,touched:t};if(staged)staged.create(row);else pending.set(key,{...row,bytes:new Uint8Array(p.size)});persist();return ok({id:key,received:0,ready:false,chunkLimit:uploadChunkLimit});
      }
      if(!id(p.id)||!p.id.startsWith("local-"))return no("VALIDATION_ERROR");
+     if(r.action==="media.thumbnail.get"||r.action==="media.thumbnail.put"){
+      const put=r.action==="media.thumbnail.put";
+      if(!exact(p,put?["id","hex"]:["id"]))return no("VALIDATION_ERROR");
+      const original=allowed(p.id)?committed.get(p.id):null;
+      if(!original)return no("NOT_FOUND");
+      if(!original.mime.startsWith("image/"))return no("MEDIA_TYPE");
+      if(!thumbnailStore||!original.sha256)return no("NOT_IMPLEMENTED");
+      const validHex=v=>typeof v==="string"&&v.length>=12&&v.length<=98304&&v.length%2===0&&/^[a-f0-9]+$/.test(v);
+      const jpeg=v=>{if(!validHex(v))return false;const b=new Uint8Array(v.length/2);for(let i=0;i<b.length;i++)b[i]=parseInt(v.slice(i*2,i*2+2),16);return detectMedia(b)?.mime==="image/jpeg"};
+      try{
+       const key=thumbnailStore.hash(JSON.stringify([original.id,original.sha256])),parse=raw=>{
+        if(raw===null)return null;const v=JSON.parse(raw);
+        if(!exact(v,["schema","originalId","originalSha","hex","sha256"])||v.schema!==1||v.originalId!==original.id||v.originalSha!==original.sha256||!jpeg(v.hex)||thumbnailStore.hash(v.hex)!==v.sha256)throw Error("INTEGRITY_ERROR");
+        return v;
+       };
+       let v=parse(thumbnailStore.read(key));
+       if(!v&&put){if(!jpeg(p.hex))return no("MEDIA_TYPE");const proposed={schema:1,originalId:original.id,originalSha:original.sha256,hex:p.hex,sha256:thumbnailStore.hash(p.hex)};v=parse(thumbnailStore.write(key,JSON.stringify(proposed)))}
+       if(!v)return no("THUMBNAIL_NOT_FOUND");
+       return ok({id:original.id,mime:"image/jpeg",hex:v.hex,sha256:v.sha256});
+      }catch(e){return no(e.message==="NOT_IMPLEMENTED"?"NOT_IMPLEMENTED":"THUMBNAIL_UNAVAILABLE")}
+     }
      if(r.action==="media.info"||r.action==="media.read"){
       // Only committed originals can be read across the two household accounts.
       if(!exact(p,r.action==="media.info"?["id"]:["id","offset","length"]))return no("VALIDATION_ERROR");
@@ -1685,7 +1706,7 @@ function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,n
  }});
  const journal=createSnapshotJournal({backend,mode,hash,hashBytes,byteSize,detectMedia,reuseParts,compact,deferMedia,maxCommittedBytes,maxCommittedCount,maxOriginalBytes});
  const staging=typeof port.readStageHead==="function"&&typeof port.writeStageHead==="function"?createStagingStore({port,mode,hash,byteSize,detectMedia,maxOriginalBytes}):null;
- const gateway=createCommandGateway({auth,journal,mode,byteSize,detectMedia,staging,now,deferMedia,storageQuota,deltaViews,backupControl,withRequestLock(fn){requireRequest();return fn()},makeData:(initialState,actor,mediaLookup)=>createDemoData({initialState,actor,mediaLookup,uuid,now:()=>new Date(now()).toISOString()})});
+ const gateway=createCommandGateway({auth,journal,mode,byteSize,detectMedia,staging,now,deferMedia,storageQuota,deltaViews,backupControl,thumbnailStore:deferMedia&&typeof port.readDerived==="function"&&typeof port.writeDerived==="function"?{hash,read:port.readDerived,write:port.writeDerived}:null,withRequestLock(fn){requireRequest();return fn()},makeData:(initialState,actor,mediaLookup)=>createDemoData({initialState,actor,mediaLookup,uuid,now:()=>new Date(now()).toISOString()})});
  // Owner-only method. Never exposed through the request router.
  function initializeFixtures(){try{return withRequest(()=>{checkAuth(port.readAuth());const data=createDemoData({uuid,now:()=>new Date(now()).toISOString()});return journal.initialize(data.snapshot())})}catch(e){return no(e.message==="BUSY"?"BUSY":"MAINTENANCE")}}
  // Owner-only tick, suitable for a time-driven GAS trigger. No HTTP route.
@@ -1981,7 +2002,24 @@ function createDrivePort({properties,drive,lock,uuid,byteSize,ownerEmail,rootId,
  function writeAuth(s){requireLock();store(KEY.auth,s)}
  function readStageHead(){requireLock();const h=parse(KEY.stage);if(h===null&&properties.get(KEY.stageInitialized)!==null)throw Error("INTEGRITY_ERROR");return h}
  function writeStageHead(value){requireLock();const old=readStageHead();if(!value||!Number.isSafeInteger(value.generation)||value.generation!==(old?old.generation+1:1))throw Error("INTEGRITY_ERROR");if(old===null)properties.set(KEY.stageInitialized,"YES");store(KEY.stage,value)}
- return {withLock,putBlob,getBlob,readHead,writeHead,readAuth,writeAuth,readStageHead,writeStageHead};
+ // Derived thumbnails are regenerable private files, not journal generations.
+ // A deterministic name binds the derivative to an immutable original.
+ function derivedName(key){if(!/^[a-f0-9]{64}$/.test(key))throw Error("VALIDATION_ERROR");return filePrefix+"thumb-"+key+".json"}
+ function readDerived(key){
+  requireLock();if(typeof drive.filesByName!=="function")throw Error("NOT_IMPLEMENTED");
+  const name=derivedName(key),rows=drive.filesByName(root.id,name);
+  if(!Array.isArray(rows)||rows.length>1)throw Error("INTEGRITY_ERROR");
+  if(!rows.length)return null;const f=checkFile(rows[0],rows[0].id);
+  if(f.name!==name||!Number.isSafeInteger(f.bytes)||f.bytes<1||f.bytes>110000)throw Error("INTEGRITY_ERROR");
+  const raw=drive.readText(f.id);if(typeof raw!=="string"||byteSize(raw)!==f.bytes)throw Error("INTEGRITY_ERROR");return raw;
+ }
+ function writeDerived(key,value){
+  requireLock();if(typeof value!=="string"||byteSize(value)>110000)throw Error("SIZE_LIMIT");
+  const old=readDerived(key);if(old!==null)return old;
+  const name=derivedName(key),f=drive.createJson(root.id,name,value);checkFile(f,f.id);
+  if(f.name!==name||readDerived(key)!==value)throw Error("INTEGRITY_ERROR");return value;
+ }
+ return {withLock,putBlob,getBlob,readHead,writeHead,readAuth,writeAuth,readStageHead,writeStageHead,readDerived,writeDerived};
 }
 
 // GAS binding. Run only in a NEW manually configured test project. No doGet/doPost.
@@ -2002,6 +2040,7 @@ function p03gGasDependencies_(){
  folder:id=>meta(folder(id)),
  empty:id=>{const f=folder(id);return !f.getFiles().hasNext()&&!f.getFolders().hasNext()},
  file:id=>fileMeta(file(id)),
+ filesByName:(id,name)=>{const it=folder(id).getFilesByName(name),rows=[];while(it.hasNext()&&rows.length<2){const f=it.next();handles.set(f.getId(),f);rows.push(fileMeta(f))}return rows},
  createJson:(id,name,text)=>{const x=folder(id).createFile(Utilities.newBlob(text,"application/json",name)),m=fileMeta(x);handles.set(m.id,x);return m},
  readText:id=>file(id).getBlob().getDataAsString("UTF-8")
  }};

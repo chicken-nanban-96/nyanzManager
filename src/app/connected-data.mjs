@@ -33,7 +33,7 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
  let previewHeld=false;
  async function previewRead(fn){
   if(previewHeld||held||phase!=="ready"||pending)return no("BUSY");previewHeld=true;const e=epoch;
-  const call=async(action,p)=>{if(!["media.info","media.read"].includes(action)||held||phase!=="ready"||pending||e!==epoch)return no("CANCELLED");const z=await client.call(action,p);if(e!==epoch||held||phase!=="ready"||pending)return no("CANCELLED");if(expired(z))disconnect();return z};
+  const call=async(action,p)=>{if(!["media.info","media.read","media.thumbnail.get","media.thumbnail.put"].includes(action)||held||phase!=="ready"||pending||e!==epoch)return no("CANCELLED");const z=await client.call(action,p);if(e!==epoch||held||phase!=="ready"||pending)return no("CANCELLED");if(expired(z))disconnect();return z};
   try{return await fn(call)}catch{return no("OUTCOME_UNKNOWN")}finally{previewHeld=false}
  }
  const media=createConnectedMedia({run:auxiliary,previewRun:previewRead,uuid,...mediaOptions});

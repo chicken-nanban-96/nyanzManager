@@ -24,7 +24,24 @@ function createDrivePort({properties,drive,lock,uuid,byteSize,ownerEmail,rootId,
  function writeAuth(s){requireLock();store(KEY.auth,s)}
  function readStageHead(){requireLock();const h=parse(KEY.stage);if(h===null&&properties.get(KEY.stageInitialized)!==null)throw Error("INTEGRITY_ERROR");return h}
  function writeStageHead(value){requireLock();const old=readStageHead();if(!value||!Number.isSafeInteger(value.generation)||value.generation!==(old?old.generation+1:1))throw Error("INTEGRITY_ERROR");if(old===null)properties.set(KEY.stageInitialized,"YES");store(KEY.stage,value)}
- return {withLock,putBlob,getBlob,readHead,writeHead,readAuth,writeAuth,readStageHead,writeStageHead};
+ // Derived thumbnails are regenerable private files, not journal generations.
+ // A deterministic name binds the derivative to an immutable original.
+ function derivedName(key){if(!/^[a-f0-9]{64}$/.test(key))throw Error("VALIDATION_ERROR");return filePrefix+"thumb-"+key+".json"}
+ function readDerived(key){
+  requireLock();if(typeof drive.filesByName!=="function")throw Error("NOT_IMPLEMENTED");
+  const name=derivedName(key),rows=drive.filesByName(root.id,name);
+  if(!Array.isArray(rows)||rows.length>1)throw Error("INTEGRITY_ERROR");
+  if(!rows.length)return null;const f=checkFile(rows[0],rows[0].id);
+  if(f.name!==name||!Number.isSafeInteger(f.bytes)||f.bytes<1||f.bytes>110000)throw Error("INTEGRITY_ERROR");
+  const raw=drive.readText(f.id);if(typeof raw!=="string"||byteSize(raw)!==f.bytes)throw Error("INTEGRITY_ERROR");return raw;
+ }
+ function writeDerived(key,value){
+  requireLock();if(typeof value!=="string"||byteSize(value)>110000)throw Error("SIZE_LIMIT");
+  const old=readDerived(key);if(old!==null)return old;
+  const name=derivedName(key),f=drive.createJson(root.id,name,value);checkFile(f,f.id);
+  if(f.name!==name||readDerived(key)!==value)throw Error("INTEGRITY_ERROR");return value;
+ }
+ return {withLock,putBlob,getBlob,readHead,writeHead,readAuth,writeAuth,readStageHead,writeStageHead,readDerived,writeDerived};
 }
 
 // GAS binding. Run only in a NEW manually configured test project. No doGet/doPost.
@@ -45,6 +62,7 @@ function p03eGasDependencies_(){
  folder:id=>meta(folder(id)),
  empty:id=>{const f=folder(id);return !f.getFiles().hasNext()&&!f.getFolders().hasNext()},
  file:id=>fileMeta(file(id)),
+ filesByName:(id,name)=>{const it=folder(id).getFilesByName(name),rows=[];while(it.hasNext()&&rows.length<2){const f=it.next();handles.set(f.getId(),f);rows.push(fileMeta(f))}return rows},
  createJson:(id,name,text)=>{const x=folder(id).createFile(Utilities.newBlob(text,"application/json",name)),m=fileMeta(x);handles.set(m.id,x);return m},
  readText:id=>file(id).getBlob().getDataAsString("UTF-8")
  }};
