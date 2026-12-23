@@ -46,12 +46,14 @@ function locateAttachments(raw,sourcePath,inventory,baseOffset=0){
  }
  return found;
 }
+// Resolve common Japanese name suffixes, refusing ambiguous aliases shared by multiple cats.
+function catAliases(name){const root=name.replace(/(?:ちゃん|さん|くん|君)$/,"");return [...new Set([name,root,...["ちゃん","さん","くん","君"].map(s=>root+s)].filter(Boolean))]}
 // Exact cat headings and explicit regular-care values only. Unknown prose remains common text.
 const visitHeading=/^#{1,6}[ \t　]+[▼●・]?[ \t　]*(?:診察[メめ][モも]|通院記録|診療記録)[ \t　]*\r?$/m;
 function planVisitBlock(raw,date,aliases){
  if(date?.precision!=="day"||date.review)return null;
  const names=new Map();
- for(const [name,id] of Object.entries(aliases)){if(!ident(id)||!name)continue;for(const alias of [name,name.replace(/(?:ちゃん|さん|くん|君)$/,"")]){if(!alias)continue;const key=alias.normalize("NFKC");if(!names.has(key))names.set(key,new Set());names.get(key).add(id)}}
+ for(const [name,id] of Object.entries(aliases)){if(!ident(id)||!name)continue;for(const alias of catAliases(name)){if(!alias)continue;const key=alias.normalize("NFKC");if(!names.has(key))names.set(key,new Set());names.get(key).add(id)}}
  const rows=new Map(),commonRanges=[];let current=null,offset=0;
  const add=(ranges,start,end)=>{const prev=ranges.at(-1);if(prev&&prev.end===start)prev.end=end;else ranges.push({start,end})};
  const regular={"爪切り":"爪切り","爪きり":"爪切り","肛門腺":"肛門腺絞り","肛門腺絞り":"肛門腺絞り","肛門腺しぼり":"肛門腺絞り","耳掃除":"耳掃除","耳そうじ":"耳掃除","歯磨き":"歯磨き","歯みがき":"歯磨き"};
@@ -84,13 +86,13 @@ function sourceCategory(title){
 }
 function explicitCats(label,raw,aliases){
  const names=new Map();
- for(const [name,id] of Object.entries(aliases))if(ident(id)&&name)for(const alias of [name,name.replace(/(?:ちゃん|さん|くん|君)$/,"")]){
+ for(const [name,id] of Object.entries(aliases))if(ident(id)&&name)for(const alias of catAliases(name)){
   if(!alias)continue;const key=alias.normalize("NFKC");if(!names.has(key))names.set(key,new Set());names.get(key).add(id);
  }
  const ids=new Set(),add=value=>{const set=names.get(value);if(set?.size===1)ids.add([...set][0])};
  const heading=cleanHeading(label);
  for(const match of heading.matchAll(/\(([^)]+)\)/g))add(match[1].trim());
- for(const [name] of names)if(heading===name||heading===name+"お薬"||heading===name+"点滴")add(name);
+ for(const [name] of names)if(heading===name||["お薬","点滴","書類","ご飯めも","ご飯メモ"].some(s=>heading===name+s))add(name);
  // Only a standalone cat label in a dated/explicit examination section is evidence.
  for(const line of raw.split(/\r?\n/))if(!/^[ \t　]/.test(line))add(line.trim().normalize("NFKC").replace(/[:：]$/,""));
  return [...ids];

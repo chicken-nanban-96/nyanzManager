@@ -150,7 +150,7 @@ try{
  const before=sent.length;assert.equal((await m.load(file("mixed-medical.zip",a))).ok,true);assert.equal((await m.commitAll({confirmed:true})).ok,true);assert.equal(sent.slice(before).filter(r=>r.action==="record.create").length,0);
  });
  await test("薬の種類は明示された薬だけ登録・既存の薬や投薬メモを上書きしない",async()=>{
- const raw="# お薬の種類\n### ⚫︎架空新薬\n説明A\n### ⚫︎サンプル薬\n説明B\n",cat=d.list("cat")[0],schedule=cat.name+"お薬.md",a=zip([{path:"お薬の種類.md",raw},{path:schedule,raw:"架空の在庫と投薬メモ"}]),m=createConnectedImport(d);
+ const raw="# お薬の種類\n### ⚫︎架空新薬\n説明A\n### ⚫︎サンプル薬\n説明B\n",cat=d.list("cat")[0],schedule=cat.name+"ちゃんお薬.md",a=zip([{path:"お薬の種類.md",raw},{path:schedule,raw:"架空の在庫と投薬メモ"}]),m=createConnectedImport(d);
  assert.equal((await m.load(file("medicine.zip",a))).ok,true);assert.equal(m.list().candidates.map(r=>r.recordType).filter(x=>x==="medicine").length,1);
  const z=await m.commitAll({confirmed:true});assert.equal(z.ok,true,z.code);const rows=m.list().candidates,drug=d.get("medicine",rows.find(r=>r.recordType==="medicine").recordId),dupe=d.get("note",rows.find(r=>r.duplicateMedicine).recordId),memo=d.get("note",rows.find(r=>r.sourcePath===schedule).recordId);
  assert.equal(drug.name,"架空新薬");assert.ok(d.body(drug).includes("説明A"));assert.ok(d.body(dupe).includes("説明B"));assert.equal(d.list("medicine").filter(x=>x.name==="サンプル薬").length,1);assert.deepEqual(memo.scope,{mode:"selected",catIds:[cat.id]});
