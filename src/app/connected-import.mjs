@@ -19,11 +19,12 @@ async function readSourceManifest(entries){
 const sha=async b=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",b)),x=>x.toString(16).padStart(2,"0")).join("");
 const secretLike=s=>/(?:^|\n)[ \t]*(?:ID|PW|ログインID|ユーザーID|パスワード)[ \t]*[:=]/i.test(s.normalize("NFKC"))||/(?:password|passwd|api[_ -]?key|secret|token|パスワード|暗証番号|認証情報|秘密鍵)\s*[:：=]|-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:ghp_|github_pat_|sk_live_|AKIA)[A-Za-z0-9_]{12,}/i.test(s);
 function createConnectedImport(data,{digest=sha}={}){
- let items=[],meta=null,originals=new Map(),epoch=0,busy=false,batching=false;
- function clear(){epoch++;items=[];meta=null;originals.clear()}
+ let items=[],meta=null,originals=new Map(),epoch=0,busy=false,batching=false,queue=null,queueRunning=false;
+ function clearCurrent(){items=[];meta=null;originals.clear()}
+ function clear(){epoch++;queue=null;clearCurrent()}
  function available(){return data.mode==="CONNECTED_SYNTHETIC_ONLY"&&data.state().phase==="ready"}
  function list({offset=0,limit=items.length,unmatchedLimit=10000}={}){if(!meta)return null;const {unmatched,...other}=meta;return {...clone(other),unmatched:unmatched.slice(0,unmatchedLimit),candidateCount:items.length,candidates:clone(items.slice(offset,offset+limit))}}
- async function load(file,{onProgress=()=>{}}={}){
+ async function loadOne(file,{onProgress=()=>{}}={}){
   if(!available())return no("REFRESH_REQUIRED");if(busy||batching)return no("BUSY");
   if(!file||typeof file.name!=="string"||!Number.isSafeInteger(file.size)||file.size<0||file.size>MAX_ARCHIVE||typeof file.arrayBuffer!=="function")return no("IMPORT_SIZE_LIMIT");
   const lower=file.name.toLowerCase();if(!lower.endsWith(".md")&&!lower.endsWith(".zip"))return no("IMPORT_FILE_TYPE");
@@ -232,6 +233,55 @@ function createConnectedImport(data,{digest=sha}={}){
    const s=summary();return result(s.imported===s.total&&s.unmatched===0&&s.attachmentsPending===0?"OK":"IMPORT_INCOMPLETE");
   }finally{batching=false}
  }
- return {load,list,review,commit,commitAll,summary,clear};
+ // File-backed multi-archive queue: retain File handles, not all archive contents.
+ // At most one archive is indexed/previewed at a time. Stable per-record operation
+ // IDs provide idempotent recovery when the same files are selected again.
+ async function load(file,options={}){
+  if(queueRunning)return no("BUSY");
+  const z=await loadOne(file,options);if(z.ok)queue=null;return z;
+ }
+ function batchState(){
+  if(!queue)return null;
+  return {fileCount:queue.files.length,index:queue.index,loaded:queue.loaded,completed:queue.results.length,results:clone(queue.results)};
+ }
+ async function loadMany(files,{onProgress=()=>{}}={}){
+  if(queueRunning||busy||batching)return no("BUSY");
+  if(!Array.isArray(files)||!files.length||files.length>100||files.some(f=>!f||typeof f.name!=="string"||!/\.(?:zip|md)$/i.test(f.name)||!Number.isSafeInteger(f.size)||f.size<0||f.size>MAX_ARCHIVE||typeof f.arrayBuffer!=="function"))return no("IMPORT_FILE_TYPE");
+  if(files.length===1)return load(files[0],{onProgress});
+  queueRunning=true;const e=epoch;
+  try{
+   const z=await loadOne(files[0],{onProgress:p=>onProgress({...p,fileIndex:0,fileCount:files.length})});
+   if(e!==epoch)return no("CANCELLED");
+   if(z.ok)queue={files:[...files],index:0,loaded:true,results:[]};
+   return z;
+  }finally{queueRunning=false}
+ }
+ async function commitBatch({confirmed=false,onProgress=()=>{},onReadProgress=()=>{}}={}){
+  if(!queue)return commitAll({confirmed,onProgress});
+  if(!available())return no("REFRESH_REQUIRED");if(queueRunning||busy||batching)return no("BUSY");if(confirmed!==true)return no("SECRET_REVIEW_REQUIRED");
+  const q=queue,e=epoch,actor=data.actor;queueRunning=true;
+  const valid=()=>queue===q&&e===epoch&&available()&&data.actor===actor;
+  const result=code=>({ok:code==="OK",code,data:batchState()});
+  try{
+   while(q.index<q.files.length){
+    if(!valid())return result("REFRESH_REQUIRED");
+    if(!q.loaded){
+     clearCurrent();
+     const loaded=await loadOne(q.files[q.index],{onProgress:p=>onReadProgress({...p,fileIndex:q.index,fileCount:q.files.length})});
+     if(!valid())return result("REFRESH_REQUIRED");if(!loaded.ok)return result(loaded.code);
+     q.loaded=true;
+    }
+    const z=await commitAll({confirmed:true,onProgress:s=>onProgress({...s,fileIndex:q.index,fileCount:q.files.length})});
+    if(!valid())return result("REFRESH_REQUIRED");
+    // Missing originals/blocked candidates remain visible in the file result,
+    // but do not stop unrelated archives. Unknown writes and hard errors stop.
+    if(!z.ok&&(z.code!=="IMPORT_INCOMPLETE"||z.data?.remaining!==0))return result(z.code);
+    q.results.push({index:q.index,code:z.code,...summary()});q.index++;
+    if(q.index<q.files.length){q.loaded=false;clearCurrent()}
+   }
+   return result(q.results.some(r=>r.code!=="OK")?"IMPORT_INCOMPLETE":"OK");
+  }finally{queueRunning=false}
+ }
+ return {load,loadMany,batchState,commitBatch,list,review,commit,commitAll,summary,clear};
 }
 export {createConnectedImport};

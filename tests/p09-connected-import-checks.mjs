@@ -170,6 +170,18 @@ try{
  assert.equal(saved.length,2);assert.ok(saved.every(r=>r.status==="unconfirmed"&&r.scope.mode==="none"));assert.deepEqual(saved.map(r=>r.title),["架空質問その一","架空質問その二"]);assert.equal(saved.map(r=>d.body(r)).join(""),raw);
  const before=sent.length;assert.equal((await m.load(file("concerns.zip",a))).ok,true);assert.equal((await m.commitAll({confirmed:true})).ok,true);assert.equal(sent.slice(before).filter(r=>r.action==="record.create").length,0);
  });
+ await test("複数ZIPを一回の確認で順次取り込み・欠落のあるファイルの次も処理・再開冪等",async()=>{
+ const m=createConnectedImport(d),a=file("one.zip",zip([{path:"batch-one.md",raw:"架空A"}])),b=file("two.zip",zip([{path:"batch-two.md",raw:"架空B\n![不足](missing.pdf)"}])),c=file("three.zip",zip([{path:"batch-three.md",raw:"架空C"}]));
+ let reads=0;const last={...c,arrayBuffer:async()=>{reads++;return c.arrayBuffer()}};
+ assert.equal((await m.loadMany([a,b,last])).ok,true);assert.equal(reads,0);assert.equal(m.batchState().fileCount,3);assert.equal((await m.commitBatch()).code,"SECRET_REVIEW_REQUIRED");
+ const z=await m.commitBatch({confirmed:true});assert.equal(z.code,"IMPORT_INCOMPLETE");assert.equal(z.data.completed,3);assert.deepEqual(z.data.results.map(r=>r.code),["OK","IMPORT_INCOMPLETE","OK"]);assert.equal(reads,1);assert.equal(z.data.results[1].attachmentsPending,1);
+ assert.equal(d.list("note").filter(n=>n.importSource?.path?.startsWith("batch-")).length,3);
+ const before=sent.length;assert.equal((await m.loadMany([a,b,last])).ok,true);assert.equal((await m.commitBatch({confirmed:true})).code,"IMPORT_INCOMPLETE");assert.equal(sent.slice(before).filter(r=>r.action==="record.create").length,0);m.clear();assert.equal(m.batchState(),null);
+ });
+ await test("複数ZIPの読込異常で停止し未処理ファイルは登録しない",async()=>{
+ const m=createConnectedImport(d),a=file("first.md",enc("架空先頭")),b={...file("bad.zip",enc("invalid")),arrayBuffer:async()=>{throw Error("read failed")}},c=file("last.md",enc("架空最後"));
+ assert.equal((await m.loadMany([a,b,c])).ok,true);const z=await m.commitBatch({confirmed:true});assert.equal(z.ok,false);assert.equal(z.data.completed,1);assert.equal(z.data.index,1);assert.equal(z.data.loaded,false);assert.equal(m.list(),null);assert.equal(d.list("note").filter(n=>n.importSource?.path==="last.md").length,0);assert.equal((await m.commitBatch({confirmed:true})).ok,false);assert.equal(m.batchState().completed,1);
+ });
  await test("薬の種類は明示された薬だけ登録・既存の薬や投薬メモを上書きしない",async()=>{
  const raw="# お薬の種類\n### ⚫︎架空新薬\n説明A\n### ⚫︎サンプル薬\n説明B\n",cat=d.list("cat")[0],schedule=cat.name+"ちゃんお薬.md",a=zip([{path:"お薬の種類.md",raw},{path:schedule,raw:"架空の在庫と投薬メモ"}]),m=createConnectedImport(d);
  assert.equal((await m.load(file("medicine.zip",a))).ok,true);assert.equal(m.list().candidates.map(r=>r.recordType).filter(x=>x==="medicine").length,1);
