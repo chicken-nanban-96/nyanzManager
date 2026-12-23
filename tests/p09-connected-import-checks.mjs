@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {deflateRawSync} from "node:zlib";
 import {randomUUID} from "node:crypto";
 import {crc32} from "../src/app/zip.mjs";
-import {readImportZip} from "../src/p09/import-archive.mjs";
+import {readImportZip,openImportZip} from "../src/p09/import-archive.mjs";
 import {createConnectedImport} from "../src/app/connected-import.mjs";
 import {createConnectedData} from "../src/app/connected-data.mjs";
 import {createCommandClient} from "../src/app/command-client.mjs";
@@ -26,6 +26,17 @@ const tests=[];const test=async(name,fn)=>{try{await fn();tests.push({name,ok:tr
 await test("UTF-8名・stored/deflate・descriptor・原文バイト一致",async()=>{const m=await readImportZip(archive);assert.equal(m.size,2);assert.equal(Buffer.from(m.get("猫/記録.md").bytes).toString(),raw+raw2+secret);assert.equal(Buffer.from(m.get("猫/資料.pdf").bytes).toString(),"%PDF-fixture")});
 await test("危険パス・大小文字重複・symlink拒否",async()=>{for(const entries of [[{path:"../bad.md",raw:"x"}],[{path:"a.md",raw:"x"},{path:"A.md",raw:"y"}],[{path:"link.md",raw:"x",external:0xa1ff0000}],[{path:"a",raw:"x"},{path:"a/b.md",raw:"y"}]])await assert.rejects(()=>readImportZip(zip(entries)))});
 await test("CRC破損・展開比率超過・切断拒否",async()=>{const x=zip([{path:"a.md",raw:"test",method:0}]);x[34]^=1;await assert.rejects(()=>readImportZip(x));await assert.rejects(()=>readImportZip(zip([{path:"a.md",raw:"x".repeat(50000)}])));await assert.rejects(()=>readImportZip(archive.subarray(0,archive.length-3)))});
+await test("約1GiBの仮想ZIPを部分読込・全体arrayBuffer禁止・原文一致",async()=>{
+ const a=zip([{path:"猫/記録.md",raw},{path:"猫/資料.pdf",raw:"%PDF-fixture",method:0}],{descriptor:true});
+ const end=a.subarray(a.length-22),base=end.readUInt32LE(16),local=a.subarray(0,base),central=a.subarray(base,a.length-22),tail=Buffer.concat([central,end]);
+ const offset=1024**3;tail.writeUInt32LE(offset,tail.length-6);
+ let readBytes=0,maxRead=0;const sparse={size:offset+tail.length,slice(start,stop){const n=stop-start;readBytes+=n;maxRead=Math.max(maxRead,n);assert.ok(n<=65557);const b=Buffer.alloc(n);for(const [at,part] of [[0,local],[offset,tail]]){const lo=Math.max(at,start),hi=Math.min(at+part.length,stop);if(hi>lo)part.copy(b,lo-start,lo-at,hi-at)}return {arrayBuffer:async()=>Uint8Array.from(b).buffer}},arrayBuffer:async()=>{throw Error("FULL_ARCHIVE_READ")}};
+ const index=await openImportZip(sparse);assert.equal(index.size,2);assert.equal(Buffer.from(await index.get("猫/記録.md").read()).toString(),raw);assert.equal(Buffer.from(await index.get("猫/資料.pdf").read()).toString(),"%PDF-fixture");assert.ok(readBytes<100000);assert.ok(maxRead<=65557);
+});
+await test("部分読込の危険パスと原本CRC検査",async()=>{
+ const make=b=>new Blob([b]);await assert.rejects(()=>openImportZip(make(zip([{path:"../bad.md",raw:"x"}]))));
+ const b=zip([{path:"a.md",raw:"test",method:0}]);b[34]^=1;const i=await openImportZip(make(b));await assert.rejects(()=>i.get("a.md").read(),/ZIP_CRC_MISMATCH/);
+});
 const h=await startConnectedHost(),post=(path,body)=>fetch(h.origin+path,{method:"POST",headers:{"Content-Type":"application/json",Origin:h.origin},body});
 async function client(role,observe=()=>{}){const s=await(await post("/fixture/session",JSON.stringify({role}))).json();return createCommandClient({send:async b=>{observe(JSON.parse(b));return (await post("/fixture/command",b)).text()},getToken:()=>s.token,requestId:randomUUID,byteSize:Buffer.byteLength})}
 try{
@@ -65,6 +76,11 @@ try{
   let calls=0;const fake={mode:"CONNECTED_SYNTHETIC_ONLY",actor:"fixture-admin",state:()=>({phase:"ready"}),list:()=>[],save:async()=>{calls++;return {ok:false,code:"OUTCOME_UNKNOWN"}}};
   const m=createConnectedImport(fake);assert.equal((await m.load(file("unknown.md",enc(raw+"# 2026/12/23 架空\n本文\n")))).ok,true);
   const z=await m.commitAll({confirmed:true});assert.equal(z.code,"OUTCOME_UNKNOWN");assert.equal(z.data.remaining,2);assert.equal(calls,1);
+ });
+ await test("実Blobの部分読込経路で本文と原本を一括登録",async()=>{
+  const a=zip([{path:"lazy.md",raw:"前\n![検査](lazy.pdf)\n後"},{path:"lazy.pdf",raw:"%PDF-lazy",method:0}]),b=new Blob([a]);
+  const m=createConnectedImport(d);assert.equal((await m.load({name:"lazy.zip",size:b.size,slice:(a,z)=>b.slice(a,z),arrayBuffer:async()=>{throw Error("FULL_ARCHIVE_READ")}})).ok,true);
+  const z=await m.commitAll({confirmed:true});assert.equal(z.ok,true,z.code);const note=d.get("note",m.list().candidates[0].recordId);assert.equal(d.body(note),"前\n![検査](lazy.pdf)\n後");assert.equal(Buffer.from(d.media.bytes(note.attachments[0].attachmentId)).toString(),"%PDF-lazy");
  });
  await test("不正UTF-8・未対応拡張子・切断時の読込拒否",async()=>{assert.equal((await i.load(file("a.md",Buffer.from([0xff])))).ok,false);assert.equal((await i.load(file("a.html",enc("x")))).code,"IMPORT_FILE_TYPE");d.disconnect();assert.equal((await i.load(file("a.md",enc(raw)))).code,"REFRESH_REQUIRED")});
 }finally{await h.close()}
