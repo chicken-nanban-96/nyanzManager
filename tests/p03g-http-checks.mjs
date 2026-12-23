@@ -41,6 +41,15 @@ test("所有者の定期通知は記録から生成・再実行で重複なし�
  const z=tick(x.d);assert.equal(z.ok,true,z.code);assert.ok(Number.isInteger(z.data.created));assert.equal(tick(x.d).data.created,0);
  assert.equal(x.call("runP03gNotifications",{},token).code,"NOT_IMPLEMENTED");assert.equal(x.call("notification.run",{},token).code,"NOT_IMPLEMENTED");
  x.props.set("P03G_HTTP_ENABLE","0");assert.equal(tick(x.d).code,"DISABLED");});
+test("定期通知に容量80%とバックアップ結果を追加・本人設定と日次重複防止",()=>{const x=setup();assert.equal(initialize(x.d).ok,true);x.enable();const token=x.login().data.session;
+ x.d.storageQuota=()=>({used:85,limit:100});x.props.set("P03G_BACKUP_ENABLE","SYNTHETIC_ONLY");x.props.set("P03G_BACKUP_ROOT_ID","p03g-backup-root");
+ const at=x.d.nowMs();x.props.set("P03G_BACKUP_STATUS",JSON.stringify({lastCompleteAt:at,lastStep:{at,code:"OK",complete:true}}));
+ const items=()=>x.call("notification.list",{unreadOnly:false},token).data.items;
+ assert.equal(tick(x.d).ok,true);assert.equal(items().filter(n=>n.kind==="storage_warning").length,1);assert.equal(items().filter(n=>n.kind==="backup_success").length,0);assert.equal(tick(x.d).data.created,0);
+ const prefs=x.call("notification.settings.get",{},token).data;assert.equal(x.call("notification.settings.update",{expectedGeneration:prefs.notificationGeneration,patches:{backup_success:{app:true}}},token).ok,true);
+ x.props.set("P03G_BACKUP_STATUS",JSON.stringify({lastCompleteAt:at,lastStep:{at,code:"WRITE_FAILED",complete:false}}));
+ assert.equal(tick(x.d).ok,true);assert.equal(items().filter(n=>n.kind==="backup_success").length,1);assert.equal(items().filter(n=>n.kind==="backup_failure").length,1);assert.equal(tick(x.d).data.created,0);
+ x.d.storageQuota=()=>{throw Error("DRIVE")};assert.equal(tick(x.d).ok,true);});
 test("大容量試験profileは明示設定のみ・通常profileと区別",()=>{const x=setup();assert.equal(initialize(x.d).ok,true);x.enable();const token=x.login().data.session;
  assert.equal(x.call("storage.usage",{},token).data.limits.maxCommittedCount,100);x.props.set("P03G_CAPACITY_PROFILE","large_trial");const r=x.call("storage.usage",{},token);assert.equal(r.ok,true,r.code);assert.equal(r.data.limits.maxCommittedBytes,2*1024**3);assert.equal(r.data.limits.maxCommittedCount,10000);assert.equal(r.data.limits.maxFile,24*1024*1024);
  assert.equal(backupStep(x.d).code,"DISABLED");x.props.set("P03G_BACKUP_ENABLE","SYNTHETIC_ONLY");x.props.set("P03G_BACKUP_ROOT_ID",rootId);assert.equal(backupStep(x.d).code,"UNSAFE_ROOT");assert.equal(x.call("runP03gBackupStep",{},token).code,"NOT_IMPLEMENTED");assert.equal(restoreStep(x.d).code,"DISABLED");assert.equal(x.call("runP03gRestoreStep",{},token).code,"NOT_IMPLEMENTED");

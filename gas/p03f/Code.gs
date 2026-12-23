@@ -1666,9 +1666,27 @@ function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,n
    const {snapshot,generation,media}=current.data,originals=new Map(media.map(m=>[m.id,m]));
    const model=createDemoData({initialState:snapshot,actor:"fixture-admin",mediaLookup:id=>originals.get(id),uuid,now:()=>new Date(now()).toISOString()});
    const z=model.notificationPreview();if(!z.ok)return z;
-   if(!z.data.count)return {ok:true,code:"OK",data:{created:0,generation}};
+   // Operational alerts use the same per-recipient preferences and daily JST deduplication.
+   // Optional quota/status failures must not interrupt appointment notifications.
+   const at=now(),dayKey=t=>Number.isSafeInteger(t)&&t>=0&&t<=at?new Date(t+9*3600000).toISOString().slice(0,10):null,day=dayKey(at),events=[];
+   const add=kind=>events.push({kind,occurrenceId:day,at,recipients:["fixture-admin","fixture-member"],target:null});
+   const bytes=media.reduce((n,m)=>n+(m.size??m.bytes?.length??0),0);
+   let warning=bytes>=maxCommittedBytes*0.8||media.length>=maxCommittedCount*0.8;
+   if(typeof storageQuota==="function")try{const q=storageQuota();if(Number.isFinite(q?.used)&&Number.isFinite(q?.limit)&&q.limit>0&&q.used>=0)warning=warning||q.used>=q.limit*0.8}catch{}
+   if(warning)add("storage_warning");
+   if(typeof backupControl==="function")try{
+    const r=backupControl("status"),b=r.ok?r.data:null;
+    if(b?.configured){
+     if(dayKey(b.lastCompleteAt)===day)add("backup_success");
+     const last=b.lastStep;
+     if(last&&dayKey(last.at)===day&&!["OK","BUSY","STALE_GENERATION","DISABLED"].includes(last.code))add("backup_failure");
+    }
+   }catch{}
+   const extra=model.notifications.generate(events);if(!extra.ok)return extra;
+   const count=z.data.count+extra.data.count;
+   if(!count)return {ok:true,code:"OK",data:{created:0,generation}};
    const next=model.snapshot(),write=journal.commit(next,generation);
-   return write.ok?{ok:true,code:"OK",data:{created:z.data.count,generation:write.data.generation}}:write;
+   return write.ok?{ok:true,code:"OK",data:{created:count,generation:write.data.generation}}:write;
   })}catch(e){return no(["BUSY","DISABLED","INTEGRITY_ERROR","SIZE_LIMIT"].includes(e.message)?e.message:"MAINTENANCE")}
  }
  // Deltas only compare two authorized projections inside the same request lock.
