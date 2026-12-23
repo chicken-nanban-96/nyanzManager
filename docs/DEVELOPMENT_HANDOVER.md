@@ -345,3 +345,7 @@ captureStepを追加。元データはメタ情報のみ取得し、原本は1�
 
 ## バックアップ側2MiB超分割・定期実行入口・容量profile（2026-12-23）
 バックアップの大きいメタデータ/進捗/manifestを分割し小さいrefを保持、既存形式と互換。P03g所有者専用runP03gBackupStepを追加（別の非公開専用root、P03G_BACKUP_ENABLE=SYNTHETIC_ONLY、HTTP試験有効時、1回1原本、時刻トリガー手動設定）。P03G_CAPACITY_PROFILE=large_trialで2GiB/10000件の試験profileを明示設定可、既定の試験上限は維持。無制限化・12MiB超個別原本・実Drive時間・大容量復元は未解決。旧世代の保持によりDrive物理使用量は原本サイズより大きい。前段ead3e46 CI51224131038成功。今回CI未確認・実データ禁止・未配備。
+
+
+## 大容量の隔離復元を段階実行（2026-12-23）
+独立バックアップのrestoreStepとjournal.initializeStepを追加。空の別rootにのみ、元snapshot/媒体metadataのfingerprint固定、原本単位の検証済み転送、stage checkpoint、最終head一度だけ公開。大容量時は全体原本をメモリへ載せない。完了後同一snapshotの再実行は冪等、異内容・元領域への復元禁止。27MiB超の架空原本と旧原本の段階保全・復元試験を追加。実GASの復元入口、選択復元、本番環境への切替、実Drive性能は未完。前段d3416f5 CI51224433914成功。今回CI未確認。

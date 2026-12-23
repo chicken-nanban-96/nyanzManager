@@ -50,6 +50,19 @@ function backupChecks({createDemoData,createSnapshotJournal,createIndependentBac
  for(let i=0;i<4;i++){const r=x.archive.captureStep(x.src.journal);if(!r.ok)throw Error(r.code);if(r.data.complete)break}
  const a=x.archive.verify();if(!a.ok)throw Error(a.code);const r=x.archive.restoreIsolated({destinationId:"restore",destinationJournal:x.dst.journal});if(!r.ok)throw Error(r.code);return JSON.stringify(x.src.journal.readCurrent().data.snapshot)===JSON.stringify(x.dst.journal.readCurrent().data.snapshot);
  });
+ test("27MiB超の原本を個別に保全・別領域へ段階復元",()=>{
+  const x=setup(),cfg={mode:"SYNTHETIC_ONLY",hash,hashBytes,byteSize,detectMedia,compact:true,deferMedia:true,maxCommittedBytes:64*1024*1024,maxCommittedCount:200};
+  const source=createSnapshotJournal({...cfg,backend:x.src.p}),dest=createSnapshotJournal({...cfg,backend:x.dst.p}),cur=source.readCurrent({metadataOnly:true}),s=cur.data.snapshot,size=9*1024*1024,bytes=new Uint8Array(size);
+  bytes.set([255,216,255]);bytes.set([255,217],size-2);
+  const ids=["local-large-backup-a","local-large-backup-b","local-large-backup-c"],cat=s.domain.shards.cat[0];cat.photos=ids.map((id,i)=>({id:"large-use-"+i,attachmentId:id,placement:"standalone",displayMode:"preview",previewSize:"medium",rank:i}));cat.representativeUseId="large-use-0";
+  const z=source.commit(s,cur.data.generation,id=>({id,name:id+".jpg",mime:"image/jpeg",ext:"jpg",bytes}));if(!z.ok)throw Error(z.code);
+  let done=false;for(let i=0;i<7;i++){const r=x.archive.captureStep(source);if(!r.ok)throw Error(r.code);if(r.data.complete){done=true;break}}if(!done||x.archive.verify().code!=="SIZE_LIMIT")return false;
+  const opts={destinationId:"restore",destinationJournal:dest,emptyDestination:x.dst.empty};if(x.archive.restoreStep({...opts,destinationId:"source"}).code!=="UNSAFE_ROOT")return false;
+  done=false;for(let i=0;i<7;i++){const r=x.archive.restoreStep(opts);if(!r.ok)throw Error(r.code);if(r.data.complete){done=true;break}if(x.dst.head()!==null)return false}
+  if(!done||!x.archive.restoreStep(opts).data.complete)return false;
+  const after=dest.readCurrent({metadataOnly:true});if(!after.ok||JSON.stringify(after.data.snapshot)!==JSON.stringify(s)||after.data.media.length!==4||dest.readCurrent().code!=="SIZE_LIMIT")return false;
+  return ids.every(id=>String(dest.readOriginalRange(id,0,size-2,2).data.bytes)==="255,217")&&x.archive.verifyIndex().ok;
+ });
  test("保存領域が壊れても独立バックアップから復元",()=>{const x=setup(),a=x.archive.capture(x.src.journal);if(!a.ok)return false;x.src.files.clear();if(x.src.journal.readCurrent().ok)return false;const r=x.archive.restoreIsolated({destinationId:"restore",destinationJournal:x.dst.journal});return r.ok&&r.data.snapshotHash===a.data.snapshotHash&&x.dst.journal.readCurrent().ok});
  test("元/バックアップ領域への復元・使用済み復元先拒否",()=>{const x=setup();if(!x.archive.capture(x.src.journal).ok)return false;if(x.archive.restoreIsolated({destinationId:"source",destinationJournal:x.src.journal}).code!=="UNSAFE_ROOT"||x.archive.restoreIsolated({destinationId:"archive",destinationJournal:x.dst.journal}).code!=="UNSAFE_ROOT")return false;if(!x.archive.restoreIsolated({destinationId:"restore",destinationJournal:x.dst.journal}).ok)return false;const h=x.dst.head();return x.archive.restoreIsolated({destinationId:"restore",destinationJournal:x.dst.journal}).code==="ALREADY_INITIALIZED"&&JSON.stringify(h)===JSON.stringify(x.dst.head())});
  test("非空の未初期化バックアップ・復元領域を拒否",()=>{const x=setup();x.arc.files.set("unrelated",{text:"existing"});if(x.archive.capture(x.src.journal).code!=="ROOT_NOT_EMPTY"||x.arc.files.size!==1)return false;const y=setup();if(!y.archive.capture(y.src.journal).ok)return false;y.dst.files.set("unrelated",{text:"existing"});return !y.archive.restoreIsolated({destinationId:"restore",destinationJournal:y.dst.journal}).ok&&y.dst.files.size===1});

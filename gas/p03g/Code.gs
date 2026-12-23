@@ -187,7 +187,8 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
   validateSnapshot(s,seen);if(!metadataOnly&&mediaIndex.reduce((n,x)=>n+x.size,0)>fullReadLimit)throw Error("SIZE_LIMIT");const media=mediaIndex.map(metadataOnly?mediaMetadata:readMedia);return {generation:h.generation,snapshot:s,media,mediaIndex,parts,segmentedParts};
  }
  function locked(fn){try{return backend.withLock(fn)}catch(e){return no(code(e))}}
- function publish(s,generation,old=null,lookup=resolveMedia){const media=collect(s,old?.mediaIndex||[],lookup).map(x=>x.existing||putMedia(x.m));let manifest;
+ function publish(s,generation,old=null,lookup=resolveMedia){const media=collect(s,old?.mediaIndex||[],lookup).map(x=>x.existing||putMedia(x.m));return publishIndex(s,generation,old,media)}
+ function publishIndex(s,generation,old,media){let manifest;
   // Keep one small immutable JSON snapshot per generation; originals remain separate.
   // Above the existing per-blob limit, retain the independently validated shard format.
   const packed={schemaVersion:5,generation,snapshot:s,media,chunkBytes};
@@ -205,6 +206,44 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
   }
   const h={generation,manifest};try{backend.writeHead(h)}catch{try{if(JSON.stringify(backend.readHead())===JSON.stringify(h)){load(deferMedia);return ok({generation})}}catch{}return no("OUTCOME_UNKNOWN")}try{if(JSON.stringify(backend.readHead())!==JSON.stringify(h))return no("OUTCOME_UNKNOWN");load(deferMedia)}catch{return no("OUTCOME_UNKNOWN")}return ok({generation})}
  function initialize(s,lookup=resolveMedia){return locked(()=>backend.readHead()===null?publish(s,0,null,lookup):no("ALREADY_INITIALIZED"))}
+ // Restore only into an explicitly empty isolated destination. Each invocation
+ // writes at most one original. A verified stage cannot change its snapshot or
+ // expected original list midway. Neither auth nor live records are overwritten.
+ function initializeStep(s,expected,original=null,{emptyDestination}={}){
+  if(typeof backend.readStageHead!=="function"||typeof backend.writeStageHead!=="function"||typeof emptyDestination!=="function")return no("NOT_IMPLEMENTED");
+  return locked(()=>{
+   const fields=["id","name","mime","ext","size","sha256"],clean=m=>Object.fromEntries(fields.map(k=>[k,m[k]]));
+   if(!Array.isArray(expected)||expected.length>maxCount)throw Error("SIZE_LIMIT");
+   const ids=mediaRefs(s),seen=new Set();let total=0;
+   for(const m of expected){if(!exact(m,fields)||!id(m.id)||!m.id.startsWith("local-")||!goodName(m.name)||!gen(m.size)||m.size<1||m.size>maxFile||!digest(m.sha256)||typeof m.mime!=="string"||typeof m.ext!=="string"||seen.has(m.id)||!ids.has(m.id))throw Error("INTEGRITY_ERROR");seen.add(m.id);total+=m.size}
+   if(total>maxTotal)throw Error("SIZE_LIMIT");if(seen.size!==ids.size)throw Error("MEDIA_NOT_CONNECTED");validateSnapshot(s,ids);
+   const snapshotHash=hash(JSON.stringify(s)),mediaHash=hash(JSON.stringify(expected));
+   const head=backend.readHead();if(head!==null){const x=load(true);return hash(JSON.stringify(x.snapshot))===snapshotHash&&hash(JSON.stringify(x.media.map(clean)))===mediaHash?ok({complete:true,generation:x.generation,progress:expected.length,total:expected.length}):no("ALREADY_INITIALIZED")}
+   const stage=backend.readStageHead();let p;
+   if(stage===null){
+    if(original!==null)return no("RESTORE_NOT_STARTED");if(emptyDestination()!==true)return no("UNSAFE_ROOT");
+    p={kind:"restore-progress-v1",snapshotHash,mediaHash,completed:putSegments([])};
+    const checkpoint={generation:1,manifest:put(p)};backend.writeStageHead(checkpoint);
+    if(JSON.stringify(backend.readStageHead())!==JSON.stringify(checkpoint))return no("OUTCOME_UNKNOWN");
+    return ok({complete:false,progress:0,total:expected.length,next:expected[0]?.id??null});
+   }
+   if(!exact(stage,["generation","manifest"])||!gen(stage.generation)||stage.generation<1)throw Error("INTEGRITY_ERROR");
+   p=JSON.parse(read(stage.manifest));
+   if(!exact(p,["kind","snapshotHash","mediaHash","completed"])||p.kind!=="restore-progress-v1"||p.snapshotHash!==snapshotHash||p.mediaHash!==mediaHash)return no("RESTORE_MISMATCH");
+   const rows=readSegments(p.completed);if(!Array.isArray(rows)||rows.length>expected.length)throw Error("INTEGRITY_ERROR");
+   for(const [i,m] of rows.entries())if(JSON.stringify(mediaMetadata(m))!==JSON.stringify(clean(expected[i])))throw Error("INTEGRITY_ERROR");
+   if(rows.length===expected.length){
+    if(original!==null)return no("RESTORE_MISMATCH");
+    const z=publishIndex(s,0,null,rows);if(!z.ok)return z;
+    return ok({complete:true,generation:z.data.generation,progress:rows.length,total:rows.length});
+   }
+   if(original===null)return ok({complete:false,progress:rows.length,total:expected.length,next:expected[rows.length].id});
+   const actual=inspectMedia(original);if(JSON.stringify(actual)!==JSON.stringify(clean(expected[rows.length])))return no("RESTORE_MISMATCH");
+   rows.push(putMedia(original));const checkpoint={generation:stage.generation+1,manifest:put({...p,completed:putSegments(rows)})};
+   backend.writeStageHead(checkpoint);if(JSON.stringify(backend.readStageHead())!==JSON.stringify(checkpoint))return no("OUTCOME_UNKNOWN");
+   return ok({complete:false,progress:rows.length,total:expected.length,next:expected[rows.length]?.id??null});
+  })
+ }
  // Default full verification is retained for backup, restore and owner integrity checks.
  function readCurrent({metadataOnly=false}={}){return locked(()=>{const {mediaIndex,parts,segmentedParts,...data}=load(metadataOnly);return ok(data)})}
  function readOriginal(id,expectedGeneration){return locked(()=>{const s=load(true);if(s.generation!==expectedGeneration)return no("STALE_GENERATION");const m=s.mediaIndex.find(x=>x.id===id);return m?ok(readMedia(m)):no("NOT_FOUND")})}
@@ -220,7 +259,7 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
  })}
  // Called only with trusted model-generated state, not a client-supplied snapshot.
  function commit(s,expectedGeneration,lookup=resolveMedia){return locked(()=>{const old=load(deferMedia);if(!gen(expectedGeneration)||old.generation!==expectedGeneration)return no("STALE_GENERATION");if(old.snapshot.drafts&&!s.drafts)s={...s,drafts:old.snapshot.drafts};if(s.drafts&&s.drafts.generation<(old.snapshot.drafts||emptyDrafts()).generation)return no("STALE_GENERATION");for(const k of kinds)if(s[k].generation<old.snapshot[k].generation)return no("STALE_GENERATION");if(JSON.stringify(s)===JSON.stringify(old.snapshot))return ok({generation:old.generation});return publish(s,old.generation+1,old,lookup)})}
- return {initialize,readCurrent,readOriginal,readOriginalRange,commit,mediaLimits:Object.freeze({maxFile,maxCommittedBytes:maxTotal,maxCommittedCount:maxCount,fullReadLimit})};
+ return {initialize,initializeStep,readCurrent,readOriginal,readOriginalRange,commit,mediaLimits:Object.freeze({maxFile,maxCommittedBytes:maxTotal,maxCommittedCount:maxCount,fullReadLimit})};
 }
 
 return {validateSnapshot,createSnapshotJournal};
@@ -1712,6 +1751,15 @@ function createIndependentBackup({mode,sourceId,archiveId,archivePort,emptyArchi
  function verifyIndex(){return guard(()=>ok(summary(loadIndex())))}
  function verifyOriginal(id){return guard(()=>{const x=loadIndex(),a=x.media.find(m=>m.id===id);if(!a)return no("NOT_FOUND");readArchiveOriginal(a);return ok({id,size:a.size,sha256:a.sha256})})}
  function verify(){return guard(()=>ok(summary(load())))}
+ // A full backup can be restored to a new isolated destination one original
+ // at a time. Never hold the archive lock while entering the destination lock.
+ function restoreStep({destinationId,destinationJournal,emptyDestination}){
+  if(!id(destinationId)||destinationId===sourceId||destinationId===archiveId||typeof destinationJournal?.initializeStep!=="function"||typeof emptyDestination!=="function")return no("UNSAFE_ROOT");
+  const r=guard(()=>ok(loadIndex()));if(!r.ok)return r;const x=r.data,expected=x.media.map(cleanMeta);
+  const plan=destinationJournal.initializeStep(x.snapshot,expected,null,{emptyDestination});if(!plan.ok||plan.data.complete||plan.data.next===null)return plan;
+  const a=guard(()=>{const current=archivePort.readHead();if(JSON.stringify(current)!==JSON.stringify(x.head))return no("STALE_GENERATION");const m=x.media.find(m=>m.id===plan.data.next);return m?ok(readArchiveOriginal(m)):no("INTEGRITY_ERROR")});if(!a.ok)return a;
+  return destinationJournal.initializeStep(x.snapshot,expected,a.data,{emptyDestination});
+ }
  function restoreIsolated({destinationId,destinationJournal}){
   if(!id(destinationId)||destinationId===sourceId||destinationId===archiveId||!destinationJournal)return no("UNSAFE_ROOT");
   const r=guard(()=>ok(load()));if(!r.ok)return r;
@@ -1720,7 +1768,7 @@ function createIndependentBackup({mode,sourceId,archiveId,archivePort,emptyArchi
   const restored=destinationJournal.readCurrent();if(!restored.ok)return no("OUTCOME_UNKNOWN");
   try{const h=validateData(restored.data.snapshot,restored.data.media);return h.snapshotHash===manifest.snapshotHash&&h.mediaHash===manifest.mediaHash?ok({sourceGeneration:manifest.sourceGeneration,originals:media.length,...h}):no("INTEGRITY_ERROR")}catch{return no("INTEGRITY_ERROR")}
  }
- return {capture,captureStep,verify,verifyIndex,verifyOriginal,restoreIsolated};
+ return {capture,captureStep,verify,verifyIndex,verifyOriginal,restoreIsolated,restoreStep};
 }
 
 return {createIndependentBackup};

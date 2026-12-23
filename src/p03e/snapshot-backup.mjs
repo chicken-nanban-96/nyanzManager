@@ -121,6 +121,15 @@ function createIndependentBackup({mode,sourceId,archiveId,archivePort,emptyArchi
  function verifyIndex(){return guard(()=>ok(summary(loadIndex())))}
  function verifyOriginal(id){return guard(()=>{const x=loadIndex(),a=x.media.find(m=>m.id===id);if(!a)return no("NOT_FOUND");readArchiveOriginal(a);return ok({id,size:a.size,sha256:a.sha256})})}
  function verify(){return guard(()=>ok(summary(load())))}
+ // A full backup can be restored to a new isolated destination one original
+ // at a time. Never hold the archive lock while entering the destination lock.
+ function restoreStep({destinationId,destinationJournal,emptyDestination}){
+  if(!id(destinationId)||destinationId===sourceId||destinationId===archiveId||typeof destinationJournal?.initializeStep!=="function"||typeof emptyDestination!=="function")return no("UNSAFE_ROOT");
+  const r=guard(()=>ok(loadIndex()));if(!r.ok)return r;const x=r.data,expected=x.media.map(cleanMeta);
+  const plan=destinationJournal.initializeStep(x.snapshot,expected,null,{emptyDestination});if(!plan.ok||plan.data.complete||plan.data.next===null)return plan;
+  const a=guard(()=>{const current=archivePort.readHead();if(JSON.stringify(current)!==JSON.stringify(x.head))return no("STALE_GENERATION");const m=x.media.find(m=>m.id===plan.data.next);return m?ok(readArchiveOriginal(m)):no("INTEGRITY_ERROR")});if(!a.ok)return a;
+  return destinationJournal.initializeStep(x.snapshot,expected,a.data,{emptyDestination});
+ }
  function restoreIsolated({destinationId,destinationJournal}){
   if(!id(destinationId)||destinationId===sourceId||destinationId===archiveId||!destinationJournal)return no("UNSAFE_ROOT");
   const r=guard(()=>ok(load()));if(!r.ok)return r;
@@ -129,6 +138,6 @@ function createIndependentBackup({mode,sourceId,archiveId,archivePort,emptyArchi
   const restored=destinationJournal.readCurrent();if(!restored.ok)return no("OUTCOME_UNKNOWN");
   try{const h=validateData(restored.data.snapshot,restored.data.media);return h.snapshotHash===manifest.snapshotHash&&h.mediaHash===manifest.mediaHash?ok({sourceGeneration:manifest.sourceGeneration,originals:media.length,...h}):no("INTEGRITY_ERROR")}catch{return no("INTEGRITY_ERROR")}
  }
- return {capture,captureStep,verify,verifyIndex,verifyOriginal,restoreIsolated};
+ return {capture,captureStep,verify,verifyIndex,verifyOriginal,restoreIsolated,restoreStep};
 }
 export {createIndependentBackup};
