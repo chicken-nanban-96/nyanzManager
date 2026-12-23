@@ -57,7 +57,7 @@ try{
   const m=createConnectedImport(d);const a=zip([{path:"all.md",raw:raw+raw2+secret},{path:"資料.pdf",raw:"%PDF-fixture",method:0},{path:"other.md",raw:"別の架空メモ"}]);
   assert.equal((await m.load(file("all.zip",a))).ok,true);
   const n=sent.length;assert.equal((await m.commitAll()).code,"SECRET_REVIEW_REQUIRED");assert.equal(sent.length,n);
-  const z=await m.commitAll({confirmed:true});assert.equal(z.code,"IMPORT_INCOMPLETE");assert.deepEqual(z.data,{total:4,imported:3,blocked:1,attachmentsPending:0,remaining:0,unmatched:0});
+  const z=await m.commitAll({confirmed:true});assert.equal(z.code,"IMPORT_INCOMPLETE");assert.deepEqual(z.data,{total:4,imported:3,blocked:1,attachmentsPending:0,remaining:0,unmatched:0,verified:3,verificationFailed:0,edited:0,notVisible:0,attachmentReferences:1,missingReferences:0,uncertainReferences:0,byType:{note:3}});
   assert.equal(sent.slice(n).filter(r=>r.action==="record.create").length,3);
   const row=m.list().candidates.find(x=>x.raw===raw2),note=d.get("note",row.recordId);assert.equal(note.title,"all");assert.equal(d.body(note),raw2);assert.equal(note.attachments.length,1);const mediaId=note.attachments[0].attachmentId;assert.equal(Buffer.from(d.media.bytes(mediaId)).toString(),"%PDF-fixture");
   assert.equal((await m.commitAll({confirmed:true})).code,"IMPORT_INCOMPLETE");
@@ -75,7 +75,7 @@ try{
  });
  await test("欠落・未対応・関連付け不明を完了と数えない",async()=>{
   const m=createConnectedImport(d);const a=zip([{path:"missing.md",raw:"![x](missing.pdf)"},{path:"unsupported.md",raw:"![x](a.heic)"},{path:"a.heic",raw:"not supported"},{path:"orphan.pdf",raw:"%PDF-orphan"}]);
-  assert.equal((await m.load(file("partial.zip",a))).ok,true);const z=await m.commitAll({confirmed:true});assert.equal(z.code,"IMPORT_INCOMPLETE");assert.deepEqual(z.data,{total:3,imported:3,blocked:0,attachmentsPending:2,remaining:0,unmatched:0});
+  assert.equal((await m.load(file("partial.zip",a))).ok,true);const z=await m.commitAll({confirmed:true});assert.equal(z.code,"IMPORT_INCOMPLETE");assert.deepEqual(z.data,{total:3,imported:3,blocked:0,attachmentsPending:2,remaining:0,unmatched:0,verified:3,verificationFailed:0,edited:0,notVisible:0,attachmentReferences:3,missingReferences:2,uncertainReferences:0,byType:{note:3}});
  });
  await test("取得可能な添付と欠落表示を同じメモに保存し再開しても重複しない",async()=>{
   const m=createConnectedImport(d),raw="前\n![不足](missing.pdf)\n![原本](good.pdf)\n後",a=zip([{path:"mixed.md",raw},{path:"good.pdf",raw:"%PDF-mixed",method:0}]);
