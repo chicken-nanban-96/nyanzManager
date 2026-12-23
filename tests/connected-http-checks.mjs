@@ -67,6 +67,29 @@ try{
  const page=await d.recordPages.history("note",n.id);assert.equal(page.ok,true,page.code);assert.equal(page.data.items[0].before.body.doc.content[0].content[0].text,"編集前");
  const full=await admin.call("view.load",{includeDrafts:true});assert.ok(full.data.shared.notes.history.some(h=>h.recordId===n.id));
  });
+ await test("総合シナリオ：検査予定→予約→診察→結果・原本→別利用者参照",async()=>{
+ const d=data();assert.equal((await d.refresh()).ok,true);
+ const cat=d.list("cat")[0],hospital=d.list("hospital")[0],examType=d.list("examinationType")[0],date="2027-02-15";
+ const plan=(await d.save("examinationPlan",{catId:cat.id,hospitalId:hospital.id,examinationTypeId:examType.id,plannedDate:{value:date,precision:"day",estimated:false},title:"架空総合検査予定",body:"総合試験"})).item;assert.ok(plan);
+ const appt=(await d.createFromPlan(plan.id,plan.revision,"appointment",{scope:{mode:"selected",catIds:[cat.id]},hospitalId:hospital.id,date,time:"10:15",doctor:{kind:"none",name:""},purposeIds:[],purposeText:"総合試験予約",body:"架空予約"})).item;assert.ok(appt);assert.equal(d.planStatus(d.get("examinationPlan",plan.id)),"予約登録済み");
+ const visit=(await d.visitFromAppointment(appt.id,appt.revision,{date,hospitalId:hospital.id,doctorKind:"none",doctorName:"",cats:[{catId:cat.id,weightGrams:4500,regularCheck:"爪切り",body:"架空総合診察"}],commonBody:"共通記録"})).item;assert.ok(visit);
+ const bytes=Buffer.from("%PDF-1.4\n% synthetic integration\n%%EOF\n"),up=await d.media.add({name:"integration.pdf",type:"application/pdf",size:bytes.length,arrayBuffer:async()=>Uint8Array.from(bytes).buffer});assert.equal(up.ok,true,up.code);
+ const body={value:{editorSchemaVersion:1,doc:{type:"doc",content:[{type:"paragraph",content:[{type:"text",text:"架空総合検査結果"},{type:"attachment",attrs:{useId:"integration-pdf-use"}}]}]}},attachments:[{id:"integration-pdf-use",attachmentId:up.data.id,placement:"inline",displayMode:"preview",previewSize:"medium",displayName:"integration.pdf"}]};
+ const ex=(await d.createFromPlan(plan.id,plan.revision,"examination",{catId:cat.id,hospitalId:hospital.id,examinationTypeId:examType.id,date,title:"架空総合検査結果",body})).item;assert.ok(ex);
+ const link=await d.link(visit,ex,"visit_examination");assert.equal(link.ok,true,link.code);
+ assert.equal(d.planStatus(d.get("examinationPlan",plan.id)),"実施済み");
+ const tag=(await d.save("tag",{name:"架空総合タグ",color:"#6b8975"})).item;assert.ok(tag);
+ const n=(await d.createTagged("concern",{scope:{mode:"selected",catIds:[cat.id]},title:"架空総合相談",body:"架空相談本文",status:"unconfirmed",statusReason:"",lineSent:false},[tag.id])).item;assert.ok(n);
+ assert.equal((await d.mark(ex,"favorite")).ok,true);
+ const b=createConnectedData({client:await newClient("member"),uuid:randomUUID,preferPagedHistory:true});assert.equal((await b.refresh()).ok,true);
+ assert.equal(b.get("visit",visit.id).cats[0].regularCheck,"爪切り");assert.equal(b.get("visit",visit.id).cats[0].weightGrams,4500);
+ assert.equal(b.planStatus(b.get("examinationPlan",plan.id)),"実施済み");assert.ok(b.relations(b.get("examination",ex.id)).some(x=>x.kind==="visit_examination"));
+ assert.ok(b.calendar("2027-02",[cat.id]).some(x=>x.id===appt.id));assert.ok(b.calendar("2027-02",[cat.id]).some(x=>x.id===visit.id));
+ assert.equal(b.search([cat.id],"架空総合相談",{tagIds:[tag.id]}).some(x=>x.id===n.id),true);
+ assert.ok(!b.settings().favorites.some(x=>x.target.id===ex.id));
+ const media=await b.media.load(up.data.id);assert.equal(media.ok,true,media.code);assert.deepEqual(Buffer.from(b.media.bytes(up.data.id)),bytes);
+ const h=await b.recordPages.history("examination",ex.id);assert.equal(h.ok,true,h.code);assert.ok(h.data.items.some(x=>x.after.id===ex.id));b.disconnect();d.disconnect();
+ });
  await test("ログアウト後のHTTPアクセス拒否",async()=>{assert.equal((await member.call("session.logout")).ok,true);assert.equal((await member.call("record.list",{type:"cat"})).code,"SESSION_EXPIRED")});
 }finally{await host.close()}
 console.table(rows);if(rows.some(r=>!r.ok))process.exitCode=1;

@@ -7,6 +7,8 @@ on:
       - 'tests/**'
       - 'gas/**'
       - 'scripts/**'
+      - 'docs/02_ACCEPTANCE_REVIEW.md'
+      - 'docs/RELEASE_CANDIDATE_CHECKLIST.md'
       - '.github/workflows/synthetic-tests.yml'
   workflow_dispatch:
 permissions:
@@ -41,6 +43,7 @@ jobs:
           node --experimental-vm-modules scripts/build-p03g-pages.mjs --out "$RUNNER_TEMP/nyanz-release/pages-disabled"
           cp gas/p03g/Code.gs gas/p03g/appsscript.json "$RUNNER_TEMP/nyanz-release/gas/"
           cp docs/RELEASE_CANDIDATE_CHECKLIST.md "$RUNNER_TEMP/nyanz-release/README.md"
+          cp docs/02_ACCEPTANCE_REVIEW.md "$RUNNER_TEMP/nyanz-release/02_ACCEPTANCE_REVIEW.md"
           git rev-parse HEAD > "$RUNNER_TEMP/nyanz-release/SOURCE_COMMIT.txt"
       - uses: actions/upload-artifact@v4
         with:

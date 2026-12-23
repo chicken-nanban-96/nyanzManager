@@ -1,0 +1,24 @@
+// Synthetic scale/round-trip acceptance, not a live-GAS benchmark.
+import assert from "node:assert/strict";
+import {createHash,randomUUID} from "node:crypto";
+import {createDemoData} from "../src/app/data.mjs";
+import {createSnapshotJournal} from "../src/p03e/snapshot-journal.mjs";
+import {detectMedia} from "../src/app/media.mjs";
+const opts={uuid:randomUUID,now:()=>"2026-12-23T00:00:00.000Z"};
+const d=createDemoData(opts),s=d.snapshot(),seed=s.notes.records.note[0],tag=s.notes.records.tag[0],count=1200;
+const syntheticBody="架空の負荷試験本文。".repeat(100);
+for(let i=0;i<count;i++)s.notes.records.note.push({...structuredClone(seed),id:"volume-note-"+i,rank:i+1,title:"架空負荷試験 "+i,scope:{mode:"selected",catIds:["cat-a"]},tagIds:[tag.id],body:{editorSchemaVersion:1,doc:{type:"doc",content:[{type:"paragraph",content:[{type:"text",text:syntheticBody+" 確認番号 "+i}]}]}},attachments:[]});
+s.notes.generation+=count;
+const hash=v=>createHash("sha256").update(v).digest("hex"),blobs=new Map();let head=null,held=false,seq=0;
+const backend={withLock(fn){if(held)throw Error("BUSY");held=true;try{return fn()}finally{held=false}},putBlob(t){const key="volume-blob-"+ ++seq;blobs.set(key,t);return key},getBlob:key=>blobs.get(key),readHead:()=>head?structuredClone(head):null,writeHead:h=>{head=structuredClone(h)}};
+const make=()=>createSnapshotJournal({backend,mode:"SYNTHETIC_ONLY",hash,hashBytes:hash,byteSize:Buffer.byteLength,detectMedia,compact:true,reuseParts:true,deferMedia:true});
+const t=performance.now(),j=make(),start=j.initialize(s);assert.equal(start.ok,true,start.code);
+const before=make().readCurrent({metadataOnly:true});assert.equal(before.ok,true,before.code);assert.equal(before.data.snapshot.notes.records.note.length,count+1);
+const app=createDemoData({...opts,initialState:before.data.snapshot}),q=performance.now(),hits=app.search(["cat-a"],"架空負荷試験",{type:"note",tagIds:[tag.id]});assert.equal(hits.length,count);assert.equal(app.search(["cat-c"],"架空負荷試験",{type:"note"}).length,0);
+const searchMs=performance.now()-q,old=app.get("note","volume-note-600"),save=app.save("note",{title:"架空負荷試験 修正",scope:old.scope,hospitalId:old.hospitalId,folderId:old.folderId,tagIds:old.tagIds,body:"架空の変更本文"},old,"volume-save");assert.equal(save.ok,true,save.code);
+const committed=j.commit(app.snapshot(),before.data.generation);assert.equal(committed.ok,true,committed.code);
+const after=make().readCurrent({metadataOnly:true});assert.equal(after.ok,true,after.code);
+const read=createDemoData({...opts,initialState:after.data.snapshot});assert.equal(read.list("note").length,count+1);assert.equal(read.get("note",old.id).title,"架空負荷試験 修正");assert.equal(read.get("note","volume-note-1199").title,"架空負荷試験 1199");
+assert.ok(read.historyFor("note",old.id).some(h=>h.before.title==="架空負荷試験 600"));
+assert.equal(j.commit(s,before.data.generation).code,"STALE_GENERATION");
+console.log(JSON.stringify({syntheticNotes:count,sourceBytes:Buffer.byteLength(JSON.stringify(s)),manifestSchema:JSON.parse(blobs.get(head.manifest.key)).schemaVersion,searchMs:Math.round(searchMs),totalMs:Math.round(performance.now()-t),liveGas:false}));
