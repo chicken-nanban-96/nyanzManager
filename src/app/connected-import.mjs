@@ -163,6 +163,35 @@ function createConnectedImport(data,{digest=sha}={}){
    // Stable source-block operation ID survives page reloads, network ambiguity and
    // retries. Existing gateway rejects reuse for another actor or different payload.
    const type=bulk?row.recordType||"note":"note";let body=row.raw;
+   // A candidate may contain more originals than fit in the server's temporary
+   // upload area. Commit each original to an owner-private checkpoint draft
+   // first; preserve the candidate as ONE record and keep the original bytes.
+   const draftId="import-stage-"+row.id,paths=new Set(row.attachments.filter(a=>a.attachable).map(a=>a.path));
+   const limits=typeof data.mediaLimits==="function"?data.mediaLimits():{},stageLimit=limits.maxStageBytes??24*1024*1024;
+   const existing=()=>data.drafts?.items?.().find(x=>x.id===draftId);
+   let checkpoint=bulk?existing():null;
+   const checkpointValid=r=>r?.value?.kind==="migration-media-v1"&&r.value.operationId===row.id&&Array.isArray(r.value.originals)&&r.value.originals.every(a=>typeof a?.attachmentId==="string"&&a.attachmentId.startsWith("local-"+meta.actor+"-imp-"));
+   if(checkpoint&&!checkpointValid(checkpoint))return no("OPERATION_MISMATCH");
+   const useCheckpoint=bulk&&(!!checkpoint||[...paths].reduce((n,p)=>n+(originals.get(p)?.byteSize??0),0)>stageLimit);
+   if(useCheckpoint&&(!data.drafts?.save||!data.drafts?.remove))return no("IMPORT_STAGE_UNAVAILABLE");
+   async function keepOriginal(attachmentId){
+    if(!useCheckpoint)return;
+    const saved=existing();if(saved&&!checkpointValid(saved))throw Error("OPERATION_MISMATCH");
+    if(saved?.value.originals.some(a=>a.attachmentId===attachmentId)){checkpoint=saved;return}
+    const value={kind:"migration-media-v1",operationId:row.id,originals:[...(saved?.value.originals??[]),{attachmentId}]};
+    const z=await data.drafts.save(draftId,saved?.revision??0,value);
+    if(!z.ok)throw Error(z.code);if(e!==epoch||!available()||z.refreshRequired)throw Error("REFRESH_REQUIRED");
+    checkpoint=existing();if(!checkpointValid(checkpoint)||!checkpoint.value.originals.some(a=>a.attachmentId===attachmentId))throw Error("IMPORT_STAGE_UNVERIFIED");
+   }
+   async function finishCheckpoint(){
+    const saved=bulk?existing():null;
+    if(!saved)return {ok:true};
+    if(!checkpointValid(saved))return no("OPERATION_MISMATCH");
+    if(e!==epoch||!available())return no("REFRESH_REQUIRED");
+    const z=await data.drafts.remove(draftId,saved.revision);
+    if(z.ok&&z.refreshRequired)return {...z,refreshRequired:true};
+    return z;
+   }
    // Only the authoritative successful operation result can prove a prior import.
    // Do not overwrite edits or resurrect deleted notes on resume.
    if(bulk&&row.resumeCandidate&&typeof data.operationStatus==="function"){
@@ -172,7 +201,7 @@ function createConnectedImport(data,{digest=sha}={}){
      if(n?.type!==type||typeof n.id!=="string"||JSON.stringify(n.importSource)!==JSON.stringify(row.importSource))return no("OPERATION_MISMATCH");
      const expected=[];for(const [index,a] of row.attachments.entries()){if(!a.attachable)continue;const entry=originals.get(a.path);if(!entry)return no("MISSING_ATTACHMENT");const h=await digest(await entry.read()),uploadId="imp-"+await digest(encoder.encode(JSON.stringify([a.path,h])));expected.push([row.id+"-"+index,"local-"+meta.actor+"-"+uploadId])}
      const actual=type==="visit"?[...n.commonAttachments,...n.cats.flatMap(c=>c.attachments)]:n.attachments??[];if(JSON.stringify(actual.map(a=>[a.id,a.attachmentId]).sort())!==JSON.stringify(expected.sort()))return no("OPERATION_MISMATCH");
-     if(e!==epoch||!available())return no("CANCELLED");row.state="imported";row.recordId=n.id;row.recordType=type;return {ok:true,data:{id:n.id},resumed:true};
+     if(e!==epoch||!available())return no("CANCELLED");const finished=await finishCheckpoint();if(!finished.ok||finished.refreshRequired)return finished.refreshRequired?no("REFRESH_REQUIRED"):finished;row.state="imported";row.recordId=n.id;row.recordType=type;return {ok:true,data:{id:n.id},resumed:true};
     }
    }
    async function buildBody(ranges,markUncertain=false){
@@ -191,6 +220,7 @@ function createConnectedImport(data,{digest=sha}={}){
       if(e!==epoch||!available())throw Error("CANCELLED");
       const z=await data.media.add({name:a.path.split("/").at(-1),size:b.length,type:"application/octet-stream",importActor:meta.actor,arrayBuffer:async()=>b.slice().buffer},{stableUploadId:uploadId});
       if(e!==epoch)throw Error("CANCELLED");if(!z.ok)throw Error(z.code);
+      if(useCheckpoint)await keepOriginal(z.data.id);
       const useId=row.id+"-"+index;
       attachments.push({id:useId,attachmentId:z.data.id,placement:"inline",displayMode:"preview",previewSize:"medium",displayName:a.path.split("/").at(-1)});
       paragraphs.at(-1).content.push({type:"attachment",attrs:{useId}});
@@ -229,6 +259,12 @@ function createConnectedImport(data,{digest=sha}={}){
    if(e!==epoch)return no("CANCELLED");
    if(!z.ok)return z;
    const recordId=z.item?.id??z.data?.id;if(typeof recordId!=="string")return no("INVALID_RESPONSE");
+   // Keep the confirmed record even if cleanup needs a later retry. Re-enter
+   // through the operation ledger rather than sending a new record mutation.
+   if(bulk)row.resumeCandidate=true;
+   if(!z.refreshRequired&&available()){
+    const finished=await finishCheckpoint();if(!finished.ok||finished.refreshRequired)return finished.refreshRequired?no("REFRESH_REQUIRED"):finished;
+   }else if(useCheckpoint)return no("REFRESH_REQUIRED");
    row.state="imported";row.recordId=recordId;row.recordType=type;return {...z,data:{id:recordId}};
   }catch(err){return no(typeof err.message==="string"&&/^[A-Z][A-Z0-9_]{1,70}$/.test(err.message)?err.message:"IMPORT_READ_FAILED")}finally{busy=false}
  }

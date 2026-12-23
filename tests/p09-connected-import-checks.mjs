@@ -201,6 +201,23 @@ try{
  assert.equal(drug.name,"架空新薬");assert.ok(d.body(drug).includes("説明A"));assert.ok(d.body(dupe).includes("説明B"));assert.equal(d.list("medicine").filter(x=>x.name==="サンプル薬").length,1);assert.deepEqual(memo.scope,{mode:"selected",catIds:[cat.id]});
  const before=sent.length;assert.equal((await m.load(file("medicine.zip",a))).ok,true);assert.equal((await m.commitAll({confirmed:true})).ok,true);assert.equal(sent.slice(before).filter(r=>r.action==="record.create").length,0);
  });
+ await test("同一記録の原本総量が一時保存上限を超えても個別確定・中断再開・非公開を維持",async()=>{
+  const a=zip([{path:"stage-note.md",raw:"架空の大きい複数添付\n![A](stage-a.pdf)\n![B](stage-b.pdf)"},{path:"stage-a.pdf",raw:"%PDF-stage-a",method:0},{path:"stage-b.pdf",raw:"%PDF-stage-b",method:0}]);
+  const actualLimits=d.mediaLimits;d.mediaLimits=()=>({...actualLimits(),maxStageBytes:18});
+  const m=createConnectedImport(d);try{
+   assert.equal((await m.load(file("stage.zip",a))).ok,true);
+   let calls=0;const add=d.media.add;d.media.add=async(...args)=>{calls++;return calls===2?{ok:false,code:"SIMULATED_INTERRUPTION"}:add(...args)};
+   let failed;try{failed=await m.commitAll({confirmed:true})}finally{d.media.add=add}
+   assert.equal(failed.code,"SIMULATED_INTERRUPTION");assert.equal(failed.data.imported,0);
+   const stage=d.drafts.items().find(r=>r.value?.kind==="migration-media-v1");assert.ok(stage);assert.equal(stage.value.originals.length,1);
+   const other=createConnectedData({client:await client("member"),uuid:randomUUID});assert.equal((await other.refresh()).ok,true);assert.ok(!other.drafts.items().some(x=>x.id===stage.id));assert.equal((await other.media.info(stage.value.originals[0].attachmentId)).code,"NOT_FOUND");other.disconnect();
+   const fresh=createConnectedImport(d);assert.equal((await fresh.load(file("stage-again.zip",a))).ok,true);
+   const done=await fresh.commitAll({confirmed:true});assert.equal(done.ok,true,done.code);
+   const note=d.get("note",fresh.list().candidates[0].recordId);assert.equal(note.attachments.length,2);assert.equal(d.drafts.items().some(x=>x.id===stage.id),false);
+   for(const [j,attachment] of note.attachments.entries()){assert.equal((await d.media.load(attachment.attachmentId)).ok,true);assert.equal(Buffer.from(d.media.bytes(attachment.attachmentId)).toString(),"%PDF-stage-"+["a","b"][j])}
+   assert.equal(d.list("note").filter(r=>r.importSource?.path==="stage-note.md").length,1);
+  }finally{d.mediaLimits=actualLimits}
+ });
  await test("不正UTF-8・未対応拡張子・切断時の読込拒否",async()=>{assert.equal((await i.load(file("a.md",Buffer.from([0xff])))).ok,false);assert.equal((await i.load(file("a.html",enc("x")))).code,"IMPORT_FILE_TYPE");d.disconnect();assert.equal((await i.load(file("a.md",enc(raw)))).code,"REFRESH_REQUIRED")});
 }finally{await h.close()}
 console.table(tests);if(tests.some(x=>!x.ok))process.exitCode=1;
