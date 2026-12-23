@@ -48,6 +48,15 @@ try{
   assert.equal((await m.load(file("renamed.zip",a))).ok,true);const again=await m.commitAll({confirmed:true});assert.deepEqual(again.data,z.data);
   assert.equal(d.list("note").filter(x=>d.body(x)==="別の架空メモ").length,1);assert.equal(m.list().candidates.find(x=>x.raw===raw2).recordId,note.id);assert.equal(d.get("note",note.id).attachments[0].attachmentId,mediaId);
  });
+ await test("階層フォルダと空メモを保存・再取り込みで増えない",async()=>{
+  const m=createConnectedImport(d),a=zip([{path:"猫記録/通院/空.md",raw:""},{path:"猫記録/通院/本文.md",raw:"架空本文"}]);
+  assert.equal((await m.load(file("folder.zip",a))).ok,true);
+  const z=await m.commitAll({confirmed:true});assert.equal(z.ok,true);assert.equal(z.data.imported,2);
+  const root=d.list("folder").find(x=>x.name==="猫記録"&&x.parentId===null),child=d.list("folder").find(x=>x.name==="通院"&&x.parentId===root.id);
+  assert.ok(child);const ns=m.list().candidates.map(x=>d.get("note",x.recordId));assert.ok(ns.every(x=>x.folderId===child.id));assert.equal(d.body(ns.find(x=>x.title==="空")),"");
+  const counts=[d.list("folder").length,d.list("note").length];
+  assert.equal((await m.load(file("folder.zip",a))).ok,true);assert.equal((await m.commitAll({confirmed:true})).ok,true);assert.deepEqual([d.list("folder").length,d.list("note").length],counts);
+ });
  await test("欠落・未対応・関連付け不明を完了と数えない",async()=>{
   const m=createConnectedImport(d);const a=zip([{path:"missing.md",raw:"![x](missing.pdf)"},{path:"unsupported.md",raw:"![x](a.heic)"},{path:"a.heic",raw:"not supported"},{path:"orphan.pdf",raw:"%PDF-orphan"}]);
   assert.equal((await m.load(file("partial.zip",a))).ok,true);const z=await m.commitAll({confirmed:true});assert.equal(z.code,"IMPORT_INCOMPLETE");assert.deepEqual(z.data,{total:2,imported:0,blocked:0,attachmentsPending:2,remaining:0,unmatched:1});

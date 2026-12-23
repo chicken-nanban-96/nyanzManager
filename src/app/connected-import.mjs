@@ -12,7 +12,7 @@ function createConnectedImport(data,{digest=sha}={}){
  function list(){return meta?{...meta,candidates:clone(items)}:null}
  async function load(file){
   if(!available())return no("REFRESH_REQUIRED");if(busy||batching)return no("BUSY");
-  if(!file||typeof file.name!=="string"||!Number.isSafeInteger(file.size)||file.size<1||file.size>MAX_INPUT||typeof file.arrayBuffer!=="function")return no("IMPORT_SIZE_LIMIT");
+  if(!file||typeof file.name!=="string"||!Number.isSafeInteger(file.size)||file.size<0||file.size>MAX_INPUT||typeof file.arrayBuffer!=="function")return no("IMPORT_SIZE_LIMIT");
   const lower=file.name.toLowerCase();if(!lower.endsWith(".md")&&!lower.endsWith(".zip"))return no("IMPORT_FILE_TYPE");
   busy=true;const e=epoch,actor=data.actor;
   try{
@@ -28,7 +28,7 @@ function createConnectedImport(data,{digest=sha}={}){
     const sourceHash=await digest(entry.bytes);
     const parsed=scanMarkdown({sourcePath,raw,inventory,aliases,sourceHash,reviewedForSecrets:true});
     if(!parsed.ok)return no(parsed.code);
-    for(const c of parsed.data.candidates){
+    for(const c of raw===""?[{start:0,end:0,raw:"",date:null,catIds:[],weights:[],attachments:[],flags:[]}]:parsed.data.candidates){
      if(next.length>=MAX_ENTRIES)return no("IMPORT_CANDIDATE_LIMIT");
      for(const a of c.attachments)if(a.status==="found")referenced.add(a.path);
      const blocked=secretLike(c.raw)||/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(c.raw)||c.raw.length>50000;
@@ -52,6 +52,26 @@ function createConnectedImport(data,{digest=sha}={}){
   if(confirmed!==true)return no("SECRET_REVIEW_REQUIRED");
   if(row.requiresTextOnly&&allowTextOnly!==true)return no("ATTACHMENT_REVIEW_REQUIRED");
   row.state="approved";return {ok:true}
+ }
+ async function ensureFolder(sourcePath,e){
+  const parts=sourcePath.split("/").slice(0,-1);let parentId=null;
+  for(const [index,name] of parts.entries()){
+   if(!name.trim()||name.trim()!==name||name.length>200)return no("IMPORT_FOLDER_NAME");
+   if(e!==epoch||!available())return no("REFRESH_REQUIRED");
+   const matches=data.list("folder").filter(f=>f.parentId===parentId&&f.name===name);
+   if(matches.length>1)return no("IMPORT_FOLDER_AMBIGUOUS");
+   if(matches.length===1){parentId=matches[0].id;continue}
+   const op="import-folder-"+await digest(encoder.encode(JSON.stringify([parts.slice(0,index+1),parentId])));
+   if(e!==epoch||!available())return no("REFRESH_REQUIRED");
+   const z=await data.save("folder",{name,parentId},null,op);
+   if(e!==epoch)return no("CANCELLED");if(!z.ok)return z;
+   if(z.refreshRequired||!available())return no("REFRESH_REQUIRED");
+   const id=z.item?.id??z.data?.id;
+   const saved=data.get("folder",id);
+   if(!saved||saved.name!==name||saved.parentId!==parentId)return no("IMPORT_FOLDER_CHANGED");
+   parentId=id;
+  }
+  return {ok:true,data:parentId};
  }
  async function commitOne(id,bulk=false){
   if(!available()||meta?.actor!==data.actor)return no("REFRESH_REQUIRED");if(busy)return no("BUSY");
@@ -82,7 +102,10 @@ function createConnectedImport(data,{digest=sha}={}){
     append(row.raw.slice(cursor));body={value:{editorSchemaVersion:1,doc:{type:"doc",content:paragraphs}},attachments};
    }
    const title=bulk?(row.sourcePath.split("/").at(-1).replace(/\.md$/i,"").slice(0,200)||"移行・未整理（架空）"):"移行・未整理（架空）";
-   const z=await data.save("note",{title,scope:{mode:"none",catIds:[]},hospitalId:null,folderId:null,tagIds:[],body},null,row.id);
+   let folderId=null;
+   if(bulk){const f=await ensureFolder(row.sourcePath,e);if(!f.ok)return f;folderId=f.data}
+   if(e!==epoch||!available())return no("REFRESH_REQUIRED");
+   const z=await data.save("note",{title,scope:{mode:"none",catIds:[]},hospitalId:null,folderId,tagIds:[],body},null,row.id);
    if(e!==epoch)return no("CANCELLED");
    if(!z.ok)return z;
    const recordId=z.item?.id??z.data?.id;if(typeof recordId!=="string")return no("INVALID_RESPONSE");
