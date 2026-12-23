@@ -48,11 +48,24 @@ try{
   assert.equal(await c.evaluate("document.querySelector('.migration-raw').textContent"),migrationRaw);
   assert.equal(await c.evaluate("document.querySelectorAll('[data-action=reviewConnectedImport],[data-action=skipConnectedImport],[data-action=commitConnectedImport]').length"),0);
   await c.click('[data-action="commitAllConnectedImport"]');
-  await c.ready("document.querySelector('#view').textContent.includes('登録したメモを開く')&&!document.querySelector('#view').inert");
+  await c.ready("document.querySelector('#view').textContent.includes('登録した記録を開く')&&!document.querySelector('#view').inert");
  });
  await test("移行した原文を別利用者の実画面で閲覧",async()=>{
   const e=await tab(debug);await e.role("member");await e.click('[data-action="go"][data-value="menu"]');await e.click('[data-action="go"][data-value="notes"]');await e.ready("document.querySelector('#view').textContent.includes('ブラウザから原文登録')");assert.deepEqual([...a.errors,...b.errors,...c.errors,...d.errors,...e.errors],[]);
  });
- console.table(rows);console.log("Connected browser checks: "+rows.length+"/8 passed");
+ await test("実Chromeで猫別4択トグルの排他選択・解除・保存・編集",async()=>{
+  await c.click('[data-action="go"][data-value="add"]');await c.click('[data-action="new"][data-value="visit"]');
+  const ids=await c.evaluate("Array.from(document.querySelectorAll('#edit-form input[name=cats]')).slice(0,2).map(e=>e.value)");assert.equal(ids.length,2);
+  for(const id of ids)await c.click('#edit-form input[name=cats][value="'+id+'"]');
+  const toggle=(id,value)=>c.click('input[name="regular-'+id+'"][value="'+value+'"]+span');
+  const chosen=id=>c.evaluate("Array.from(document.querySelectorAll("+JSON.stringify('input[name="regular-'+id+'"]:checked')+")).map(e=>e.value)");
+  await toggle(ids[0],"爪切り");await toggle(ids[1],"歯磨き");await toggle(ids[0],"耳掃除");
+  assert.deepEqual(await chosen(ids[0]),["耳掃除"]);assert.deepEqual(await chosen(ids[1]),["歯磨き"]);
+  await toggle(ids[0],"耳掃除");assert.deepEqual(await chosen(ids[0]),[]);assert.deepEqual(await chosen(ids[1]),["歯磨き"]);
+  await toggle(ids[0],"肛門腺絞り");assert.equal(await c.evaluate("Array.from(document.querySelectorAll('.regular-options')).every(g=>g.scrollWidth<=g.clientWidth+1&&new Set(Array.from(g.children).map(e=>e.offsetTop)).size===1)"),true);
+  await c.click('#edit-form button[type=submit]');await c.ready("!document.querySelector('#edit-form')&&document.querySelector('#view').textContent.includes('レギュラー：肛門腺絞り')&&document.querySelector('#view').textContent.includes('レギュラー：歯磨き')");
+  await c.click('[data-action="edit"]');await c.ready("!!document.querySelector('#edit-form')");assert.deepEqual(await chosen(ids[0]),["肛門腺絞り"]);assert.deepEqual(await chosen(ids[1]),["歯磨き"]);assert.deepEqual(c.errors,[]);
+ });
+ console.table(rows);console.log("Connected browser checks: "+rows.length+"/9 passed");
 }catch(e){console.error(e.message);process.exitCode=1}
 finally{for(const s of sockets)s.close();chrome.kill();await Promise.race([new Promise(ok=>chrome.once("exit",ok)),sleep(1500)]);await host.close();await rm(dir,{recursive:true,force:true}).catch(()=>{})}

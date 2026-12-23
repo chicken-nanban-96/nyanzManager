@@ -17,6 +17,7 @@ function importChecks(path,inventory,scan,make){
  test("猫・体重・添付位置候補",()=>{const c=parse().data.candidates[1];return c.date.value==="2026-12-01"&&c.catIds[0]==="cat-a"&&c.weights[0].grams===4500&&c.attachments[0].status==="found"&&raw.slice(c.attachments[0].offset,c.attachments[0].offset+c.attachments[0].length)===c.attachments[0].token});
  test("疑問符・資料欠落を警告",()=>{const c=parse().data.candidates[2];return c.date.review&&c.flags.includes("ATTACHMENT_REVIEW")&&c.attachments[0].status==="missing"});
  test("年なし日付は推測しない",()=>parse({raw:"# 12/1\n架空\n"}).data.candidates[0].date.precision==="unknown");
+ test("診察の不確実な日付は直前の診察に混ぜない",()=>{const r="## ▼診察めも\n2026/12/01\nソラ\n　レギュラー＝爪切り\n2026/12/02？\nムギ\n　レギュラー＝耳掃除\n2026/12/03\nムギ\n　レギュラー＝歯磨き\n",cs=parse({raw:r,visitSource:true}).data.candidates;return cs.map(x=>x.raw).join("")===r&&cs.filter(x=>x.visitPlan).length===2&&cs[1].visitPlan.cats.length===1&&cs[1].visitPlan.cats[0].regularCheck==="爪切り"&&cs[2].date.review&&cs[2].visitPlan===null&&cs[3].visitPlan.cats[0].regularCheck==="歯磨き"});
  test("実在しない日付拒否",()=>parse({raw:"# 2025/02/29\n架空\n"}).data.candidates[0].date.value===null);
  test("秘密除外区画を返さない",()=>{const r="除外対象\n# 2026/12/01\n架空\n";const x=parse({raw:r,excludedRanges:[{start:0,end:r.indexOf("#")}]});return x.ok&&!JSON.stringify(x).includes("除外対象")&&x.data.candidates[0].raw.startsWith("#")});
  test("行途中の除外拒否",()=>parse({excludedRanges:[{start:1,end:4}]}).code==="INVALID_EXCLUSION");

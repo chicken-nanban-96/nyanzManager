@@ -25,7 +25,7 @@ function inspectInventory(entries,{maxEntries=20000,maxEntryBytes=2*1024**3,maxT
 function dateCandidate(line,plainDates=false){
  // Require an explicit heading; no inference from nearby year or prose.
  const lineText=line.replace(/\r?\n$/,""),t=lineText.match(/^\s{0,3}#{1,6}\s+(.+)$/)|| (plainDates?lineText.match(/^(\d{4}[\/-]\d{1,2}[\/-]\d{1,2})[ \t　]*$/):null);
- if(!t)return null;
+ if(!t){if(plainDates&&/^\d{4}[\/-]\d{1,2}[\/-]\d{1,2}(?!\d).+/.test(lineText))return {value:null,precision:"unknown",source:lineText,review:true};return null}
  const source=t[1],m=source.match(/^(\d{4})[年\/.-](\d{1,2})(?:[月\/.-](\d{1,2})(?:日)?)?月?(?=$|[ \t?？（(])/);
  if(!m){if(/^\d{1,2}[月\/.-]\d{1,2}/.test(source)||/^\d{4}年/.test(source))return {value:null,precision:"unknown",source,review:true};return null}
  const year=m[1],month=m[2].padStart(2,"0"),day=m[3]?.padStart(2,"0"),value=year+"-"+month+(day?"-"+day:"");
