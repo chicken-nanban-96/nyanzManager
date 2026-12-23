@@ -82,7 +82,7 @@ function verify(b){
 function checks(b){
  verify(b);
  const same=build();assert.deepEqual([...same.files],[...b.files]);
- const changed=build(p=>read(p)+(p==="app/app.css"?"\n/* synthetic version test */":""));assert.notEqual(changed.release,b.release);
+ const changed=build(p=>p==="app/app.css"?read(p)+"\n/* synthetic version test */":read(p));assert.notEqual(changed.release,b.release);
  assert.throws(()=>build(p=>p==="app/connected-google-config.mjs"?'export const config={enabled:true};':read(p)),/MUST_BE_DISABLED/);
  assert.throws(()=>dependency("app/x.mjs","../../outside.mjs"),/IMPORT_OUTSIDE_SOURCE/);
  assert.throws(()=>dependency("app/x.mjs","https://example.invalid/x.mjs"),/UNSUPPORTED_BROWSER_IMPORT/);
