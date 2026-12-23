@@ -15,5 +15,5 @@ function buildLiveGas(base,owner,verify){
  return s+"\n"+verify+"\n"+owner+"\n";
 }
 const body=buildLiveGas(read("gas/p03g/Code.gs"),read("gas/live/OwnerSeed.gs"),read("gas/live/VerifyToken.gs"));new Function(body);
-if(process.argv.includes("--out")){const out=process.argv[process.argv.indexOf("--out")+1];mkdirSync(out,{recursive:true});writeFileSync(join(out,"Code.gs"),body);writeFileSync(join(out,"appsscript.json"),read("gas/p03g/appsscript.json"))}
+if(process.argv.includes("--out")){const out=process.argv[process.argv.indexOf("--out")+1];mkdirSync(out,{recursive:true});writeFileSync(join(out,"Code.gs"),body);const manifest=JSON.parse(read("gas/p03g/appsscript.json"));manifest.oauthScopes.push("https://www.googleapis.com/auth/script.scriptapp");writeFileSync(join(out,"appsscript.json"),JSON.stringify(manifest,null,2)+"\n")}
 export {buildLiveGas};

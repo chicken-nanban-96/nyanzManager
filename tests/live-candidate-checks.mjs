@@ -30,4 +30,31 @@ assert.equal(props.get("P03L_INIT"),"COMPLETE");assert.equal(props.get("P03L_HTT
 assert.equal(step(d,seed,()=>{}).code,"INITIALIZED_HTTP_DISABLED");
 assert.equal(step(d,{...seed,sourceSHA256:"b".repeat(64)},()=>{}).code,"ALREADY_INITIALIZED");
 assert.equal(req().code,"DISABLED");assert.equal(held,false);
+assert.equal(props.has("P03L_STAGE_HEAD"),false);assert.equal(props.has("P03L_SEED_STAGE_HEAD"),true);
 console.log("Live candidate: RS256 verification, owner-only seed, idempotence, and disabled HTTP checks passed.");
+
+const t=()=>Math.floor(Date.now()/1000);let claims;
+d.fetch=(url,opts)=>{
+ if(url==="https://www.googleapis.com/oauth2/v3/certs")return {getResponseCode:()=>200,getContentText:()=>JSON.stringify({keys:[key]})};
+ assert.equal(url,"https://oauth2.googleapis.com/token");assert.equal(opts.followRedirects,false);
+ const input=enc({alg:"RS256",kid:"test"})+"."+enc(claims);
+ return {getResponseCode:()=>200,getContentText:()=>JSON.stringify({id_token:input+"."+sign("RSA-SHA256",Buffer.from(input),privateKey).toString("base64url")})}
+};
+d.drive.filesByName=(id,name)=>[...files.values()].filter(x=>x.meta.parents.includes(id)&&x.meta.name===name).map(x=>x.meta);
+props.set("P03L_HTTP_ENABLE","LIVE_PRIVATE");
+const call=(action,payload={},auth)=>JSON.parse(request(d,{postData:{type:"text/plain",contents:JSON.stringify({apiVersion:1,requestId:randomUUID(),action,payload,...(auth?{auth}:{})})}}));
+function login(email,sub){
+ const verifier=randomBytes(32).toString("base64url"),c=call("session.challenge",{codeChallenge:d.sessionHash(verifier)});assert.equal(c.ok,true,c.code);
+ claims={iss:"https://accounts.google.com",aud:"123-test.apps.googleusercontent.com",exp:t()+3600,iat:t(),nonce:c.data.nonce,email_verified:true,email,sub};
+ return call("session.login",{state:c.data.state,code:"fixture-code",verifier});
+}
+assert.equal(call("view.load").ok,false);
+const a=login("a.fixture@gmail.com","test-a");assert.equal(a.ok,true,a.code);
+const token=a.data.session;
+const b=login("b.fixture@gmail.com","test-b");assert.equal(b.ok,true,b.code);
+assert.equal(login("outside@gmail.com","test-c").ok,false);
+const z=call("record.create",{operationId:"live-create-cat",type:"cat",fields:{name:"保存試験猫",birth:null,arrival:null,death:null,memo:"original"}},token);assert.equal(z.ok,true,z.code);
+const item=z.data?.item??z.data;
+const v=call("view.load",{},b.data.session);assert.equal(v.ok,true,v.code);assert.ok(JSON.stringify(v).includes("保存試験猫"));
+assert.equal(props.has("P03L_STAGE_HEAD"),false);
+console.log("Live candidate: signed login, outsider rejection and shared save/readback passed.");

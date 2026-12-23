@@ -1,0 +1,37 @@
+// Build a disabled, content-addressed live frontend from the same tested application source.
+import {readFileSync,writeFileSync,mkdirSync,readdirSync,mkdtempSync,rmSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join,dirname,relative} from "node:path";
+import {fileURLToPath} from "node:url";
+import {execFileSync} from "node:child_process";
+import {createHash} from "node:crypto";
+import assert from "node:assert/strict";
+const root=fileURLToPath(new URL("../",import.meta.url)),temp=mkdtempSync(join(tmpdir(),"nyanz-live-pages-")),source=join(temp,"candidate"),out=process.argv[2];
+if(!out)throw Error("USAGE: build-live-pages.mjs OUT_DIRECTORY");
+const sha=x=>createHash("sha256").update(x).digest("hex");
+try{
+ execFileSync(process.execPath,["--experimental-vm-modules",join(root,"scripts/build-p03g-pages.mjs"),"--out",source]);
+ const c=join(source,"connected"),old=JSON.parse(readFileSync(join(c,"release.json"),"utf8")).release,modules=new Map(),stable=new Map();
+ function walk(p){for(const d of readdirSync(p,{withFileTypes:true})){const q=join(p,d.name);if(d.isDirectory())walk(q);else{const key=relative(join(c,"releases",old),q).replaceAll("\\","/");let body=readFileSync(q,"utf8");
+  if(key==="app/google-connected-auth.mjs")body=body.replace("/nyanzManager-test/connected/","/nyanzManager-test/connected/live/").replaceAll("nyanz-p03g-oauth-pending-v1","nyanz-live-oauth-pending-v1");
+  if(key==="app/local-notifications.mjs")body=body.replaceAll("/nyanzManager-test/connected/","/nyanzManager-test/connected/live/");
+  if(key==="app/connected-google.mjs")body=body.replaceAll("nyanz-p03g-oauth-pending-v1","nyanz-live-oauth-pending-v1").replace("接続試験は未設定または停止中です。","実運用版はまだ接続されていません。").replace("本人確認・架空データ接続に成功しました。","本人確認・保存サーバーへの接続に成功しました。").replace("架空データ専用のGoogleログイン試験です。","招待済みのGoogleアカウントでログインしてください。");
+  if(key==="app/app.mjs"){
+   body=body.replace('+Object.keys(fixtures).map(k=>btn("＋ "+fixtureName(k),"richFile",k)).join("")','').replaceAll("架空の試験ファイルを選択","ファイルを選択").replaceAll("架空ファイルで差し替え","ファイルを差し替え").replaceAll("試験用の仮資料をサーバーに転送しました。正式保存前に確認してください。","ファイルを追加しました。記録の保存で確定します。").replaceAll("架空の試験ファイルのみ。PNG/JPEG・PDF・MP4（1件12MiB、全体24MiBの暫定上限）。実データ禁止。ファイルは試験領域に保持します。","ファイルは記録の保存で確定します。").replaceAll("架空資料","原本未取得").replaceAll("接続試験","Drive保存").replaceAll("専用試験画面を起動し直してください。","ログインし直してください。").replaceAll("架空のMarkdown（UTF-8）","Markdown（UTF-8）").replaceAll("実データは禁止です。","認証情報などは取り込まないでください。").replaceAll("架空ファイル専用","ファイル取り込み").replaceAll("架空データ専用です。ファイル全体","ファイル全体").replaceAll("（架空データ）","");
+   // Add a common read-only banner for actual mode. All save actions use the connected client.
+   assert.ok(body.includes("function visitCatPanel("));assert.ok(body.includes('function cleanNav()'));
+  }
+  modules.set(key,body);
+ }}}
+ walk(join(c,"releases",old));
+ for(const p of ["sw.js","manifest.webmanifest","icon-192.png","icon-512.png"])stable.set(p,readFileSync(join(c,p)));
+ let html=readFileSync(join(c,"index.html"),"utf8").replaceAll("P03g 接続試験 / 架空データ専用 / 実データ入力禁止","にゃんまね 仮稼働版・Google Drive保存").replaceAll("Nyanz Manager P03g 接続試験","にゃんまね").replaceAll("にゃんまね 接続試験","にゃんまね").replaceAll("接続試験は未設定です。","実運用版はまだ接続されていません。");
+ const release=sha(JSON.stringify([...modules,...stable,["index.html",html]].map(([p,b])=>[p,sha(b)]).sort(([a],[b])=>a.localeCompare(b))));
+ html=html.replaceAll("./releases/"+old+"/","./releases/"+release+"/");
+ const files=new Map([["connected/live/index.html",html],...[...stable].map(([p,b])=>["connected/live/"+p,b]),...[...modules].map(([p,b])=>["connected/live/releases/"+release+"/"+p,b])]);
+ const manifest={schema:1,mode:"DISABLED_LIVE_PRIVATE",release,files:[...files].map(([path,body])=>({path,sha256:sha(body),bytes:Buffer.byteLength(body)}))};
+ files.set("connected/live/release.json",JSON.stringify(manifest,null,2)+"\n");
+ assert.ok(modules.get("app/connected-google-config.mjs").includes('enabled:false'));assert.ok(modules.get("app/google-connected-auth.mjs").includes("/connected/live/"));assert.ok(!modules.get("app/app.mjs").includes('Object.keys(fixtures).map(k=>btn("＋ "'));
+ for(const [p,b] of files){const q=join(out,p);mkdirSync(dirname(q),{recursive:true});writeFileSync(q,b,{flag:"wx"})}
+ console.log("Disabled live frontend built: "+files.size+" files; "+release);
+}finally{rmSync(temp,{recursive:true,force:true})}

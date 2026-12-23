@@ -3,6 +3,6 @@
 - 現行の保存・原本・履歴・共有処理を使うが、実運用のゲートは P03L_ENABLE=LIVE_PRIVATE。新しい空の非公開 root 名は NyanzManager-P03l-LIVE。既存の非公開移行原本フォルダは別に維持し、P03L_SOURCE_ROOT_ID に指定する。試験rootを使わない。
 - Script Properties: P03L_ENABLE, P03L_ROOT_ID, P03L_SOURCE_ROOT_ID, P03L_CAPACITY_PROFILE=large_trial, P03L_CLIENT_ID, P03L_CLIENT_SECRET, P03L_SEED（ランダム32バイト base64url）, P03L_ADMIN_EMAIL, P03L_MEMBER_EMAIL。HTTP_ENABLEは設定しない。秘密情報はGitHub・チャットに貼らない。
 - redirect URI は https://chicken-nanban-96.github.io/nyanzManager-test/connected/live/ 。Google側で別clientまたは追加URIを設定。認証は従来のPKCE/nonce/招待確認に加え固定Google JWKSのRS256署名照合。実GASでBigInt・通信・認証の実行確認が必要。
-- runNyanzLiveImportStep を所有者が実行。初期化済み記録を上書きしない。移行原本の nyanz_prepared_seed.json と verified-media/ の分割ZIPを読み、1回に最大1原本、SHA256照合とcheckpointで再開。INITIALIZED_HTTP_DISABLED まで実行。ログは件数とコードのみ。37点中24MiBを超えるPDF1点は別保全、今回の登録対象外。未取得添付は本文参照を維持。
+- startNyanzLiveImport を所有者が1回実行すると、専用トリガーで順次登録する。手動の runNyanzLiveImportStep も可。初期化済み記録を上書きしない。移行原本の nyanz_prepared_seed.json と verified-media/ の分割ZIPを読み、1回に最大1原本、SHA256照合とcheckpointで再開。INITIALIZED_HTTP_DISABLED まで実行。ログは件数とコードのみ。完了・BUSY以外のエラーで専用トリガーを停止する。通常添付のstageとは別の進捗台帳を利用する。37点中24MiBを超えるPDF1点は別保全、今回の登録対象外。未取得添付は本文参照を維持。
 - 完了後、専用デプロイを所有者実行で作成し、enableNyanzLive を所有者が実行。公開クライアントにはAPI URLとclient IDだけを入れる。実機でログイン、保存、再読込、再認証、許可外アクセス拒否を検証する。disableNyanzLive は緊急停止。
 - 本番候補はまだ公開・起動しない。GASの時間制限で1原本を確定できない場合は更なる細分化が必要。既存の試験URL/公開閲覧版は変更しない。
