@@ -37,15 +37,20 @@ try{
  await test("個別承認後のみ原文をHTTP経由保存・CRLF/空白保持",async()=>{assert.equal(i.review(first.id,{confirmed:true}).ok,true);const r=await i.commit(first.id);assert.equal(r.ok,true,r.code);record=r.data.id;assert.equal(d.body(d.get("note",record)),raw);assert.equal(sent.filter(r=>r.action==="record.create").length,1);assert.equal(sent.some(r=>JSON.stringify(r).includes("SYNTHETIC_ONLY_EXCLUDE")),false)});
  await test("再読込・別ZIP名でも同じ記録、別利用者の二重登録拒否",async()=>{const fresh=createConnectedData({client:c,uuid:randomUUID});assert.equal((await fresh.refresh()).ok,true);const m=createConnectedImport(fresh);assert.equal((await m.load(file("別名.zip",archive))).ok,true);const id=m.list().candidates[0].id;assert.equal(id,first.id);m.review(id,{confirmed:true});assert.equal((await m.commit(id)).data.id,record);const b=createConnectedData({client:await client("member"),uuid:randomUUID});assert.equal((await b.refresh()).ok,true);const j=createConnectedImport(b);assert.equal((await j.load(file("試験.zip",archive))).ok,true);j.review(id,{confirmed:true});assert.equal((await j.commit(id)).code,"OPERATION_MISMATCH");assert.equal(b.list("note").filter(n=>b.body(n)===raw).length,1)});
  await test("欠落確認後は原文リンクのみ保持・候補消去で登録済み不変",async()=>{assert.equal(i.review(second.id,{confirmed:true,allowTextOnly:true}).ok,true);const r=await i.commit(second.id);assert.equal(r.ok,true,r.code);assert.equal(d.body(d.get("note",r.data.id)),raw2);assert.equal(d.get("note",r.data.id).attachments.length,0);i.clear();assert.equal(i.list(),null);assert.equal(d.body(d.get("note",record)),raw)});
- await test("一括登録は選別不要・添付と安全確認待ちは未完了・再読込で冪等",async()=>{
+ await test("一括登録は選別不要・添付原本も保存・安全確認待ちは未完了・再読込で冪等",async()=>{
   const m=createConnectedImport(d);const a=zip([{path:"all.md",raw:raw+raw2+secret},{path:"資料.pdf",raw:"%PDF-fixture",method:0},{path:"other.md",raw:"別の架空メモ"}]);
   assert.equal((await m.load(file("all.zip",a))).ok,true);
   const n=sent.length;assert.equal((await m.commitAll()).code,"SECRET_REVIEW_REQUIRED");assert.equal(sent.length,n);
-  const z=await m.commitAll({confirmed:true});assert.equal(z.code,"IMPORT_INCOMPLETE");assert.deepEqual(z.data,{total:4,imported:2,blocked:1,attachmentsPending:1,remaining:0});
-  assert.equal(sent.slice(n).filter(r=>r.action==="record.create").length,2);
+  const z=await m.commitAll({confirmed:true});assert.equal(z.code,"IMPORT_INCOMPLETE");assert.deepEqual(z.data,{total:4,imported:3,blocked:1,attachmentsPending:0,remaining:0,unmatched:0});
+  assert.equal(sent.slice(n).filter(r=>r.action==="record.create").length,3);
+  const row=m.list().candidates.find(x=>x.raw===raw2),note=d.get("note",row.recordId);assert.equal(note.title,"all");assert.equal(d.body(note),raw2);assert.equal(note.attachments.length,1);const mediaId=note.attachments[0].attachmentId;assert.equal(Buffer.from(d.media.bytes(mediaId)).toString(),"%PDF-fixture");
   assert.equal((await m.commitAll({confirmed:true})).code,"IMPORT_INCOMPLETE");
   assert.equal((await m.load(file("renamed.zip",a))).ok,true);const again=await m.commitAll({confirmed:true});assert.deepEqual(again.data,z.data);
-  assert.equal(d.list("note").filter(x=>d.body(x)==="別の架空メモ").length,1);
+  assert.equal(d.list("note").filter(x=>d.body(x)==="別の架空メモ").length,1);assert.equal(m.list().candidates.find(x=>x.raw===raw2).recordId,note.id);assert.equal(d.get("note",note.id).attachments[0].attachmentId,mediaId);
+ });
+ await test("欠落・未対応・関連付け不明を完了と数えない",async()=>{
+  const m=createConnectedImport(d);const a=zip([{path:"missing.md",raw:"![x](missing.pdf)"},{path:"unsupported.md",raw:"![x](a.heic)"},{path:"a.heic",raw:"not supported"},{path:"orphan.pdf",raw:"%PDF-orphan"}]);
+  assert.equal((await m.load(file("partial.zip",a))).ok,true);const z=await m.commitAll({confirmed:true});assert.equal(z.code,"IMPORT_INCOMPLETE");assert.deepEqual(z.data,{total:2,imported:0,blocked:0,attachmentsPending:2,remaining:0,unmatched:1});
  });
  await test("一括登録の不明結果で停止し後続を送信しない",async()=>{
   let calls=0;const fake={mode:"CONNECTED_SYNTHETIC_ONLY",actor:"fixture-admin",state:()=>({phase:"ready"}),list:()=>[],save:async()=>{calls++;return {ok:false,code:"OUTCOME_UNKNOWN"}}};

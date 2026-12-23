@@ -11,14 +11,15 @@ function createConnectedMedia({run,uuid,makeURL=(b,mime)=>URL.createObjectURL(ne
  function url(id){return urls.get(id)||null}
  function bytes(id){const b=cache.get(id);return b?new Uint8Array(b):null}
  function remember(m,b){if(!m||!Number.isSafeInteger(m.size)||m.size!==b.length||m.size<1||m.size>max)throw Error("INVALID_MEDIA");if(urls.has(m.id))revokeURL(urls.get(m.id));known.set(m.id,m);cache.set(m.id,b);urls.set(m.id,makeURL(b,m.mime))}
- async function add(file,{imageOnly=false}={}){
+ async function add(file,{imageOnly=false,stableUploadId=null}={}){
   const e=epoch;
   if(!file||!Number.isSafeInteger(file.size)||file.size<1||file.size>max||typeof file.arrayBuffer!=="function")return no("FILE_SIZE");
   let b;try{b=new Uint8Array(await file.arrayBuffer())}catch{return no("READ_FAILED")}
   if(e!==epoch)return no("CANCELLED");
   const t=detectMedia(b);if(b.length!==file.size||!t||imageOnly&&!t.mime.startsWith("image/")||file.type&&file.type!=="application/octet-stream"&&file.type!==t.mime)return no("MEDIA_TYPE");
-  const name=String(file.name||"sample."+t.ext).replace(/[\x00-\x1f\x7f\\/]/g,"_").slice(0,180)||"sample."+t.ext,uploadId=uuid();
-  return run(async call=>{
+  const name=String(file.name||"sample."+t.ext).replace(/[\x00-\x1f\x7f\\/]/g,"_").slice(0,180)||"sample."+t.ext,uploadId=stableUploadId??uuid();
+  if(stableUploadId!==null&&!/^imp-[a-f0-9]{64}$/.test(stableUploadId))return no("INVALID_ID");
+  const result=await run(async call=>{
    const retry=async(action,p)=>{const z=await call(action,p);return z.code==="OUTCOME_UNKNOWN"?call(action,p):z};
    let z=await retry("media.begin",{uploadId,name,mime:t.mime,size:b.length});if(!z.ok)return z;
    const id=z.data.id;
@@ -28,6 +29,12 @@ function createConnectedMedia({run,uuid,makeURL=(b,mime)=>URL.createObjectURL(ne
    if(z.data.id!==id||z.data.size!==b.length||z.data.mime!==t.mime)return no("INVALID_MEDIA");
    remember(z.data,b);return z;
   });
+  if(result.code!=="ALREADY_COMMITTED"||stableUploadId===null)return result;
+  const knownId=result.data?.id??("local-"+file.importActor+"-"+stableUploadId);
+  if(!/^local-fixture-(admin|member)-imp-[a-f0-9]{64}$/.test(knownId))return no("INVALID_ID");
+  const old=await load(knownId);if(!old.ok)return old;
+  const existing=bytes(knownId);if(e!==epoch||!existing||existing.length!==b.length||old.data.name!==name||old.data.mime!==t.mime||existing.some((v,i)=>v!==b[i]))return no("OPERATION_MISMATCH");
+  return old;
  }
  async function load(id){
   const e=epoch;
