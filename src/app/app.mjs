@@ -247,7 +247,7 @@ async function saveUserProfile(form){
  const fail=msg=>{const e=$("user-profile-error");if(e)e.textContent=msg;else notice.textContent=msg};
  if(!displayName||displayName.length>40||!["none","emoji","photo"].includes(kind)||kind==="emoji"&&!emoji){fail("表示名とアイコンの入力を確認してください。");return}
  if(kind==="photo"){const f=form.querySelector('[name="avatarFile"]')?.files?.[0];if(f){const z=await activeMedia.add(f,{imageOnly:true});if(!z.ok){fail("画像を追加できません（"+z.code+"）。");return}attachmentId=z.data.id}else attachmentId=data.publicProfile?.(data.actor)?.attachmentId??null;if(!attachmentId){fail("写真を選んでください。");return}}
- const z=await data.updateSettings({userProfile:{displayName,kind,emoji,attachmentId}});
+ const z=await data.updateSettings({userProfile:{displayName,kind,emoji,...(kind==="photo"?{attachmentId}:{})}});
  if(z.ok&&!z.refreshRequired){dirty=false;render();notice.textContent="プロフィールを保存しました。"}else if(connected&&data.state().phase!=="ready")connectionNotice();else fail("プロフィールを保存できません（"+z.code+"）。");
 }
 function recordedAt(value){if(!value||!Number.isFinite(Date.parse(value)))return "";return new Intl.DateTimeFormat("ja-JP",{timeZone:"Asia/Tokyo",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hourCycle:"h23"}).format(new Date(value))}
