@@ -113,7 +113,7 @@ function createNotes({uuid=()=>crypto.randomUUID(),now=()=>new Date().toISOStrin
  function settings(actor){return validActor(actor)?ok(clone(state.settings[actor])):no("UNAUTHENTICATED")}
  function changeSettings(actor,req){
   if(!exact(req,["operationId","revision","patch"])||!obj(req.patch))return no("VALIDATION_ERROR");
-  const allowed=["bottomNav","homeSections","profileSections","recordFormats","startMode","lastRoute","appearance","savedSearches"];
+  const allowed=["bottomNav","homeSections","profileSections","recordFormats","startMode","lastRoute","appearance","savedSearches","userProfile"];
   if(Object.keys(req.patch).some(k=>!allowed.includes(k)))return no("VALIDATION_ERROR");
   return apply(actor,req.operationId,req,(s)=>{
    const old=s.settings[actor];if(req.revision!==old.revision)return no("STALE_REVISION");
@@ -123,6 +123,11 @@ function createNotes({uuid=()=>crypto.randomUUID(),now=()=>new Date().toISOStrin
    if(Object.hasOwn(p,"profileSections")&&(!Array.isArray(p.profileSections)||p.profileSections.length!==profileKeys.length||!unique(p.profileSections.map(x=>x?.key))||!unique(p.profileSections.map(x=>x?.rank))||p.profileSections.some(x=>!exact(x,["key","visible","rank"])||!profileKeys.includes(x.key)||typeof x.visible!=="boolean"||!Number.isInteger(x.rank)||x.rank<0||x.rank>=profileKeys.length)))return no("VALIDATION_ERROR");
    if(Object.hasOwn(p,"recordFormats")&&(!exact(p.recordFormats,["visit","examination"])||!["full","list","card"].includes(p.recordFormats.visit)||!["material","list","full"].includes(p.recordFormats.examination)))return no("VALIDATION_ERROR");
    if(Object.hasOwn(p,"startMode")&&!["home","resume"].includes(p.startMode)||Object.hasOwn(p,"lastRoute")&&!features.includes(p.lastRoute))return no("VALIDATION_ERROR");
+   if(Object.hasOwn(p,"userProfile")){
+    const u=p.userProfile;
+    if(!exact(u,["displayName","kind","emoji","attachmentId"])||!str(u.displayName,40)||!u.displayName.trim()||/[\x00-\x1f\x7f]/.test(u.displayName)||!["none","emoji","photo"].includes(u.kind)||!str(u.emoji,32)||/[\x00-\x1f\x7f]/.test(u.emoji))return no("VALIDATION_ERROR");
+    if(u.kind==="photo"?u.emoji!==""||typeof u.attachmentId!=="string"||!u.attachmentId.startsWith("local-")||!richCodec?.isImage(u.attachmentId):u.attachmentId!==null||u.kind==="none"&&u.emoji!==""||u.kind==="emoji"&&(!u.emoji.trim()||Array.from(u.emoji).length>12))return no("VALIDATION_ERROR");
+   }
    if(Object.hasOwn(p,"appearance")){
     const a=p.appearance;if(!obj(a)||Object.keys(a).some(k=>!Object.hasOwn(old.appearance,k)))return no("VALIDATION_ERROR");
     const enums={theme:["natural_simple"],colorMode:["system","light","dark"],fontSize:["small","standard","large"],bodyFontSize:["small","standard","large"],density:["compact","standard","comfortable"],thumbnailSize:["small","standard","large"],dateFormat:["slash","hyphen","japanese"]};

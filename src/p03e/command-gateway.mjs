@@ -41,8 +41,9 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
      const part=(x,key)=>({generation:x.generation,[key]:x[key],history:paged?(x===s.medical?x.history.filter(h=>h.type==="concern"&&h.before&&h.before.status!==h.after?.status).map(h=>({type:h.type,recordId:h.recordId,at:h.at,actor:h.actor,before:{status:h.before.status},after:{status:h.after.status,statusReason:h.after.statusReason??""}})):[]):x.history});
      const notification=s.notifications;
      const visibleMedia=new Set(),shared={domain:part(s.domain,"shards"),medical:part(s.medical,"records"),notes:part(s.notes,"records")};
-     refs(shared,visibleMedia);refs(draftState.owners[actor],visibleMedia);
-     return ok(clone({generation,actor,shared,...(paged?{historyMode:"paged"}:{}),settings:s.notes.settings[actor],notification:{generation:notification.generation,sequence:notification.sequence,settings:notification.settings[actor],inbox:notification.inbox[actor]},media:media.filter(m=>visibleMedia.has(m.id)).map(meta),...(p.includeDrafts===true?{drafts:{generation,items:Object.values(draftState.owners[actor])},inlineView:true,...(deltaViews?{deltaView:true,mediaLimits}:{})}:{})}));
+     const publicProfiles=Object.fromEntries(Object.entries(s.notes.settings).map(([id,setting])=>[id,setting.userProfile??null]));
+     refs(shared,visibleMedia);refs(publicProfiles,visibleMedia);refs(draftState.owners[actor],visibleMedia);
+     return ok(clone({generation,actor,shared,publicProfiles,...(paged?{historyMode:"paged"}:{}),settings:s.notes.settings[actor],notification:{generation:notification.generation,sequence:notification.sequence,settings:notification.settings[actor],inbox:notification.inbox[actor]},media:media.filter(m=>visibleMedia.has(m.id)).map(meta),...(p.includeDrafts===true?{drafts:{generation,items:Object.values(draftState.owners[actor])},inlineView:true,...(deltaViews?{deltaView:true,mediaLimits}:{})}:{})}));
     }
     // Conflicts are private to the authenticated author. Shared projections
     // never include either user's attempted payload.
@@ -97,6 +98,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
      for(const c of s[k].conflicts)if((c.actor??c.createdBy)===actor)refs(c,ownRefs);
      for(const e of Object.values(s[k][k==="domain"?"operations":"ops"]))if(JSON.parse(e.signature).actor===actor)refs(e.result,ownRefs);
     }
+    for(const setting of Object.values(s.notes.settings))refs(setting.userProfile,sharedRefs);
     refs(draftState.owners[actor],ownRefs);
     const allowed=key=>sharedRefs.has(key)||ownRefs.has(key);
     const ownPending=key=>{const m=openPending().get(key);return m?.actor===actor?m:null};

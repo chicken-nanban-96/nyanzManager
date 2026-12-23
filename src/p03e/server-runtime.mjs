@@ -116,7 +116,7 @@ function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,n
    const prefix=a.history.length<=b.history.length&&a.history.every((x,i)=>same(x,b.history[i]));
    patch.shared[group]={generation:b.generation,rows,history:prefix?{baseLength:a.history.length,append:b.history.slice(a.history.length)}:{replace:b.history}};
   }
-  for(const key of ["settings","notification","drafts","mediaLimits"])if(!same(base[key],next[key]))patch[key]=next[key];
+  for(const key of ["settings","notification","drafts","mediaLimits","publicProfiles"])if(!same(base[key],next[key]))patch[key]=next[key];
   if(!same(base.media,next.media))patch.media=rowDelta(base.media,next.media);
   return patch;
  }

@@ -50,7 +50,7 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
  function acceptDelta(p){
   try{
    if(!plain(p)||!projection||!deltaView||p.actor!==projection.actor||p.baseGeneration!==projection.generation||!Number.isSafeInteger(p.generation)||p.generation<p.baseGeneration||!plain(p.shared))throw Error("INVALID_DELTA");
-   if(Object.keys(p).some(k=>!["baseGeneration","generation","actor","shared","settings","notification","drafts","media","mediaLimits"].includes(k)))throw Error("INVALID_DELTA");
+   if(Object.keys(p).some(k=>!["baseGeneration","generation","actor","shared","settings","notification","drafts","media","mediaLimits","publicProfiles"].includes(k)))throw Error("INVALID_DELTA");
    function patchRows(rows,patch){
     if(!Array.isArray(rows)||!plain(patch)||!Array.isArray(patch.upsert)||!Array.isArray(patch.remove)||Object.keys(patch).some(k=>!["upsert","remove","order"].includes(k)))throw Error("INVALID_DELTA");
     const map=new Map(rows.map(r=>[r.id,r])),ids=new Set();
@@ -69,7 +69,7 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
     if(Object.hasOwn(patch.history,"replace")){if(!Array.isArray(patch.history.replace))throw Error("INVALID_DELTA");group.history=patch.history.replace}
     else{if(patch.history.baseLength!==group.history.length||!Array.isArray(patch.history.append))throw Error("INVALID_DELTA");group.history.push(...patch.history.append)}
    }
-   for(const k of ["settings","notification","drafts","mediaLimits"])if(Object.hasOwn(p,k))v[k]=p[k];
+   for(const k of ["settings","notification","drafts","mediaLimits","publicProfiles"])if(Object.hasOwn(p,k))v[k]=p[k];
    if(Object.hasOwn(p,"media"))v.media=patchRows(v.media,p.media);
    return acceptInline(v);
   }catch{media.clear();model=null;projection=null;draftRows=[];status("stale","INVALID_DELTA");return no("INVALID_DELTA")}
@@ -190,7 +190,7 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
  const backups={status:()=>auxiliary(call=>call("backup.status",{})),request:()=>auxiliary(call=>call("backup.request",{})),schedule:schedule=>auxiliary(call=>call("backup.schedule",{schedule})),restoreList:(offset=0,generation=null)=>auxiliary(call=>call("backup.restoreList",{offset,limit:30,generation})),restorePreview:(selection,generation)=>auxiliary(call=>call("backup.restorePreview",{selection,generation})),restorePlan:(selection,generation)=>auxiliary(call=>call("backup.restorePlan",{selection,generation}))};
  const conflicts={list:(offset=0,limit=30)=>auxiliary(call=>call("conflict.list",{offset,limit})),get:id=>auxiliary(call=>call("conflict.get",{id}))};
  const mediaLimits=()=>clone(projection?.mediaLimits??{maxFile:12*1024*1024,maxCommittedBytes:24*1024*1024,maxCommittedCount:100,maxStageBytes:24*1024*1024});
- const api={mode:"CONNECTED_SYNTHETIC_ONLY",operationStatus,deviceNotifications,storageUsage,storageAudit,recordPages,backups,conflicts,mediaLimits,refresh,disconnect,state,write,resolveUnknown,retryUnknown,acknowledgeUnknown,settings,notifications,media,drafts,submitDraft,...methods};
+ const api={mode:"CONNECTED_SYNTHETIC_ONLY",publicProfile:id=>clone(projection?.publicProfiles?.[id]??(id===projection?.actor?projection?.settings?.userProfile??null:null)),operationStatus,deviceNotifications,storageUsage,storageAudit,recordPages,backups,conflicts,mediaLimits,refresh,disconnect,state,write,resolveUnknown,retryUnknown,acknowledgeUnknown,settings,notifications,media,drafts,submitDraft,...methods};
  for(const k of readMethods)api[k]=(...args)=>requireModel()[k](...args);
  for(const k of ["actor","otherActor","names","visible","trashTypes","relationKinds"])Object.defineProperty(api,k,{get:()=>requireModel()[k],enumerable:true});
  return api;
