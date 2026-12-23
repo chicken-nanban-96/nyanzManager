@@ -152,6 +152,17 @@ try{
   const h=await tab(debug);await h.role("member");await h.click('[data-action="go"][data-value="menu"]');await h.click('[data-action="go"][data-value="notes"]');
   await h.ready("document.querySelector('#view').textContent.includes('架空一括復元A')&&document.querySelector('#view').textContent.includes('架空一括復元B')");assert.deepEqual([...g.errors,...h.errors],[]);
  });
+
+ await test("病院資料を添付して保存・別利用者で確認・再編集",async()=>{
+  const g=await tab(debug);await g.role("admin");await g.click('[data-action="go"][data-value="add"]');await g.click('[data-action="new"][data-value="hospital"]');
+  await g.set('#edit-form [name="name"]',"架空病院添付回帰");await g.set('[data-rich="memo"] textarea',"受付の資料");
+  await g.evaluate("(()=>{const e=document.querySelector('[data-rich=memo] input[type=file]');const dt=new DataTransfer();dt.items.add(new File(['%PDF-1.4\\n% synthetic\\n%%EOF'],'hospital-fixture.pdf',{type:'application/pdf'}));e.files=dt.files;e.dispatchEvent(new Event('change',{bubbles:true}));return true})()");
+  await g.ready("document.querySelectorAll('[data-rich=memo] .plain-file').length===1&&!document.querySelector('[data-rich=memo] input[type=file]').disabled");
+  await g.click('#edit-form button[type=submit]');await g.ready("!document.querySelector('#edit-form')&&document.querySelector('#view').textContent.includes('hospital-fixture.pdf')");
+  const target=await g.evaluate("document.querySelector('[data-action=edit]').dataset.value");const h=await tab(debug);await h.role("member");await h.click('[data-action="go"][data-value="menu"]');await h.click('[data-action="go"][data-value="hospitals"]');await h.click('[data-action="detail"][data-value="'+target+'"]');
+  await h.ready("document.querySelector('#view').textContent.includes('受付の資料')&&document.querySelector('#view').textContent.includes('hospital-fixture.pdf')");
+  await h.click('[data-action="edit"]');await h.ready("!!document.querySelector('[data-rich=memo] .plain-file')");await h.set('[data-rich="memo"] textarea',"受付の資料・追記");await h.click('#edit-form button[type=submit]');await h.ready("!document.querySelector('#edit-form')&&document.querySelector('#view').textContent.includes('受付の資料・追記')&&document.querySelector('#view').textContent.includes('hospital-fixture.pdf')");assert.deepEqual([...g.errors,...h.errors],[]);
+ });
  console.table(rows);console.log("Connected browser checks: "+rows.length+" checks passed");
 }catch(e){console.error(e.message);process.exitCode=1}
 finally{for(const s of sockets)s.close();await stopChrome();await host.close()}
