@@ -289,7 +289,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
  const meta=m=>({id:m.id,name:m.name,mime:m.mime,ext:m.ext,size:m.size??m.bytes.length});
  function locate(s,op){const a=[["domain",s.domain.operations],["medical",s.medical.ops],["notes",s.notes.ops]].filter(([k,m])=>own(m,op));if(a.length>1)throw Error("INTEGRITY_ERROR");if(!a.length)return null;const [kind,m]=a[0],entry=m[op],sig=JSON.parse(entry.signature);return {kind,entry,sig}}
  function resultOf(entry){const r=entry.result;return r.ok?ok(clone(r.item??r.data??null)):no(r.code==="CONFLICT"?"CONFLICT":r.code||"VALIDATION_ERROR")}
- function target(x){return exact(x,["type","id"])&&types.includes(x.type)&&id(x.id)}
+ function target(x){return exact(x,["type","id"])&&[...types,"benefitUse"].includes(x.type)&&id(x.id)}
  function dispatch(r){
   try{
    if(!exact(r,["apiVersion","requestId","action","auth","payload"])||r.apiVersion!==1||!id(r.requestId)||!plain(r.payload)||!safe(r)||byteSize(JSON.stringify(r))>512*1024)return no("VALIDATION_ERROR");
@@ -593,8 +593,8 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
       kind="notes";const req={operationId:op,id:p.id,revision:p.expectedRevision};signature=JSON.stringify({actor,request:req});
       run=()=>api.duplicateNote(recordAt({type:"note",id:p.id},p.expectedRevision),op);
      }else if(r.action==="record.move"){
-      if(!exact(p,["operationId","target","expectedRevision","direction"])||!target(p.target)||!["folder","tag","template","note"].includes(p.target.type)||!rev(p.expectedRevision)||![-1,1].includes(p.direction))return no("VALIDATION_ERROR");
-      kind="notes";const req={type:p.target.type,id:p.target.id,revision:p.expectedRevision,direction:p.direction,operationId:op};signature=JSON.stringify({actor,request:req});
+      if(!exact(p,["operationId","target","expectedRevision","direction"])||!target(p.target)||!["folder","tag","template","note","medicine"].includes(p.target.type)||!rev(p.expectedRevision)||![-1,1].includes(p.direction))return no("VALIDATION_ERROR");
+      kind=p.target.type==="medicine"?"medical":"notes";const req={type:p.target.type,id:p.target.id,revision:p.expectedRevision,direction:p.direction,operationId:op};signature=JSON.stringify({actor,request:req});
       run=()=>api.moveRecord(recordAt(p.target,p.expectedRevision),p.direction,op);
      }else if(r.action==="settings.moveFavorite"){
       if(!exact(p,["operationId","target","expectedRevision","direction"])||!target(p.target)||!rev(p.expectedRevision)||![-1,1].includes(p.direction))return no("VALIDATION_ERROR");
@@ -615,7 +615,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
      const result=run();if(!result.ok&&result.code!=="CONFLICT")return no(result.code||"VALIDATION_ERROR");
      if(result.ok){
       let record=null;
-      if(["trash.delete","trash.restore","tags.set"].includes(r.action))record=p.target;
+      if(["trash.delete","trash.restore","tags.set","record.move"].includes(r.action))record=p.target.type==="benefitUse"?{type:"membership",id:s.medical.records.benefitUse.find(x=>x.id===p.target.id)?.membershipId}:p.target;
       else if(["concern.append","concern.editEntry"].includes(r.action))record={type:"concern",id:p.id};
       else if(r.action==="benefit.use")record={type:"membership",id:p.membershipId};
       else if(r.action==="cat.appearance")record={type:"cat",id:p.id};
@@ -642,7 +642,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
       initialTags=p.initialTagIds;
      }
      req={type,id:create?null:p.target.id,revision:create?0:p.expectedRevision,operationId:p.operationId,payload:p.fields};
-     kind=core.includes(type)?"domain":medical.includes(type)?"medical":"notes";
+     kind=core.includes(type)?"domain":medical.includes(type)||type==="benefitUse"?"medical":"notes";
     }
     const prior=locate(s,p.operationId),baseSignature=JSON.stringify(kind==="domain"?{actor,req}:{actor,request:req}),signature=initialTags?JSON.stringify({actor,taggedCreate:req,tagIds:initialTags}):baseSignature;
     if(prior){if(prior.kind!==kind||prior.entry.signature!==signature)return no("OPERATION_MISMATCH");return resultOf(prior.entry)}
@@ -653,7 +653,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
      const record=result.item??result.data,assigned=api.setRecordTags(record,initialTags,0,p.operationId+"-tags");
      if(!assigned.ok)return no(assigned.code||"VALIDATION_ERROR");
     }
-    if(r.action==="record.update"||r.action==="record.create"&&!req.payload.importSource)notifyShared(result,result.item??result.data);
+    if(r.action==="record.update"||r.action==="record.create"&&!req.payload.importSource)notifyShared(result,req.type==="benefitUse"?{type:"membership",id:old?.membershipId}:result.item??result.data);
     const next=api.snapshot(),changed=JSON.stringify(next)!==JSON.stringify(s);
     if(!changed)return result.ok?no("INTEGRITY_ERROR"):no(result.code||"VALIDATION_ERROR");
     if(!result.ok&&result.code!=="CONFLICT")return no(result.code||"VALIDATION_ERROR");
@@ -957,9 +957,9 @@ function createP03({now=()=>new Date().toISOString(),uuid=()=>crypto.randomUUID(
    return {...p,...extra,name:p.name.trim(),memo:rich(p.memo),color:old?.color||["#6b8975","#ba865c","#8794b2"][s.shards.cat.length%3],rank:old?.rank??s.shards.cat.length,photos:clone(photos),representativeUseId,photoFraming:clone(photoFraming),photoShape:old?.photoShape||"rounded"};
   }
   if(type==="hospital"){
-   const base=["name","isPrimary","primaryDoctorName","memo"],optional=["address","phone","officialUrl","reservationUrl","hours","closedDays","reservationInstructions"];if(!plain(p)||Object.keys(p).some(k=>!base.includes(k)&&!optional.includes(k))||base.some(k=>!Object.hasOwn(p,k))||!name(p.name)||typeof p.isPrimary!=="boolean"||typeof p.primaryDoctorName!=="string"||p.primaryDoctorName.length>200||!memo(p.memo))return null;
+   const base=["name","isPrimary","primaryDoctorName","memo"],optional=["address","phone","officialUrl","reservationUrl","hours","closedDays","reservationInstructions"];if(!plain(p)||Object.keys(p).some(k=>!base.includes(k)&&!optional.includes(k))||base.some(k=>!Object.hasOwn(p,k))||!name(p.name)||typeof p.isPrimary!=="boolean"||typeof p.primaryDoctorName!=="string"||p.primaryDoctorName.length>200||!bodyOK(p.memo)||typeof p.memo==="string"&&(old?.attachments||[]).some(a=>a.placement==="inline"))return null;
    const extra={};for(const k of optional){if(!Object.hasOwn(p,k)){if(old&&Object.hasOwn(old,k))extra[k]=clone(old[k]);continue}const v=p[k];if(k==="reservationInstructions"){if(!memo(v))return null;extra[k]=rich(v);continue}if(typeof v!=="string"||v.length>1000)return null;const t=v.trim();if(["officialUrl","reservationUrl"].includes(k)&&t&&!/^https:\/\/[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::443)?(?:\/[a-z0-9._~!$&'()*+,;=:@%/-]*)?$/i.test(t))return null;if(k==="phone"&&t&&!/^[0-9+() -]{3,40}$/.test(t))return null;extra[k]=t}
-   return {...p,...extra,name:p.name.trim(),primaryDoctorName:p.primaryDoctorName.trim()||null,memo:rich(p.memo),attachments:old?.attachments||[]};
+   return {...p,...extra,name:p.name.trim(),primaryDoctorName:p.primaryDoctorName.trim()||null,memo:rich(p.memo),attachments:typeof p.memo==="string"?clone(old?.attachments||[]):uses(p.memo)};
   }
   if(type==="chartNumber"){
    if(!exact(p,["catId","hospitalId","number"])||!active(s,"cat",p.catId)||!active(s,"hospital",p.hospitalId)||typeof p.number!=="string"||!p.number.trim()||p.number.length>200||/[\x00-\x1f\x7f]/.test(p.number)||old&&(old.catId!==p.catId||old.hospitalId!==p.hospitalId)||s.shards.chartNumber.some(x=>alive(x)&&x.id!==old?.id&&x.catId===p.catId&&x.hospitalId===p.hospitalId))return null;
@@ -1082,6 +1082,10 @@ function createMedical({uuid=()=>crypto.randomUUID(),now=()=>new Date().toISOStr
    if(!exact(p,["name","memo"])||!required(p.name)||!(t==="medicine"&&source?bodyOK(p.memo):str(p.memo)))return null;
    return {name:p.name.trim(),memo:rich(p.memo),rank:old?.rank??s.records[t].length,attachments:uses(p.memo),...imported};
   }
+  if(t==="benefitUse"){
+   if(!old||!exact(p,["usedDate","memo"])||!date(p.usedDate)||!str(p.memo))return null;
+   return {membershipId:old.membershipId,benefitId:old.benefitId,usedDate:p.usedDate,memo:rich(p.memo)};
+  }
   if(t==="examination"){
    if(!exact(p,["catId","date","hospitalId","examinationTypeId","title","body"])||!knownCat(p.catId)||!(date(p.date)||source&&p.date===null&&period)||!str(p.title,200)||!bodyOK(p.body))return null;
    const h=knownHospital(p.hospitalId),e=find(s,"examinationType",p.examinationTypeId);if((!h&&!(source&&p.hospitalId===null))||!e)return null;
@@ -1123,7 +1127,7 @@ function createMedical({uuid=()=>crypto.randomUUID(),now=()=>new Date().toISOStr
      const e=find(s,"examination",rel.to.id);if(!e||!next||next.examinationTypeId&&next.examinationTypeId!==e.examinationTypeId)return null;
     }
    }}
-   if(old&&s.records.benefitUse.filter(u=>!u.deletedAt&&u.membershipId===old.id).some(u=>!ids.includes(u.benefitId)))return null;
+   if(old&&s.records.benefitUse.filter(u=>u.membershipId===old.id).some(u=>!ids.includes(u.benefitId)))return null;
    if(old&&p.benefits.some(b=>b.id&&s.records.benefitUse.filter(u=>!u.deletedAt&&u.membershipId===old.id&&u.benefitId===b.id).length>b.allowedCount))return null;
    const benefits=p.benefits.map(b=>({id:b.id||uuid(),examinationTypeId:b.examinationTypeId,nameSnapshot:b.name.trim(),allowedCount:b.allowedCount}));
    return {...p,hospitalNameSnapshot:hospitalSnapshot(h,old),benefits,body:rich(p.body),attachments:uses(p.body)};
@@ -1141,11 +1145,14 @@ function createMedical({uuid=()=>crypto.randomUUID(),now=()=>new Date().toISOStr
  }
  function put(s,t,item,old,actor,at){s.records[t]=s.records[t].filter(x=>x.id!==item.id).concat(item);s.history.push({type:t,recordId:item.id,before:old?clone(old):null,after:clone(item),actor,at})}
  function save(actor,req){
-  if(!exact(req,["type","id","revision","operationId","payload"])||!types.includes(req.type)||["benefitUse","relation"].includes(req.type)||!(req.id===null||typeof req.id==="string")||!Number.isSafeInteger(req.revision)||req.revision<0)return no("VALIDATION_ERROR");
+  if(!exact(req,["type","id","revision","operationId","payload"])||!types.includes(req.type)||req.type==="relation"||req.type==="benefitUse"&&req.id===null||!(req.id===null||typeof req.id==="string")||!Number.isSafeInteger(req.revision)||req.revision<0)return no("VALIDATION_ERROR");
   return apply(actor,req.operationId,req,(s,at)=>{
    const t=req.type,old=req.id===null?null:find(s,t,req.id);if(req.id!==null&&!old)return no("NOT_FOUND");if(!old&&req.revision!==0)return no("VALIDATION_ERROR");
    const f=fields(s,t,req.payload,old);if(!f)return no("VALIDATION_ERROR");
    if(old&&old.revision!==req.revision){const c={id:uuid(),type:t,recordId:old.id,current:clone(old),draft:clone(req.payload),actor,at};s.conflicts.push(c);return {ok:false,code:"CONFLICT",data:clone(c)}}
+   if(t==="benefitUse"&&old)for(const rel of s.records.relation.filter(r=>!r.deletedAt&&r.kind==="benefit_examination"&&r.from.id===old.id)){
+    const e=find(s,"examination",rel.to.id);if(!e||e.date.value!==f.usedDate)return no("LINKED_BENEFIT_MISMATCH");
+   }
    if(t==="examination"&&old)for(const rel of s.records.relation.filter(r=>!r.deletedAt&&r.kind==="benefit_examination"&&r.to.id===old.id)){
     const u=find(s,"benefitUse",rel.from.id),m=u&&find(s,"membership",u.membershipId),b=m?.benefits.find(b=>b.id===u.benefitId);
     if(!u||!m||!b||m.catId!==f.catId||m.hospitalId!==f.hospitalId||u.usedDate!==f.date.value||b.examinationTypeId&&b.examinationTypeId!==f.examinationTypeId)return no("LINKED_BENEFIT_MISMATCH");
@@ -1222,12 +1229,21 @@ function createMedical({uuid=()=>crypto.randomUUID(),now=()=>new Date().toISOStr
  }
  function unlink(actor,req){if(!exact(req,["operationId","id","revision"]))return no("VALIDATION_ERROR");return apply(actor,req.operationId,{unlink:req},(s,at)=>{const r=find(s,"relation",req.id);if(!r||r.revision!==req.revision)return no("STALE_REVISION");const item={...r,revision:r.revision+1,deletedAt:at,deletedBy:actor,updatedAt:at,updatedBy:actor};put(s,"relation",item,r,actor,at);return ok(item)})}
  function trashChange(actor,req,restore=false){
-  if(!exact(req,["operationId","type","id","revision"])||!["examination","concern","appointment","examinationPlan","calendarEvent"].includes(req.type)||typeof req.id!=="string"||!Number.isSafeInteger(req.revision))return no("VALIDATION_ERROR");
+  if(!exact(req,["operationId","type","id","revision"])||!["examination","concern","appointment","examinationPlan","calendarEvent","medicine","benefitUse"].includes(req.type)||typeof req.id!=="string"||!Number.isSafeInteger(req.revision))return no("VALIDATION_ERROR");
   return apply(actor,req.operationId,{trash:restore,req},(s,at)=>{
    const r=s.records[req.type].find(x=>x.id===req.id);if(!r||r.revision!==req.revision||!!r.deletedAt!==restore)return no("STALE_REVISION");
    if(s.records.relation.some(x=>!x.deletedAt&&(x.from?.type===req.type&&x.from.id===r.id||x.to?.type===req.type&&x.to.id===r.id)))return no("DEPENDENCY_EXISTS");
    if(restore&&((r.catId&&!knownCat(r.catId))||(r.scope?.catIds||[]).some(id=>!knownCat(id))||(r.hospitalId&&!knownHospital(r.hospitalId))||(r.examinationTypeId&&!find(s,"examinationType",r.examinationTypeId))||(r.purposes||[]).some(x=>!find(s,"appointmentPurpose",x.purposeId))))return no("DEPENDENCY_MISSING");
+   if(restore&&req.type==="benefitUse"){const membership=find(s,"membership",r.membershipId),benefit=membership?.benefits.find(b=>b.id===r.benefitId);if(!benefit)return no("DEPENDENCY_MISSING");if(s.records.benefitUse.filter(u=>!u.deletedAt&&u.membershipId===r.membershipId&&u.benefitId===r.benefitId).length>=benefit.allowedCount)return no("BENEFIT_LIMIT")}
    const item={...r,revision:r.revision+1,deletedAt:restore?null:at,deletedBy:restore?null:actor,updatedAt:at,updatedBy:actor};put(s,req.type,item,r,actor,at);return ok(item)
+  })
+ }
+ function moveRecord(actor,req){
+  if(!exact(req,["operationId","type","id","revision","direction"])||req.type!=="medicine"||![-1,1].includes(req.direction)||!Number.isSafeInteger(req.revision))return no("VALIDATION_ERROR");
+  return apply(actor,req.operationId,req,(s,at)=>{
+   const rows=s.records.medicine.filter(r=>!r.deletedAt).sort((a,b)=>a.rank-b.rank||a.id.localeCompare(b.id)),i=rows.findIndex(r=>r.id===req.id),j=i+req.direction;
+   if(i<0)return no("NOT_FOUND");if(rows[i].revision!==req.revision)return no("STALE_REVISION");if(j<0||j>=rows.length)return no("VALIDATION_ERROR");
+   [rows[i],rows[j]]=[rows[j],rows[i]];rows.forEach((r,rank)=>{if(r.rank!==rank)put(s,"medicine",{...r,rank,revision:r.revision+1,updatedAt:at,updatedBy:actor},r,actor,at)});return ok({id:req.id});
   })
  }
  function list(t){return clone((state.records[t]||[]).filter(x=>!x.deletedAt))}
@@ -1238,7 +1254,7 @@ function createMedical({uuid=()=>crypto.randomUUID(),now=()=>new Date().toISOStr
   return rows.filter(x=>x.date.startsWith(month)&&(!selected.length||x.catIds.some(id=>selected.includes(id)))).sort((a,b)=>(a.date+(a.time||"")).localeCompare(b.date+(b.time||"")));
  }
  function search(t,q){return list(t).filter(x=>norm(q).trim().split(/\s+/).filter(Boolean).every(w=>norm([x.name,x.title,x.typeNameSnapshot,x.hospitalNameSnapshot,x.purposeText,x.courseName,text(x.body),text(x.memo),...(x.entries||[]).map(e=>text(e.body))].join(" ")).includes(w)))}
- return {mode:"SYNTHETIC_ONLY",save,link,unlink,createFromPlan,trashChange,appendConcern,editConcernEntry,useBenefits,list,remaining,calendar,search,text,statuses,snapshot:()=>clone(state),failNext:()=>{fault=true}};
+ return {mode:"SYNTHETIC_ONLY",save,link,unlink,createFromPlan,trashChange,moveRecord,appendConcern,editConcernEntry,useBenefits,list,remaining,calendar,search,text,statuses,snapshot:()=>clone(state),failNext:()=>{fault=true}};
 }
 const fixtureCats=[{id:"cat-a",name:"ソラ",color:"#6b8975"},{id:"cat-b",name:"スミ",color:"#8794b2"},{id:"cat-c",name:"ムギ",color:"#ba865c"}];
 const fixtureHospitals=[{id:"hospital-a",name:"サンプル動物病院",primaryDoctorName:"サンプル先生"},{id:"hospital-b",name:"架空クリニック",primaryDoctorName:null}];
@@ -1510,7 +1526,7 @@ function createAppData({createP03,seedP03,createMedical,seedMedical,createNotes,
  sync();const medical=createMedical({uuid,now,cats,hospitals,richCodec,resolveExternal:(type,id)=>(stagedDomain||domain).list(type).find(r=>r.id===id),initialState:initialState?.medical??null});if(!initialState)seedMedical(medical);
  const notes=createNotes({uuid,now,catIds,hospitalIds,sharedRefs,richCodec,initialState:initialState?.notes??null}),notifications=createNotifications({now:()=>Date.parse(now()),initialState:initialState?.notifications??null});
  const core=["cat","hospital","visit","chartNumber"],med=["benefitUse","examination","concern","appointment","membership","examinationPlan","calendarEvent","medicine","examinationType","appointmentPurpose"],note=["note","folder","tag","template","tagAssignment"],visible=["cat","visit","examination","concern","appointment","membership","examinationPlan","calendarEvent","note","medicine","hospital"];
- function list(t){return core.includes(t)?domain.list(t).sort((a,b)=>t==="cat"?a.rank-b.rank:0):med.includes(t)?medical.list(t):note.includes(t)?notes.list(A,t).data.sort((a,b)=>a.rank-b.rank||a.id.localeCompare(b.id)):[]}
+ function list(t){return core.includes(t)?domain.list(t).sort((a,b)=>t==="cat"?a.rank-b.rank:0):med.includes(t)?medical.list(t).sort((a,b)=>t==="medicine"?a.rank-b.rank||a.id.localeCompare(b.id):0):note.includes(t)?notes.list(A,t).data.sort((a,b)=>a.rank-b.rank||a.id.localeCompare(b.id)):[]}
  function get(t,id){return list(t).find(x=>x.id===id)}
  function syncRefs(){sharedRefs.splice(0,sharedRefs.length,...visible.filter(t=>t!=="note").flatMap(t=>list(t).map(x=>({type:t,id:x.id}))))}
  syncRefs();
@@ -1563,7 +1579,7 @@ function createAppData({createP03,seedP03,createMedical,seedMedical,createNotes,
  function saveSearch(name,q,selected,filters){if(filters.type&&!visible.includes(filters.type))return {ok:false,code:"VALIDATION_ERROR"};return updateSettings({savedSearches:[...settings().savedSearches,{id:uuid(),name:name.trim(),keywords:q,catIds:selected,filters}]})}
  function removeSearch(id){return updateSettings({savedSearches:settings().savedSearches.filter(x=>x.id!==id)})}
  function removeTemplate(r,operationId=uuid()){if(!r||r.type!=="template")return {ok:false,code:"NOT_FOUND"};return notes.removeTemplate(A,{id:r.id,revision:r.revision,operationId})}
- function moveRecord(r,direction,operationId=uuid()){if(!r)return {ok:false,code:"NOT_FOUND"};return notes.moveRecord(A,{type:r.type,id:r.id,revision:r.revision,direction,operationId})}
+ function moveRecord(r,direction,operationId=uuid()){if(!r)return {ok:false,code:"NOT_FOUND"};return (r.type==="medicine"?medical:notes).moveRecord(A,{type:r.type,id:r.id,revision:r.revision,direction,operationId})}
  function removeTag(r,operationId=uuid()){if(!r||r.type!=="tag"||tagImpact(r.id).blocked)return {ok:false,code:"DEPENDENCY_EXISTS"};return notes.removeTag(A,{id:r.id,revision:r.revision,operationId})}
  function moveFavorite(r,direction,operationId=uuid(),expectedRevision=settings().revision){return notes.moveFavorite(A,{operationId,revision:expectedRevision,target:{type:r.type,id:r.id},direction})}
  function duplicateNote(r,operationId=uuid()){if(!r||r.type!=="note")return {ok:false,code:"NOT_FOUND"};const z=notes.duplicate(A,{operationId,id:r.id,revision:r.revision});if(z.ok){syncRefs();return {ok:true,item:z.data}}return z}
@@ -1583,7 +1599,7 @@ function createAppData({createP03,seedP03,createMedical,seedMedical,createNotes,
  }
  function calendarPartial(month,selected=[],kinds=[]){return [...list("examinationPlan").filter(r=>r.plannedDate?.precision==="month"&&r.plannedDate.value===month&&matches(r,selected)&&(!kinds.length||kinds.includes("examinationPlan"))),...list("membership").filter(r=>r.expiryDate?.precision==="month"&&r.expiryDate.value===month&&matches(r,selected)&&(!kinds.length||kinds.includes("membership")))]}
 
- const trashTypes=["visit","examination","concern","appointment","examinationPlan","calendarEvent","note","chartNumber"];
+ const trashTypes=["visit","examination","concern","appointment","examinationPlan","calendarEvent","note","chartNumber","medicine","benefitUse"];
  function archiveHistory(){const snapshots=[domain.snapshot(),medical.snapshot(),notes.snapshot()];return {history:snapshots.flatMap(s=>s.history||[]),conflicts:snapshots.flatMap(s=>s.conflicts||[]).map(c=>({...c,recordId:c.recordId??c.current?.id??null}))}}
  function catMaterials(id){const out=[];for(const r of search([id]).filter(x=>x.type!=="cat")){const groups=r.type==="visit"?[...(r.commonAttachments||[]),...(r.cats||[]).filter(c=>c.catId===id).flatMap(c=>c.attachments||[])]:[...(r.attachments||[]),...(r.lineAttachments||[]),...(r.entries||[]).flatMap(e=>e.attachments||[])];for(const a of groups)out.push({record:r,attachment:a})}return out}
  function allRecords(){return [...Object.values(domain.snapshot().shards).flat(),...Object.values(medical.snapshot().records).flat(),...Object.values(notes.snapshot().records).flat()]}

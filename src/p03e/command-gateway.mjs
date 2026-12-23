@@ -15,7 +15,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
  const meta=m=>({id:m.id,name:m.name,mime:m.mime,ext:m.ext,size:m.size??m.bytes.length});
  function locate(s,op){const a=[["domain",s.domain.operations],["medical",s.medical.ops],["notes",s.notes.ops]].filter(([k,m])=>own(m,op));if(a.length>1)throw Error("INTEGRITY_ERROR");if(!a.length)return null;const [kind,m]=a[0],entry=m[op],sig=JSON.parse(entry.signature);return {kind,entry,sig}}
  function resultOf(entry){const r=entry.result;return r.ok?ok(clone(r.item??r.data??null)):no(r.code==="CONFLICT"?"CONFLICT":r.code||"VALIDATION_ERROR")}
- function target(x){return exact(x,["type","id"])&&types.includes(x.type)&&id(x.id)}
+ function target(x){return exact(x,["type","id"])&&[...types,"benefitUse"].includes(x.type)&&id(x.id)}
  function dispatch(r){
   try{
    if(!exact(r,["apiVersion","requestId","action","auth","payload"])||r.apiVersion!==1||!id(r.requestId)||!plain(r.payload)||!safe(r)||byteSize(JSON.stringify(r))>512*1024)return no("VALIDATION_ERROR");
@@ -319,8 +319,8 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
       kind="notes";const req={operationId:op,id:p.id,revision:p.expectedRevision};signature=JSON.stringify({actor,request:req});
       run=()=>api.duplicateNote(recordAt({type:"note",id:p.id},p.expectedRevision),op);
      }else if(r.action==="record.move"){
-      if(!exact(p,["operationId","target","expectedRevision","direction"])||!target(p.target)||!["folder","tag","template","note"].includes(p.target.type)||!rev(p.expectedRevision)||![-1,1].includes(p.direction))return no("VALIDATION_ERROR");
-      kind="notes";const req={type:p.target.type,id:p.target.id,revision:p.expectedRevision,direction:p.direction,operationId:op};signature=JSON.stringify({actor,request:req});
+      if(!exact(p,["operationId","target","expectedRevision","direction"])||!target(p.target)||!["folder","tag","template","note","medicine"].includes(p.target.type)||!rev(p.expectedRevision)||![-1,1].includes(p.direction))return no("VALIDATION_ERROR");
+      kind=p.target.type==="medicine"?"medical":"notes";const req={type:p.target.type,id:p.target.id,revision:p.expectedRevision,direction:p.direction,operationId:op};signature=JSON.stringify({actor,request:req});
       run=()=>api.moveRecord(recordAt(p.target,p.expectedRevision),p.direction,op);
      }else if(r.action==="settings.moveFavorite"){
       if(!exact(p,["operationId","target","expectedRevision","direction"])||!target(p.target)||!rev(p.expectedRevision)||![-1,1].includes(p.direction))return no("VALIDATION_ERROR");
@@ -341,7 +341,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
      const result=run();if(!result.ok&&result.code!=="CONFLICT")return no(result.code||"VALIDATION_ERROR");
      if(result.ok){
       let record=null;
-      if(["trash.delete","trash.restore","tags.set"].includes(r.action))record=p.target;
+      if(["trash.delete","trash.restore","tags.set","record.move"].includes(r.action))record=p.target.type==="benefitUse"?{type:"membership",id:s.medical.records.benefitUse.find(x=>x.id===p.target.id)?.membershipId}:p.target;
       else if(["concern.append","concern.editEntry"].includes(r.action))record={type:"concern",id:p.id};
       else if(r.action==="benefit.use")record={type:"membership",id:p.membershipId};
       else if(r.action==="cat.appearance")record={type:"cat",id:p.id};
@@ -368,7 +368,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
       initialTags=p.initialTagIds;
      }
      req={type,id:create?null:p.target.id,revision:create?0:p.expectedRevision,operationId:p.operationId,payload:p.fields};
-     kind=core.includes(type)?"domain":medical.includes(type)?"medical":"notes";
+     kind=core.includes(type)?"domain":medical.includes(type)||type==="benefitUse"?"medical":"notes";
     }
     const prior=locate(s,p.operationId),baseSignature=JSON.stringify(kind==="domain"?{actor,req}:{actor,request:req}),signature=initialTags?JSON.stringify({actor,taggedCreate:req,tagIds:initialTags}):baseSignature;
     if(prior){if(prior.kind!==kind||prior.entry.signature!==signature)return no("OPERATION_MISMATCH");return resultOf(prior.entry)}
@@ -379,7 +379,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
      const record=result.item??result.data,assigned=api.setRecordTags(record,initialTags,0,p.operationId+"-tags");
      if(!assigned.ok)return no(assigned.code||"VALIDATION_ERROR");
     }
-    if(r.action==="record.update"||r.action==="record.create"&&!req.payload.importSource)notifyShared(result,result.item??result.data);
+    if(r.action==="record.update"||r.action==="record.create"&&!req.payload.importSource)notifyShared(result,req.type==="benefitUse"?{type:"membership",id:old?.membershipId}:result.item??result.data);
     const next=api.snapshot(),changed=JSON.stringify(next)!==JSON.stringify(s);
     if(!changed)return result.ok?no("INTEGRITY_ERROR"):no(result.code||"VALIDATION_ERROR");
     if(!result.ok&&result.code!=="CONFLICT")return no(result.code||"VALIDATION_ERROR");
