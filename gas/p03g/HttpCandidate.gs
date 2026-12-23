@@ -92,6 +92,12 @@ function p03gRestoreRead_(d){
 }
 function p03gBackupControl_(d,action,payload){
  const p=d.properties,configured=p03gBackupConfigured_(d);
+ if(action==="auditStatus"){
+  let v=null;try{v=JSON.parse(p.get("P03G_STORAGE_AUDIT")||"null")}catch{}
+  const num=x=>Number.isSafeInteger(x)&&x>=0,categories=["current","staging","thumbnails","olderCandidates","other"];
+  if(!v||!num(v.at)||!num(v.generation)||!num(v.stageGeneration)||typeof v.complete!=="boolean"||!(v.missingReferenced===null||num(v.missingReferenced))||!categories.every(k=>num(v.categories?.[k]?.count)&&num(v.categories[k].bytes)))return {ok:true,code:"OK",data:null};
+  return {ok:true,code:"OK",data:{at:v.at,generation:v.generation,stageGeneration:v.stageGeneration,complete:v.complete,missingReferenced:v.missingReferenced,categories:Object.fromEntries(categories.map(k=>[k,{count:v.categories[k].count,bytes:v.categories[k].bytes}]))}};
+ }
  if(["restoreList","restorePreview","restorePlan"].includes(action)){
   if(!configured)return {ok:false,code:"BACKUP_NOT_CONFIGURED"};
   try{
