@@ -27,7 +27,7 @@ try{
  }}}
  walk(join(c,"releases",old));
  for(const p of ["sw.js","manifest.webmanifest","icon-192.png","icon-512.png"])stable.set(p,readFileSync(join(c,p)));
- const manifest=JSON.parse(stable.get("manifest.webmanifest").toString("utf8"));manifest.name="にゃんまね";manifest.short_name="にゃんまね";stable.set("manifest.webmanifest",Buffer.from(JSON.stringify(manifest,null,2)+"\n"));
+ const appManifest=JSON.parse(stable.get("manifest.webmanifest").toString("utf8"));appManifest.name="にゃんまね";appManifest.short_name="にゃんまね";stable.set("manifest.webmanifest",Buffer.from(JSON.stringify(appManifest,null,2)+"\n"));
  let html=readFileSync(join(c,"index.html"),"utf8").replaceAll("P03g 接続試験 / 架空データ専用 / 実データ入力禁止","にゃんまね 仮稼働版・Google Drive保存").replaceAll("Nyanz Manager P03g 接続試験","にゃんまね").replaceAll("にゃんまね 接続試験","にゃんまね").replaceAll("接続試験は未設定です。","実運用版はまだ接続されていません。");
  const release=sha(JSON.stringify([...modules,...stable,["index.html",html]].map(([p,b])=>[p,sha(b)]).sort(([a],[b])=>a.localeCompare(b))));
  html=html.replaceAll("./releases/"+old+"/","./releases/"+release+"/");

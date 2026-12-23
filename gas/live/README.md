@@ -6,3 +6,6 @@
 - startNyanzLiveImport を所有者が1回実行すると、専用トリガーで順次登録する。手動の runNyanzLiveImportStep も可。初期化済み記録を上書きしない。移行原本の nyanz_prepared_seed.json と verified-media/ の分割ZIPを読み、1回に最大1原本、SHA256照合とcheckpointで再開。INITIALIZED_HTTP_DISABLED まで実行。ログは件数とコードのみ。完了・BUSY以外のエラーで専用トリガーを停止する。通常添付のstageとは別の進捗台帳を利用する。37点中24MiBを超えるPDF1点は別保全、今回の登録対象外。未取得添付は本文参照を維持。
 - 完了後、専用デプロイを所有者実行で作成し、enableNyanzLive を所有者が実行。公開クライアントにはAPI URLとclient IDだけを入れる。実機でログイン、保存、再読込、再認証、許可外アクセス拒否を検証する。disableNyanzLive は緊急停止。
 - 本番候補はまだ公開・起動しない。GASの時間制限で1原本を確定できない場合は更なる細分化が必要。既存の試験URL/公開閲覧版は変更しない。
+
+### 定期処理（移行完了・HTTP有効化後）
+`P03L_BACKUP_ROOT_ID` に専用の非公開 `NyanzManager-P03l-Backup-LIVE` フォルダIDを指定し、所有者が `installNyanzLiveMaintenance` を実行する。バックアップ確認は5分間隔、通知処理は15分間隔。周期はアプリの管理者画面から毎日・毎週（初期値）・30日ごと・停止を選択可能。手動依頼は周期停止中でも実行対象。過去12世代の完了履歴を表示するが、復元計画は最新世代対象であり、現在の保存先への統合復元は行わない。実トリガー稼働は所有者が確認する。
