@@ -337,3 +337,7 @@ HEIC/HEIF/AVIF/GIF/MOV/M4Aの原本保存、媒体台帳・仮領域・認証API
 
 ## 独立バックアップの段階実行（2026-12-23）
 captureStepを追加。元データはメタ情報のみ取得し、原本は1回につき1点だけ読み出し/検証/保全、別領域のstage pointerに進捗を永続化。全件揃うまで旧確定バックアップを維持し、世代が変化した場合は新しい世代に再開。既存原本の再利用前に原本検証。完全な大容量復元・複数回に分けた1原本のバックアップ・P03g所有者トリガー接続は残る。旧capture/verify/restoreIsolatedは24MiB/100件の範囲に維持。新verifyIndex/verifyOriginalはメタ・個別原本検証。2MiBのmanifest上限、旧blob掃除、実Drive時間は未解決。CI未確認。
+
+
+## 内部JSONの2MiB超分割（2026-12-23）
+既存schema3/4/5の読込互換を維持し、メタデータpart又は媒体索引が2MiB blob上限を越える場合だけschema6で分割JSONを保存。各断片の長さ/offset/SHA、全体SHA、参照整合、原子的head確定を検証。小規模は既存compact高速方式、schema6の未変更partは再利用。試験は2MiB超のnotes、再読込/破損停止/変更なしpartの再利用。64Miコード単位/partの保護上限、全metadataの読み込み、バックアップ側のpart上限、GAS実行時間はなお別課題。旧GASへの直接ロールバック不可になる可能性。前段5050ae3 CI51223765013成功。今回CI未確認。
