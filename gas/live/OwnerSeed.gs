@@ -3,7 +3,7 @@
 function liveExact_(v,keys){return !!v&&typeof v==="object"&&!Array.isArray(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k))}
 function livePrivate_(m,owner){return m&&m.owner===owner&&m.private===true&&!m.trashed&&Array.isArray(m.editors)&&!m.editors.length&&Array.isArray(m.viewers)&&!m.viewers.length}
 function liveSeedStep_(d,seed,readOriginal){
- const p=d.properties,no=code=>({ok:false,code}),root=d.rootId;
+ const p=d.properties,no=code=>({ok:false,code}),root=d.rootId,deadline=d.nowMs()+165000;
  try{
   if(d.mode!=="LIVE_PRIVATE"||p.get("P03L_ENABLE")!=="LIVE_PRIVATE"||p.get("P03L_CAPACITY_PROFILE")!=="large_trial"||!root||!liveExact_(seed,["schema","sourceSHA256","snapshot","expected","sources"])||seed.schema!=="nyanz-prepared-seed-v1"||!/^[a-f0-9]{64}$/.test(seed.sourceSHA256)||!Array.isArray(seed.expected)||!Array.isArray(seed.sources)||seed.sources.length!==seed.expected.length||seed.expected.length>10000) return no("INVALID_SEED");
   if(seed.expected.some((m,i)=>!liveExact_(m,["id","name","mime","ext","size","sha256"])||!liveExact_(seed.sources[i],["id","part","entry","partSha256"])||m.id!==seed.sources[i].id||!/^nyanz_media_[0-9]{2,4}\.zip$/.test(seed.sources[i].part)||!/^media\/[A-Za-z0-9_-]+\.bin$/.test(seed.sources[i].entry)||!/^[a-f0-9]{64}$/.test(seed.sources[i].partSha256)))return no("INVALID_SEED");
@@ -12,7 +12,7 @@ function liveSeedStep_(d,seed,readOriginal){
   // Explicitly reject test-only attachment IDs, even though the legacy engine can read them.
   function check(x){if(!x||typeof x!=="object")return;if(typeof x.attachmentId==="string"&&x.attachmentId.startsWith("sample-"))throw Error("FIXTURE_REFERENCE");for(const v of Object.values(x))check(v)}
   check(snapshot);
-  const port=createDrivePort(d),seedHash=d.hash(JSON.stringify(seed));
+  const port=createDrivePort({...d,fastGuard:true,reuseCreatedMeta:true}),seedHash=d.hash(JSON.stringify(seed));
   // Bootstrap progress is separate from normal attachment-upload staging.
   const seedPort={...port,readStageHead(){const raw=p.get("P03L_SEED_STAGE_HEAD");if(raw===null&&p.get("P03L_SEED_STAGE_INITIALIZED")!==null)throw Error("INTEGRITY_ERROR");return raw===null?null:JSON.parse(raw)},writeStageHead(v){const old=this.readStageHead();if(!v||!Number.isSafeInteger(v.generation)||v.generation!==(old?.generation??0)+1||d.byteSize(JSON.stringify(v))>8000)throw Error("INTEGRITY_ERROR");if(old===null)p.set("P03L_SEED_STAGE_INITIALIZED","YES");p.set("P03L_SEED_STAGE_HEAD",JSON.stringify(v))}};
   const journal=createP03gJournal_({mode:"LIVE_PRIVATE",backend:seedPort,hash:d.hash,hashBytes:d.hashBytes,byteSize:d.byteSize,detectMedia:p03gDetectMedia_,compact:true,reuseParts:true,deferMedia:true,...p03gCapacityProfile_(p)});
@@ -37,8 +37,8 @@ function liveSeedStep_(d,seed,readOriginal){
   // First call sets the durable checkpoint; each subsequent step may ingest one original.
   if(!r.data.complete&&r.data.next!==null){
    const i=r.data.progress,m=seed.expected[i],s=seed.sources[i];
-   const bytes=readOriginal(s,m);if(!(bytes instanceof Uint8Array)||bytes.length!==m.size||d.hashBytes(bytes)!==m.sha256)return no("ORIGINAL_MISMATCH");
-   r=journal.initializeStep(snapshot,seed.expected,{id:m.id,name:m.name,mime:m.mime,ext:m.ext,bytes},{emptyDestination:()=>false});
+   const bytes=readOriginal(s,m);if(!(bytes instanceof Uint8Array)||bytes.length!==m.size)return no("ORIGINAL_MISMATCH");
+   r=journal.initializeStep(snapshot,seed.expected,{id:m.id,name:m.name,mime:m.mime,ext:m.ext,bytes},{emptyDestination:()=>false,maxChunks:8,shouldYield:()=>d.nowMs()>=deadline});
    if(!r.ok)return r;
   }
   if(r.data.complete){
@@ -46,8 +46,8 @@ function liveSeedStep_(d,seed,readOriginal){
    port.withLock(()=>{if(p.get("P03L_INIT")!=="STARTED"||p.get("P03L_HTTP_ENABLE")!=="0"||p.get("P03L_SEED_DIGEST")!==seedHash)throw Error("UNSAFE_INITIALIZATION");p.set("P03L_INIT","COMPLETE")});
    return {ok:true,code:"INITIALIZED_HTTP_DISABLED",data:{complete:true,progress:seed.expected.length,total:seed.expected.length}};
   }
-  return {ok:true,code:"IMPORT_PROGRESS",data:{complete:false,progress:r.data.progress,total:r.data.total}};
- }catch{return no("INITIALIZATION_STOPPED")}
+  return {ok:true,code:"IMPORT_PROGRESS",data:{complete:false,progress:r.data.progress,total:r.data.total,...(r.data.chunks===undefined?{}:{chunks:r.data.chunks,totalChunks:r.data.totalChunks})}};
+ }catch(e){return no(e?.message==="BUSY"?"BUSY":"INITIALIZATION_STOPPED")}
 }
 function liveReadSeedSource_(d){
  const id=d.properties.get("P03L_SOURCE_ROOT_ID"),folder=DriveApp.getFolderById(id);
@@ -60,7 +60,7 @@ function liveReadSeedSource_(d){
  return {seed,readOriginal:(s,m)=>{
   const folders=folder.getFoldersByName("verified-media");if(!folders.hasNext())throw Error("SOURCE_MISSING");const parts=folders.next();if(folders.hasNext()||!livePrivate_(d.drive.folder(parts.getId()),d.ownerEmail))throw Error("UNSAFE_SOURCE");
   const part=uniqueFile(parts,s.part);if(part.getSize()>24*1024*1024)throw Error("SIZE_LIMIT");
-  const blob=part.getBlob(),bytes=new Uint8Array(blob.getBytes().map(x=>x&255));if(d.hashBytes(bytes)!==s.partSha256)throw Error("SOURCE_MISMATCH");
+  const blob=part.getBlob(),digest=Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,blob.getBytes()).map(x=>(x&255).toString(16).padStart(2,"0")).join("");if(digest!==s.partSha256)throw Error("SOURCE_MISMATCH");
   const entries=Utilities.unzip(blob).filter(x=>x.getName()===s.entry);if(entries.length!==1)throw Error("SOURCE_MISSING");return new Uint8Array(entries[0].getBytes().map(x=>x&255));
  }};
 }
@@ -86,7 +86,7 @@ function inviteNyanzLiveMember(){const r=liveInviteMember_(p03gLiveDeps_());cons
 function nyanzLiveImportTriggers_(){return ScriptApp.getProjectTriggers().filter(t=>t.getHandlerFunction()==="tickNyanzLiveImport")}
 function stopNyanzLiveImport(){for(const t of nyanzLiveImportTriggers_())ScriptApp.deleteTrigger(t)}
 function tickNyanzLiveImport(){const r=runNyanzLiveImportStep();if(r.data?.complete||!r.ok&&r.code!=="BUSY")stopNyanzLiveImport();return r}
-function startNyanzLiveImport(){stopNyanzLiveImport();const r=runNyanzLiveImportStep();if(r.ok&&!r.data?.complete)ScriptApp.newTrigger("tickNyanzLiveImport").timeBased().everyMinutes(5).create();return r}
+function startNyanzLiveImport(){stopNyanzLiveImport();const r=runNyanzLiveImportStep();if((r.ok&&!r.data?.complete)||r.code==="BUSY")ScriptApp.newTrigger("tickNyanzLiveImport").timeBased().everyMinutes(5).create();return r}
 
  
 // Owner-only scheduling. No trigger is installed by the HTTP API.

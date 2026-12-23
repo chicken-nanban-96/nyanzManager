@@ -119,7 +119,7 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
  // Restore only into an explicitly empty isolated destination. Each invocation
  // writes at most one original. A verified stage cannot change its snapshot or
  // expected original list midway. Neither auth nor live records are overwritten.
- function initializeStep(s,expected,original=null,{emptyDestination}={}){
+ function initializeStep(s,expected,original=null,{emptyDestination,maxChunks=Infinity,shouldYield=()=>false}={}){
   if(typeof backend.readStageHead!=="function"||typeof backend.writeStageHead!=="function"||typeof emptyDestination!=="function")return no("NOT_IMPLEMENTED");
   return locked(()=>{
    const fields=["id","name","mime","ext","size","sha256"],clean=m=>Object.fromEntries(fields.map(k=>[k,m[k]]));
@@ -139,19 +139,35 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
    }
    if(!exact(stage,["generation","manifest"])||!gen(stage.generation)||stage.generation<1)throw Error("INTEGRITY_ERROR");
    p=JSON.parse(read(stage.manifest));
-   if(!exact(p,["kind","snapshotHash","mediaHash","completed"])||p.kind!=="restore-progress-v1"||p.snapshotHash!==snapshotHash||p.mediaHash!==mediaHash)return no("RESTORE_MISMATCH");
+   if(!(exact(p,["kind","snapshotHash","mediaHash","completed"])||exact(p,["kind","snapshotHash","mediaHash","completed","partial"]))||p.kind!=="restore-progress-v1"||p.snapshotHash!==snapshotHash||p.mediaHash!==mediaHash)return no("RESTORE_MISMATCH");
    const rows=readSegments(p.completed);if(!Array.isArray(rows)||rows.length>expected.length)throw Error("INTEGRITY_ERROR");
    for(const [i,m] of rows.entries())if(JSON.stringify(mediaMetadata(m))!==JSON.stringify(clean(expected[i])))throw Error("INTEGRITY_ERROR");
+   const partial=p.partial;
+   if(partial!==undefined&&(!exact(partial,["id","chunks"])||rows.length>=expected.length||partial.id!==expected[rows.length].id||!Array.isArray(partial.chunks)||partial.chunks.length<1||partial.chunks.length>=Math.ceil(expected[rows.length].size/chunkBytes)))throw Error("INTEGRITY_ERROR");
+   if(partial)for(const ref of partial.chunks)checkRef(ref);
    if(rows.length===expected.length){
     if(original!==null)return no("RESTORE_MISMATCH");
     const z=publishIndex(s,0,null,rows);if(!z.ok)return z;
     return ok({complete:true,generation:z.data.generation,progress:rows.length,total:rows.length});
    }
-   if(original===null)return ok({complete:false,progress:rows.length,total:expected.length,next:expected[rows.length].id});
+   const totalChunks=Math.ceil(expected[rows.length].size/chunkBytes),progress=()=>ok({complete:false,progress:rows.length,total:expected.length,next:expected[rows.length]?.id??null,...(partial?{chunks:partial.chunks.length,totalChunks}:{})});
+   if(original===null)return progress();
    const actual=inspectMedia(original);if(JSON.stringify(actual)!==JSON.stringify(clean(expected[rows.length])))return no("RESTORE_MISMATCH");
-   rows.push(putMedia(original));const checkpoint={generation:stage.generation+1,manifest:put({...p,completed:putSegments(rows)})};
+   if(maxChunks!==Infinity&&(!Number.isSafeInteger(maxChunks)||maxChunks<1))return no("VALIDATION_ERROR");
+   const chunks=partial?partial.chunks.slice():[],start=chunks.length;
+   // A bounded batch extends the verified immutable chunk index. Old completed
+   // rows remain unchanged; an interrupted unreferenced write is never published.
+   for(let i=start;i<totalChunks&&i-start<maxChunks;i++){
+    if(shouldYield())break;
+    const offset=i*chunkBytes;chunks.push(put({id:actual.id,offset,hex:hex(original.bytes.subarray(offset,offset+chunkBytes))}));
+   }
+   if(chunks.length===start)return progress();
+   let next;
+   if(chunks.length===totalChunks){rows.push({...actual,chunks});next={kind:p.kind,snapshotHash,mediaHash,completed:putSegments(rows)}}
+   else next={kind:p.kind,snapshotHash,mediaHash,completed:p.completed,partial:{id:actual.id,chunks}};
+   const checkpoint={generation:stage.generation+1,manifest:put(next)};
    backend.writeStageHead(checkpoint);if(JSON.stringify(backend.readStageHead())!==JSON.stringify(checkpoint))return no("OUTCOME_UNKNOWN");
-   return ok({complete:false,progress:rows.length,total:expected.length,next:expected[rows.length]?.id??null});
+   return ok({complete:false,progress:rows.length,total:expected.length,next:expected[rows.length]?.id??null,...(next.partial?{chunks:chunks.length,totalChunks}:{})});
   })
  }
  // Default full verification is retained for backup, restore and owner integrity checks.

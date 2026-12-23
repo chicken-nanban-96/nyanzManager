@@ -53,6 +53,24 @@ function snapshotChecks({fresh,restore,makeJournal,hash,hashBytes,byteSize,detec
  test("corrupt original chunk is detected",()=>{const {d,j,port}=setup(id=>fixtureMedia(id)),s=d.snapshot();attach(s,"local-fixture");if(!j.commit(s,0).ok)return false;port.corruptMedia();return j.readCurrent().code==="INTEGRITY_ERROR"});
  test("media mismatch cannot advance the committed generation",()=>{const {d,j}=setup(id=>fixtureMedia(id,Uint8Array.of(1,2,3))),s=d.snapshot();attach(s,"local-fixture");return j.commit(s,0).code==="INTEGRITY_ERROR"&&j.readCurrent().data.generation===0});
  test("write failure while preparing original retains previous data",()=>{const {d,j,port}=setup(id=>fixtureMedia(id)),s=d.snapshot();attach(s,"local-fixture");port.fault("blob");return j.commit(s,0).code==="WRITE_FAILED"&&j.readCurrent().data.generation===0&&j.readCurrent().data.media.length===0});
+ test("resume legacy seed checkpoint with bounded partial original and failed write",()=>{
+  const d=fresh(),s=d.snapshot(),port=backend();let stage=null;
+  port.readStageHead=()=>stage?JSON.parse(JSON.stringify(stage)):null;port.writeStageHead=h=>{stage=JSON.parse(JSON.stringify(h))};
+  const cat=attach(s,"local-first");cat.photos.push({...cat.photos[0],id:"fixture-use-2",attachmentId:"local-second",rank:1});
+  const originals=["local-first","local-second"].map(id=>fixtureMedia(id)),expected=originals.map(({bytes,...m})=>({...m,size:bytes.length,sha256:hashBytes(bytes)}));
+  const make=()=>makeJournal({backend:port,mode:"SYNTHETIC_ONLY",hash,hashBytes,byteSize,detectMedia,chunkBytes:16,compact:true,deferMedia:true});
+  const opts={emptyDestination:()=>true};if(!make().initializeStep(s,expected,null,opts).ok)return false;
+  if(make().initializeStep(s,expected,originals[0],opts).data.progress!==1)return false;
+  const bounded={emptyDestination:()=>false,maxChunks:1},a=make().initializeStep(s,expected,originals[1],bounded);
+  if(!a.ok||a.data.progress!==1||a.data.chunks!==1)return false;
+  const prev=JSON.stringify(stage);port.fault("blob");if(make().initializeStep(s,expected,originals[1],bounded).code!=="WRITE_FAILED"||JSON.stringify(stage)!==prev)return false;
+  if(make().initializeStep(s,expected,null,opts).data.chunks!==1)return false;
+  if(make().initializeStep(s,expected,originals[1],{...bounded,shouldYield:()=>true}).data.chunks!==1)return false;
+  if(make().initializeStep(s,expected,originals[1],bounded).data.chunks!==2)return false;
+  if(make().initializeStep(s,expected,originals[1],bounded).data.progress!==2)return false;
+  if(!make().initializeStep(s,expected,null,opts).data.complete)return false;
+  const result=make().readCurrent();return result.ok&&result.data.media.length===2&&result.data.media.every(m=>String(m.bytes)===String(png));
+ });
  return rows;
 }
 export {snapshotChecks};
