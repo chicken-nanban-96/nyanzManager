@@ -11,6 +11,7 @@ function buildLiveGas(base,owner,verify){
  const a=s.indexOf("function p03gInitialize_(d){"),b=s.indexOf("function p03gRequest_(d,e){",a);if(a<0||b<0)throw Error("LIVE_ADAPTER_SOURCE_CHANGED: initializer");
  s=s.slice(0,a)+'function p03gInitialize_(d){return {ok:false,code:"FIXTURE_INITIALIZATION_DISABLED"}}\n'+s.slice(b);
  s=must(s,'function initializeP03g(){','function initializeFixtureDisabled_(){');
+ s=must(s,'d.nowMs=()=>Date.now();','d.nowMs=()=>Date.now();d.nativeOriginals=true;d.binaryTransfer={decode:s=>new Uint8Array(Utilities.base64Decode(s)),encode:b=>Utilities.base64Encode(Array.from(new Int8Array(b.buffer,b.byteOffset,b.byteLength)))};');
  s=s.replace("Generated P03g HTTP candidate. Synthetic only; do not deploy before review.","Generated isolated live candidate. Owner review and private-root initialization required.");
  return s+"\n"+verify+"\n"+owner+"\n";
 }

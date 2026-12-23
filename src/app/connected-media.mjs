@@ -1,14 +1,16 @@
 import {detectMedia} from "./media.mjs";
 const no=code=>({ok:false,code}),legacyMax=12*1024*1024,hardMax=24*1024*1024,chunk=65536;
 const hex=b=>Array.from(b,x=>x.toString(16).padStart(2,"0")).join("");
+const toBase64=b=>{const parts=[];for(let i=0;i<b.length;i+=32768)parts.push(String.fromCharCode(...b.subarray(i,i+32768)));return btoa(parts.join(""))};
+const fromBase64=s=>{const raw=atob(s),b=new Uint8Array(raw.length);for(let i=0;i<raw.length;i++)b[i]=raw.charCodeAt(i);return b};
 async function resizeImage(bytes,mime){
  if(typeof createImageBitmap!=="function"||typeof document==="undefined")return null;
  let image;try{image=await createImageBitmap(new Blob([bytes],{type:mime}));if(!image.width||!image.height||image.width*image.height>40000000)return null;const scale=Math.min(1,320/Math.max(image.width,image.height)),canvas=document.createElement("canvas");canvas.width=Math.max(1,Math.round(image.width*scale));canvas.height=Math.max(1,Math.round(image.height*scale));const ctx=canvas.getContext("2d");if(!ctx)return null;ctx.fillStyle="#ffffff";ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(image,0,0,canvas.width,canvas.height);for(const quality of [0.8,0.6,0.4,0.25]){const blob=await new Promise(resolve=>canvas.toBlob(resolve,"image/jpeg",quality));if(blob&&blob.size<=48*1024)return new Uint8Array(await blob.arrayBuffer())}return null}catch{return null}finally{image?.close()}
 }
 function createConnectedMedia({run,previewRun=run,makeThumbnail=resizeImage,uuid,makeURL=(b,mime)=>URL.createObjectURL(new Blob([b],{type:mime})),revokeURL=u=>URL.revokeObjectURL(u),cacheLimit=24*1024*1024}){
- const known=new Map(),cache=new Map(),urls=new Map(),published=new Set(),thumbnails=new Map(),thumbBytes=new Map(),thumbSynced=new Set(),thumbAttempted=new Set();let epoch=0,cachedBytes=0,max=legacyMax,sharedThumbs=true;
+ const known=new Map(),cache=new Map(),urls=new Map(),published=new Set(),thumbnails=new Map(),thumbBytes=new Map(),thumbSynced=new Set(),thumbAttempted=new Set();let epoch=0,cachedBytes=0,max=legacyMax,sharedThumbs=true,nativeOriginals=false;
  if(!Number.isSafeInteger(cacheLimit)||cacheLimit<legacyMax)throw Error("INVALID_CACHE_LIMIT");
- function configure(limits){const n=limits?.maxFile??legacyMax;if(!Number.isSafeInteger(n)||n<1||n>hardMax||n>cacheLimit)throw Error("INVALID_MEDIA_LIMIT");max=n;}
+ function configure(limits){const n=limits?.maxFile??legacyMax;if(!Number.isSafeInteger(n)||n<1||n>hardMax||n>cacheLimit)throw Error("INVALID_MEDIA_LIMIT");max=n;nativeOriginals=limits?.nativeOriginals===true;}
  function dropBytes(id){const b=cache.get(id);if(b)cachedBytes-=b.length;if(urls.has(id))revokeURL(urls.get(id));urls.delete(id);cache.delete(id)}
  function touch(id){const b=cache.get(id);if(b){cache.delete(id);cache.set(id,b)}return b}
  function dropThumbnail(id){if(thumbnails.has(id))revokeURL(thumbnails.get(id));thumbnails.delete(id);thumbBytes.delete(id);thumbSynced.delete(id);thumbAttempted.delete(id)}
@@ -30,6 +32,7 @@ function createConnectedMedia({run,previewRun=run,makeThumbnail=resizeImage,uuid
   if(stableUploadId!==null&&!/^imp-[a-f0-9]{64}$/.test(stableUploadId))return no("INVALID_ID");
   const result=await run(async call=>{
    const retry=async(action,p)=>{const z=await call(action,p);return z.code==="OUTCOME_UNKNOWN"?call(action,p):z};
+   if(nativeOriginals){if(!globalThis.crypto?.subtle)return no("INTEGRITY_ERROR");const sha256=hex(new Uint8Array(await crypto.subtle.digest("SHA-256",b))),z=await retry("media.upload",{uploadId,name,mime:t.mime,size:b.length,sha256,base64:toBase64(b)});if(!z.ok)return z;if(e!==epoch||z.data.size!==b.length||z.data.mime!==t.mime||typeof z.data.id!=="string")return no("INVALID_MEDIA");remember(z.data,b);return z}
    let z=await retry("media.begin",{uploadId,name,mime:t.mime,size:b.length});if(!z.ok)return z;
    const id=z.data.id,uploadChunk=z.data.chunkLimit===131072?131072:chunk;
    // Always replay the exact bytes from offset zero, even if part was received.
@@ -49,6 +52,7 @@ function createConnectedMedia({run,previewRun=run,makeThumbnail=resizeImage,uuid
  async function load(id,runner=run){
   const e=epoch;
   return runner(async call=>{
+   if(nativeOriginals){const r=await call("media.readNative",{id});if(!r.ok){if(["NOT_FOUND","FORBIDDEN"].includes(r.code))evict(id);return r}const {base64,...m}=r.data;if(m.id!==id||!Number.isSafeInteger(m.size)||m.size<1||m.size>max||typeof base64!=="string"||base64.length!==4*Math.ceil(m.size/3)||!/^[a-f0-9]{64}$/.test(m.sha256)||!globalThis.crypto?.subtle)return no("INVALID_MEDIA");let b;try{b=fromBase64(base64)}catch{return no("INVALID_MEDIA")}const t=detectMedia(b,m.mime),h=hex(new Uint8Array(await crypto.subtle.digest("SHA-256",b)));if(b.length!==m.size||!t||t.mime!==m.mime||t.ext!==m.ext||h!==m.sha256||e!==epoch)return no("INTEGRITY_ERROR");remember(m,b);published.add(id);return {ok:true,code:"OK",data:m}}
    const info=await call("media.info",{id});if(!info.ok){if(["NOT_FOUND","FORBIDDEN"].includes(info.code))evict(id);return info}
    const m=info.data;if(m.id!==id||!Number.isSafeInteger(m.size)||m.size<1||m.size>max)return no("INVALID_MEDIA");
    const b=new Uint8Array(m.size),readChunk=m.readChunkLimit===131072?131072:chunk;

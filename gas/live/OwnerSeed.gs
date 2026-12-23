@@ -18,7 +18,7 @@ function liveSeedStep_(d,seed,readOriginal){
   const journal=createP03gJournal_({mode:"LIVE_PRIVATE",backend:seedPort,hash:d.hash,hashBytes:d.hashBytes,byteSize:d.byteSize,detectMedia:p03gDetectMedia_,compact:true,reuseParts:true,deferMedia:true,...p03gCapacityProfile_(p)});
   const init=port.withLock(()=>{
    const phase=p.get("P03L_INIT"),http=p.get("P03L_HTTP_ENABLE");
-   if(phase==="COMPLETE")return p.get("P03L_SEED_DIGEST")===seedHash?{done:true}:no("ALREADY_INITIALIZED");
+   if(phase==="COMPLETE"){if(p.get("P03L_SEED_DIGEST")!==seedHash)return no("ALREADY_INITIALIZED");if(!d.nativeOriginals||p.get("P03L_NATIVE_SEED_COMPLETE")==="YES")return {done:true};if(http!=="0"||!port.readAuth())return no("HTTP_MUST_BE_DISABLED");return {ok:true}}
    if(http!==null&&http!=="0")return no("HTTP_MUST_BE_DISABLED");
    if(phase===null){
     if(P03L_KEYS_.some(k=>p.get("P03L_"+k)!==null)||p.get("P03L_SEED_DIGEST")!==null||p.get("P03L_SEED_STAGE_HEAD")!==null||p.get("P03L_SEED_STAGE_INITIALIZED")!==null||!d.drive.empty(root))return no("UNSAFE_INITIALIZATION");
@@ -32,18 +32,23 @@ function liveSeedStep_(d,seed,readOriginal){
   });
   if(init.done)return {ok:true,code:"INITIALIZED_HTTP_DISABLED",data:{complete:true,progress:seed.expected.length,total:seed.expected.length}};
   if(!init.ok)return init;
-  let r=journal.initializeStep(snapshot,seed.expected,null,{emptyDestination:()=>d.drive.empty(root)});
+  const rememberLegacy=(key,h)=>{const old=p.get(key),raw=JSON.stringify(h);if(old===null)p.set(key,raw);else if(old!==raw)throw Error("LEGACY_CHECKPOINT_MISMATCH")};
+  const nativeOptions={restartLegacy:!!d.nativeOriginals,onLegacyCheckpoint:stage=>rememberLegacy("P03L_LEGACY_SEED_STAGE_HEAD",stage),onLegacyHead:head=>rememberLegacy("P03L_LEGACY_SEED_HEAD",head)};
+  let r=journal.initializeStep(snapshot,seed.expected,null,{emptyDestination:()=>d.drive.empty(root),...nativeOptions});
   if(!r.ok)return r;
-  // First call sets the durable checkpoint; each subsequent step may ingest one original.
-  if(!r.data.complete&&r.data.next!==null){
+  // Raw mode batches small originals, checkpointing each complete file. Leave a time margin.
+  for(let count=0;count<(d.nativeOriginals?8:1)&&!r.data.complete&&r.data.next!==null;count++){
+   if(d.nativeOriginals&&count>0&&d.nowMs()>=deadline)break;
    const i=r.data.progress,m=seed.expected[i],s=seed.sources[i];
    const bytes=readOriginal(s,m);if(!(bytes instanceof Uint8Array)||bytes.length!==m.size)return no("ORIGINAL_MISMATCH");
-   r=journal.initializeStep(snapshot,seed.expected,{id:m.id,name:m.name,mime:m.mime,ext:m.ext,bytes},{emptyDestination:()=>false,maxChunks:8,shouldYield:()=>d.nowMs()>=deadline});
+   r=journal.initializeStep(snapshot,seed.expected,{id:m.id,name:m.name,mime:m.mime,ext:m.ext,bytes},{emptyDestination:()=>false,maxChunks:8,shouldYield:()=>d.nowMs()>=deadline,...nativeOptions});
    if(!r.ok)return r;
   }
+  if(d.nativeOriginals&&!r.data.complete&&r.data.progress===seed.expected.length&&d.nowMs()<deadline)r=journal.initializeStep(snapshot,seed.expected,null,{emptyDestination:()=>false,...nativeOptions});
+  if(!r.ok)return r;
   if(r.data.complete){
-   const z=journal.readCurrent({metadataOnly:true});if(!z.ok||z.data.generation!==0||d.hash(JSON.stringify(z.data.snapshot))!==d.hash(JSON.stringify(snapshot))||JSON.stringify(z.data.media)!==JSON.stringify(seed.expected))return no("READBACK_MISMATCH");
-   port.withLock(()=>{if(p.get("P03L_INIT")!=="STARTED"||p.get("P03L_HTTP_ENABLE")!=="0"||p.get("P03L_SEED_DIGEST")!==seedHash)throw Error("UNSAFE_INITIALIZATION");p.set("P03L_INIT","COMPLETE")});
+   const z=journal.readCurrent({metadataOnly:true});if(!z.ok||![0,1].includes(z.data.generation)||d.hash(JSON.stringify(z.data.snapshot))!==d.hash(JSON.stringify(snapshot))||JSON.stringify(z.data.media)!==JSON.stringify(seed.expected))return no("READBACK_MISMATCH");
+   port.withLock(()=>{if(!["STARTED","COMPLETE"].includes(p.get("P03L_INIT"))||p.get("P03L_HTTP_ENABLE")!=="0"||p.get("P03L_SEED_DIGEST")!==seedHash)throw Error("UNSAFE_INITIALIZATION");if(d.nativeOriginals)p.set("P03L_NATIVE_SEED_COMPLETE","YES");p.set("P03L_INIT","COMPLETE")});
    return {ok:true,code:"INITIALIZED_HTTP_DISABLED",data:{complete:true,progress:seed.expected.length,total:seed.expected.length}};
   }
   return {ok:true,code:"IMPORT_PROGRESS",data:{complete:false,progress:r.data.progress,total:r.data.total,...(r.data.chunks===undefined?{}:{chunks:r.data.chunks,totalChunks:r.data.totalChunks})}};
@@ -61,11 +66,11 @@ function liveReadSeedSource_(d){
   const folders=folder.getFoldersByName("verified-media");if(!folders.hasNext())throw Error("SOURCE_MISSING");const parts=folders.next();if(folders.hasNext()||!livePrivate_(d.drive.folder(parts.getId()),d.ownerEmail))throw Error("UNSAFE_SOURCE");
   const part=uniqueFile(parts,s.part);if(part.getSize()>24*1024*1024)throw Error("SIZE_LIMIT");
   const blob=part.getBlob(),digest=Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,blob.getBytes()).map(x=>(x&255).toString(16).padStart(2,"0")).join("");if(digest!==s.partSha256)throw Error("SOURCE_MISMATCH");
-  const entries=Utilities.unzip(blob).filter(x=>x.getName()===s.entry);if(entries.length!==1)throw Error("SOURCE_MISSING");return new Uint8Array(entries[0].getBytes().map(x=>x&255));
+  const entries=Utilities.unzip(blob).filter(x=>x.getName()===s.entry);if(entries.length!==1)throw Error("SOURCE_MISSING");return new Uint8Array(entries[0].getBytes());
  }};
 }
 function runNyanzLiveImportStep(){let r;try{const d=p03gLiveDeps_();if(d.mode!=="LIVE_PRIVATE")throw Error("DISABLED");const source=liveReadSeedSource_(d);r=liveSeedStep_(d,source.seed,source.readOriginal)}catch{r={ok:false,code:"SOURCE_OR_CONFIG_ERROR"}}console.log(JSON.stringify(r));return r}
-function enableNyanzLive(){const d=p03gLiveDeps_(),p=d.properties;try{p03gConfig_(p);return createDrivePort(d).withLock(()=>{if(p.get("P03L_INIT")!=="COMPLETE"||!p.get("P03L_SEED_DIGEST")||!["0","LIVE_PRIVATE"].includes(p.get("P03L_HTTP_ENABLE")))return {ok:false,code:"NOT_READY"};p.set("P03L_HTTP_ENABLE","LIVE_PRIVATE");return {ok:true,code:"HTTP_ENABLED"}})}catch{return {ok:false,code:"DISABLED"}}}
+function enableNyanzLive(){const d=p03gLiveDeps_(),p=d.properties;try{p03gConfig_(p);return createDrivePort(d).withLock(()=>{if(p.get("P03L_INIT")!=="COMPLETE"||!p.get("P03L_SEED_DIGEST")||d.nativeOriginals&&p.get("P03L_NATIVE_SEED_COMPLETE")!=="YES"||!["0","LIVE_PRIVATE"].includes(p.get("P03L_HTTP_ENABLE")))return {ok:false,code:"NOT_READY"};p.set("P03L_HTTP_ENABLE","LIVE_PRIVATE");return {ok:true,code:"HTTP_ENABLED"}})}catch{return {ok:false,code:"DISABLED"}}}
 function disableNyanzLive(){return disableP03g()}
 function liveInviteMember_(d){
  const p=d.properties,email=(p.get("P03L_MEMBER_EMAIL")||"").trim().toLowerCase();

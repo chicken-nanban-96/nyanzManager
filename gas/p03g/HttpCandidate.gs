@@ -21,7 +21,7 @@ function p03gServer_(d,{http=false}={}){
   if(http&&(!p03gHttpEnabled_(p)||p.get("P03G_INIT")!=="COMPLETE"))throw Error("DISABLED");
   return fn();
  })};
- return createP03gServer_({mode:"SYNTHETIC_ONLY",authPolicy:"GOOGLE_BOUND",reuseParts:true,compact:true,deferMedia:true,cacheAuth:true,cacheHead:true,deltaViews:true,...p03gCapacityProfile_(p),storageQuota:d.storageQuota,backupControl:(action,payload)=>p03gBackupControl_(d,action,payload),port,hash:d.hash,hashBytes:d.hashBytes,byteSize:d.byteSize,uuid:d.uuid,now:d.nowMs,authEnv:{config,hash:d.sessionHash,equal:(a,b)=>{if(typeof a!=="string"||typeof b!=="string"||a.length!==b.length)return false;let n=0;for(let i=0;i<a.length;i++)n|=a.charCodeAt(i)^b.charCodeAt(i);return n===0},derive:x=>d.derive(x,config.seed),exchange:(code,verifier)=>p03gDirectExchange_({fetch:d.fetch,decode:d.decode},config,code,verifier)}});
+ return createP03gServer_({mode:"SYNTHETIC_ONLY",authPolicy:"GOOGLE_BOUND",reuseParts:true,compact:true,deferMedia:true,cacheAuth:true,cacheHead:true,deltaViews:true,...p03gCapacityProfile_(p),storageQuota:d.storageQuota,binaryTransfer:d.binaryTransfer??null,backupControl:(action,payload)=>p03gBackupControl_(d,action,payload),port,hash:d.hash,hashBytes:d.hashBytes,byteSize:d.byteSize,uuid:d.uuid,now:d.nowMs,authEnv:{config,hash:d.sessionHash,equal:(a,b)=>{if(typeof a!=="string"||typeof b!=="string"||a.length!==b.length)return false;let n=0;for(let i=0;i<a.length;i++)n|=a.charCodeAt(i)^b.charCodeAt(i);return n===0},derive:x=>d.derive(x,config.seed),exchange:(code,verifier)=>p03gDirectExchange_({fetch:d.fetch,decode:d.decode},config,code,verifier)}});
 }
 function p03gInitialize_(d){
  const p=d.properties,port=createDrivePort(d),gmail=x=>typeof x==="string"&&x.length<=254&&/^[a-z0-9._+%-]+@gmail\.com$/.test(x);
@@ -47,7 +47,7 @@ function p03gRequest_(d,e){
   if(p.get("P03G_ENABLE")!=="SYNTHETIC_ONLY"||!p03gHttpEnabled_(p)||p.get("P03G_INIT")!=="COMPLETE")return response("DISABLED");
   if(!e||e.queryString||e.pathInfo||typeof e.postData?.type!=="string"||!/^text\/plain(?:;\s*charset=utf-8)?$/i.test(e.postData.type)||typeof e.postData.contents!=="string")return response("VALIDATION_ERROR");
   const body=e.postData.contents;
-  if(body.length>524288||d.byteSize(body)>524288)return response("PAYLOAD_TOO_LARGE");
+  const limit=d.binaryTransfer?34*1024*1024:524288;if(body.length>limit||body.length<=524288&&d.byteSize(body)>524288)return response("PAYLOAD_TOO_LARGE");
   return p03gServer_(d,{http:true}).handle(body);
  }catch{return response("MAINTENANCE")}
 }
@@ -55,7 +55,7 @@ function p03gLiveDeps_(){
  const d=p03gGasDependencies_(),b64=b=>Utilities.base64EncodeWebSafe(b).replace(/=+$/,"");
  d.nowMs=()=>Date.now();
  d.storageQuota=()=>({used:DriveApp.getStorageUsed(),limit:DriveApp.getStorageLimit()});
- d.hashBytes=b=>Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,Array.from(b,x=>x>127?x-256:x)).map(x=>(x&255).toString(16).padStart(2,"0")).join("");
+ d.hashBytes=b=>Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,Array.from(new Int8Array(b.buffer,b.byteOffset,b.byteLength))).map(x=>(x&255).toString(16).padStart(2,"0")).join("");
  d.derive=(value,seed)=>b64(Utilities.computeHmacSha256Signature(value,seed,Utilities.Charset.UTF_8));
  d.fetch=(url,opts)=>UrlFetchApp.fetch(url,opts);
  d.decode=s=>Utilities.newBlob(Utilities.base64DecodeWebSafe(s+"=".repeat((4-s.length%4)%4))).getDataAsString("UTF-8");

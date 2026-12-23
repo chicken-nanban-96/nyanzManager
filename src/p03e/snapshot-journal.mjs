@@ -46,10 +46,13 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
  function fromHex(s){if(typeof s!=="string"||s.length%2||s.length>2*chunkBytes||!/^[0-9a-f]*$/.test(s))throw Error("INTEGRITY_ERROR");const b=new Uint8Array(s.length/2);for(let i=0;i<b.length;i++)b[i]=parseInt(s.slice(i*2,i*2+2),16);return b}
  const goodName=x=>typeof x==="string"&&x.length>0&&x.length<=180&&!/[\x00-\x1f\x7f\\/]/.test(x);
  function inspectMedia(m){if(!m||!id(m.id)||!m.id.startsWith("local-")||!goodName(m.name)||!(m.bytes instanceof Uint8Array)||m.bytes.length<1||m.bytes.length>maxFile)throw Error("MEDIA_NOT_CONNECTED");const type=detectMedia(m.bytes,m.mime);if(!type||type.mime!==m.mime||type.ext!==m.ext)throw Error("INTEGRITY_ERROR");const sha256=hashBytes?.(m.bytes);if(!digest(sha256))throw Error("INTEGRITY_ERROR");return {id:m.id,name:m.name,mime:m.mime,ext:m.ext,size:m.bytes.length,sha256}}
- function putMedia(m){const meta=inspectMedia(m),chunks=[];for(let offset=0;offset<m.bytes.length;offset+=chunkBytes){const bytes=m.bytes.slice(offset,offset+chunkBytes);chunks.push(put({id:m.id,offset,hex:hex(bytes)}))}return {...meta,chunks}}
+ const native=typeof backend.putOriginal==="function"&&typeof backend.getOriginal==="function";
+ function rawRef(ref,m){if(!exact(ref,["key","sha256","bytes"])||!id(ref.key)||ref.sha256!==m.sha256||ref.bytes!==m.size)throw Error("INTEGRITY_ERROR");return ref}
+ function rawBytes(ref,m){if(!native)throw Error("INTEGRITY_ERROR");const bytes=backend.getOriginal(rawRef(ref,m),m);if(!(bytes instanceof Uint8Array)||bytes.length!==m.size||hashBytes(bytes)!==m.sha256)throw Error("INTEGRITY_ERROR");return bytes}
+ function putMedia(m,meta=inspectMedia(m)){if(native){const raw=m.raw?rawRef(m.raw,meta):backend.putOriginal(meta,m.bytes);rawBytes(raw,meta);return {...meta,raw}}const chunks=[];for(let offset=0;offset<m.bytes.length;offset+=chunkBytes){const bytes=m.bytes.slice(offset,offset+chunkBytes);chunks.push(put({id:m.id,offset,hex:hex(bytes)}))}return {...meta,chunks}}
  function mediaMetadata(m){
-  if(!exact(m,["id","name","mime","ext","size","sha256","chunks"])||!id(m.id)||!m.id.startsWith("local-")||!goodName(m.name)||!gen(m.size)||m.size<1||m.size>maxFile||!digest(m.sha256)||!Array.isArray(m.chunks)||m.chunks.length!==Math.ceil(m.size/chunkBytes)||!Object.hasOwn({"image/png":"png","image/jpeg":"jpg","image/gif":"gif","image/heic":"heic","image/heif":"heif","image/avif":"avif","application/pdf":"pdf","video/mp4":"mp4","video/quicktime":"mov","audio/mp4":"m4a"},m.mime)||({"image/png":"png","image/jpeg":"jpg","image/gif":"gif","image/heic":"heic","image/heif":"heif","image/avif":"avif","application/pdf":"pdf","video/mp4":"mp4","video/quicktime":"mov","audio/mp4":"m4a"})[m.mime]!==m.ext)throw Error("INTEGRITY_ERROR");
-  for(const ref of m.chunks)checkRef(ref);
+  if(!(exact(m,["id","name","mime","ext","size","sha256","chunks"])||exact(m,["id","name","mime","ext","size","sha256","raw"]))||!id(m.id)||!m.id.startsWith("local-")||!goodName(m.name)||!gen(m.size)||m.size<1||m.size>maxFile||!digest(m.sha256)||(!m.raw&&(!Array.isArray(m.chunks)||m.chunks.length!==Math.ceil(m.size/chunkBytes)))||!Object.hasOwn({"image/png":"png","image/jpeg":"jpg","image/gif":"gif","image/heic":"heic","image/heif":"heif","image/avif":"avif","application/pdf":"pdf","video/mp4":"mp4","video/quicktime":"mov","audio/mp4":"m4a"},m.mime)||({"image/png":"png","image/jpeg":"jpg","image/gif":"gif","image/heic":"heic","image/heif":"heif","image/avif":"avif","application/pdf":"pdf","video/mp4":"mp4","video/quicktime":"mov","audio/mp4":"m4a"})[m.mime]!==m.ext)throw Error("INTEGRITY_ERROR");
+  if(m.raw)rawRef(m.raw,m);else for(const ref of m.chunks)checkRef(ref);
   return {id:m.id,name:m.name,mime:m.mime,ext:m.ext,size:m.size,sha256:m.sha256};
  }
  function readPiece(m,index){
@@ -58,14 +61,14 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
   const b=fromHex(c.hex);if(b.length!==Math.min(chunkBytes,m.size-offset))throw Error("INTEGRITY_ERROR");return b;
  }
  function readMedia(m){
-  mediaMetadata(m);
+  const storedMeta=mediaMetadata(m);if(m.raw){const bytes=rawBytes(m.raw,storedMeta),x={id:m.id,name:m.name,mime:m.mime,ext:m.ext,bytes},t=detectMedia(bytes,m.mime);if(!t||t.mime!==m.mime||t.ext!==m.ext)throw Error("INTEGRITY_ERROR");return x}
   const bytes=new Uint8Array(m.size);let offset=0;
   for(let index=0;index<m.chunks.length;index++){const b=readPiece(m,index);bytes.set(b,offset);offset+=b.length}
   const x={id:m.id,name:m.name,mime:m.mime,ext:m.ext,bytes},meta=inspectMedia(x);if(offset!==m.size||meta.sha256!==m.sha256)throw Error("INTEGRITY_ERROR");return x
  }
  function collect(s,old=[],lookup=resolveMedia){
   const ids=mediaRefs(s),prior=new Map(old.map(m=>[m.id,m])),out=[];let total=0;
-  for(const id of ids){const existing=prior.get(id),m=existing||lookup(id);if(!m||m.id!==id)throw Error("MEDIA_NOT_CONNECTED");const size=existing?existing.size:inspectMedia(m).size;total+=size;if(total>maxTotal)throw Error("SIZE_LIMIT");out.push({existing,m})}
+  for(const id of ids){const existing=prior.get(id),m=existing||lookup(id);if(!m||m.id!==id)throw Error("MEDIA_NOT_CONNECTED");const meta=existing?null:inspectMedia(m),size=existing?existing.size:meta.size;total+=size;if(total>maxTotal)throw Error("SIZE_LIMIT");out.push({existing,m,meta})}
   validateSnapshot(s,ids);return out
  }
  const code=e=>["BUSY","INTEGRITY_ERROR","INVALID_REFERENCE","SCHEMA_MISMATCH","MEDIA_NOT_CONNECTED","SIZE_LIMIT","WRITE_FAILED"].includes(e.message)?e.message:"MAINTENANCE";
@@ -97,7 +100,7 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
   validateSnapshot(s,seen);if(!metadataOnly&&mediaIndex.reduce((n,x)=>n+x.size,0)>fullReadLimit)throw Error("SIZE_LIMIT");const media=mediaIndex.map(metadataOnly?mediaMetadata:readMedia);return {generation:h.generation,snapshot:s,media,mediaIndex,parts,segmentedParts,manifestRef:h.manifest,mediaIndexSegments:m.schemaVersion===6?m.mediaIndex.segments:[]};
  }
  function locked(fn){try{return backend.withLock(fn)}catch(e){return no(code(e))}}
- function publish(s,generation,old=null,lookup=resolveMedia){const media=collect(s,old?.mediaIndex||[],lookup).map(x=>x.existing||putMedia(x.m));return publishIndex(s,generation,old,media)}
+ function publish(s,generation,old=null,lookup=resolveMedia){const media=collect(s,old?.mediaIndex||[],lookup).map(x=>x.existing||putMedia(x.m,x.meta));return publishIndex(s,generation,old,media)}
  function publishIndex(s,generation,old,media){let manifest;
   // Keep one small immutable JSON snapshot per generation; originals remain separate.
   // Above the existing per-blob limit, retain the independently validated shard format.
@@ -119,7 +122,7 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
  // Restore only into an explicitly empty isolated destination. Each invocation
  // writes at most one original. A verified stage cannot change its snapshot or
  // expected original list midway. Neither auth nor live records are overwritten.
- function initializeStep(s,expected,original=null,{emptyDestination,maxChunks=Infinity,shouldYield=()=>false}={}){
+ function initializeStep(s,expected,original=null,{emptyDestination,maxChunks=Infinity,shouldYield=()=>false,restartLegacy=false,onLegacyCheckpoint=()=>{},onLegacyHead=()=>{}}={}){
   if(typeof backend.readStageHead!=="function"||typeof backend.writeStageHead!=="function"||typeof emptyDestination!=="function")return no("NOT_IMPLEMENTED");
   return locked(()=>{
    const fields=["id","name","mime","ext","size","sha256"],clean=m=>Object.fromEntries(fields.map(k=>[k,m[k]]));
@@ -128,10 +131,10 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
    for(const m of expected){if(!exact(m,fields)||!id(m.id)||!m.id.startsWith("local-")||!goodName(m.name)||!gen(m.size)||m.size<1||m.size>maxFile||!digest(m.sha256)||typeof m.mime!=="string"||typeof m.ext!=="string"||seen.has(m.id)||!ids.has(m.id))throw Error("INTEGRITY_ERROR");seen.add(m.id);total+=m.size}
    if(total>maxTotal)throw Error("SIZE_LIMIT");if(seen.size!==ids.size)throw Error("MEDIA_NOT_CONNECTED");validateSnapshot(s,ids);
    const snapshotHash=hash(JSON.stringify(s)),mediaHash=hash(JSON.stringify(expected));
-   const head=backend.readHead();if(head!==null){const x=load(true);return hash(JSON.stringify(x.snapshot))===snapshotHash&&hash(JSON.stringify(x.media.map(clean)))===mediaHash?ok({complete:true,generation:x.generation,progress:expected.length,total:expected.length}):no("ALREADY_INITIALIZED")}
+   const head=backend.readHead();let published=null;if(head!==null){const x=load(true);if(hash(JSON.stringify(x.snapshot))!==snapshotHash||hash(JSON.stringify(x.media.map(clean)))!==mediaHash)return no("ALREADY_INITIALIZED");if(!native||!restartLegacy||x.mediaIndex.every(m=>m.raw))return ok({complete:true,generation:x.generation,progress:expected.length,total:expected.length});if(x.generation!==0)return no("NATIVE_REBUILD_REVIEW_REQUIRED");published=x;onLegacyHead(head)}
    const stage=backend.readStageHead();let p;
    if(stage===null){
-    if(original!==null)return no("RESTORE_NOT_STARTED");if(emptyDestination()!==true)return no("UNSAFE_ROOT");
+    if(original!==null)return no("RESTORE_NOT_STARTED");if(!published&&emptyDestination()!==true)return no("UNSAFE_ROOT");
     p={kind:"restore-progress-v1",snapshotHash,mediaHash,completed:putSegments([])};
     const checkpoint={generation:1,manifest:put(p)};backend.writeStageHead(checkpoint);
     if(JSON.stringify(backend.readStageHead())!==JSON.stringify(checkpoint))return no("OUTCOME_UNKNOWN");
@@ -145,14 +148,18 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
    const partial=p.partial;
    if(partial!==undefined&&(!exact(partial,["id","chunks"])||rows.length>=expected.length||partial.id!==expected[rows.length].id||!Array.isArray(partial.chunks)||partial.chunks.length<1||partial.chunks.length>=Math.ceil(expected[rows.length].size/chunkBytes)))throw Error("INTEGRITY_ERROR");
    if(partial)for(const ref of partial.chunks)checkRef(ref);
+   if(native&&restartLegacy&&(partial||rows.some(m=>!m.raw))){
+    if(original!==null)return no("RESTORE_MISMATCH");onLegacyCheckpoint(stage);const checkpoint={generation:stage.generation+1,manifest:put({kind:p.kind,snapshotHash,mediaHash,completed:putSegments([])})};backend.writeStageHead(checkpoint);if(JSON.stringify(backend.readStageHead())!==JSON.stringify(checkpoint))return no("OUTCOME_UNKNOWN");return ok({complete:false,progress:0,total:expected.length,next:expected[0]?.id??null,restartedNative:true});
+   }
    if(rows.length===expected.length){
     if(original!==null)return no("RESTORE_MISMATCH");
-    const z=publishIndex(s,0,null,rows);if(!z.ok)return z;
+    const z=publishIndex(s,published?published.generation+1:0,published,rows);if(!z.ok)return z;
     return ok({complete:true,generation:z.data.generation,progress:rows.length,total:rows.length});
    }
    const totalChunks=Math.ceil(expected[rows.length].size/chunkBytes),progress=()=>ok({complete:false,progress:rows.length,total:expected.length,next:expected[rows.length]?.id??null,...(partial?{chunks:partial.chunks.length,totalChunks}:{})});
    if(original===null)return progress();
    const actual=inspectMedia(original);if(JSON.stringify(actual)!==JSON.stringify(clean(expected[rows.length])))return no("RESTORE_MISMATCH");
+   if(native&&!partial){rows.push(putMedia(original,actual));const checkpoint={generation:stage.generation+1,manifest:put({kind:p.kind,snapshotHash,mediaHash,completed:putSegments(rows)})};backend.writeStageHead(checkpoint);if(JSON.stringify(backend.readStageHead())!==JSON.stringify(checkpoint))return no("OUTCOME_UNKNOWN");return ok({complete:false,progress:rows.length,total:expected.length,next:expected[rows.length]?.id??null})}
    if(maxChunks!==Infinity&&(!Number.isSafeInteger(maxChunks)||maxChunks<1))return no("VALIDATION_ERROR");
    const chunks=partial?partial.chunks.slice():[],start=chunks.length;
    // A bounded batch extends the verified immutable chunk index. Old completed
@@ -173,7 +180,8 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
  // Default full verification is retained for backup, restore and owner integrity checks.
  function readCurrent({metadataOnly=false}={}){return locked(()=>{const {mediaIndex,parts,segmentedParts,manifestRef,mediaIndexSegments,...data}=load(metadataOnly);return ok(data)})}
  function referenceInventory(){return locked(()=>{
-  const s=load(true),refs=[s.manifestRef,...Object.values(s.parts),...Object.values(s.segmentedParts||{}).flatMap(x=>x.segments),...s.mediaIndexSegments,...s.mediaIndex.flatMap(x=>x.chunks)],byKey=new Map();
+  const s=load(true),refs=[s.manifestRef,...Object.values(s.parts),...Object.values(s.segmentedParts||{}).flatMap(x=>x.segments),...s.mediaIndexSegments,...s.mediaIndex.flatMap(x=>x.chunks||[])],byKey=new Map();
+  for(const m of s.mediaIndex)if(m.raw){rawRef(m.raw,m);byKey.set(m.raw.key,m.raw)}
   for(const r of refs){checkRef(r);const old=byKey.get(r.key);if(old&&JSON.stringify(old)!==JSON.stringify(r))throw Error("INTEGRITY_ERROR");byKey.set(r.key,r)}
   return ok({generation:s.generation,refs:[...byKey.values()]});
  })}
@@ -184,12 +192,12 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
  function readOriginalRange(id,expectedGeneration,offset,length){return locked(()=>{
   const s=load(true);if(s.generation!==expectedGeneration)return no("STALE_GENERATION");const m=s.mediaIndex.find(x=>x.id===id);if(!m)return no("NOT_FOUND");
   if(!gen(offset)||!gen(length)||length<1||length>131072||offset>=m.size)return no("VALIDATION_ERROR");
-  const end=Math.min(m.size,offset+length),bytes=new Uint8Array(end-offset);let at=offset;
+  const end=Math.min(m.size,offset+length);if(m.raw)return ok({bytes:rawBytes(m.raw,m).slice(offset,end)});const bytes=new Uint8Array(end-offset);let at=offset;
   while(at<end){const i=Math.floor(at/chunkBytes),b=readPiece(m,i),start=at%chunkBytes,n=Math.min(b.length-start,end-at);if(n<1)throw Error("INTEGRITY_ERROR");bytes.set(b.subarray(start,start+n),at-offset);at+=n}
   return ok({bytes});
  })}
  // Called only with trusted model-generated state, not a client-supplied snapshot.
  function commit(s,expectedGeneration,lookup=resolveMedia){return locked(()=>{const old=load(deferMedia);if(!gen(expectedGeneration)||old.generation!==expectedGeneration)return no("STALE_GENERATION");if(old.snapshot.drafts&&!s.drafts)s={...s,drafts:old.snapshot.drafts};if(s.drafts&&s.drafts.generation<(old.snapshot.drafts||emptyDrafts()).generation)return no("STALE_GENERATION");for(const k of kinds)if(s[k].generation<old.snapshot[k].generation)return no("STALE_GENERATION");if(JSON.stringify(s)===JSON.stringify(old.snapshot))return ok({generation:old.generation});return publish(s,old.generation+1,old,lookup)})}
- return {initialize,initializeStep,readCurrent,referenceInventory,readOriginal,readOriginalRange,commit,mediaLimits:Object.freeze({maxFile,maxCommittedBytes:maxTotal,maxCommittedCount:maxCount,fullReadLimit})};
+ return {initialize,initializeStep,readCurrent,referenceInventory,readOriginal,readOriginalRange,commit,mediaLimits:Object.freeze({maxFile,maxCommittedBytes:maxTotal,maxCommittedCount:maxCount,fullReadLimit,...(native?{nativeOriginals:true}:{})})};
 }
 export {validateSnapshot,createSnapshotJournal};

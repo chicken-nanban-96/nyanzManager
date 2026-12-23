@@ -8,9 +8,10 @@ function validGoogleConfig(c){return !!c&&c.enabled===true&&endpoint(c.apiUrl)&&
 function createGasTransport({apiUrl,fetcher=fetch,timeoutMs=45000}){
  if(!endpoint(apiUrl)||typeof fetcher!=="function"||!Number.isSafeInteger(timeoutMs)||timeoutMs<1||timeoutMs>120000)throw Error("INVALID_CONFIG");
  return async body=>{
-  const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),timeoutMs),max=16*1024*1024;
+  let action;try{action=JSON.parse(body)?.action}catch{}const native=action==="media.upload"||action==="media.readNative";
+  const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),native?120000:timeoutMs),max=(action==="media.readNative"?34:16)*1024*1024;
   try{
-   if(typeof body!=="string"||new TextEncoder().encode(body).length>524288)throw Error("PAYLOAD_TOO_LARGE");
+   if(typeof body!=="string"||new TextEncoder().encode(body).length>(action==="media.upload"?34*1024*1024:524288))throw Error("PAYLOAD_TOO_LARGE");
    const r=await fetcher(apiUrl,{method:"POST",headers:{"Content-Type":"text/plain;charset=UTF-8"},credentials:"omit",cache:"no-store",referrerPolicy:"no-referrer",redirect:"follow",signal:abort.signal,body});
    const url=new URL(r.url);
    if(!r.ok||!(r.url===apiUrl||url.origin==="https://script.googleusercontent.com"&&url.pathname==="/macros/echo")||!/^application\/json(?:;|$)/i.test(r.headers.get("content-type")||""))throw Error("INVALID_RESPONSE");

@@ -34,12 +34,14 @@ function createIndependentBackup({mode,sourceId,archiveId,archivePort,emptyArchi
   if(refs.size!==ids.size||[...refs].some(k=>!ids.has(k)))fail("MEDIA_NOT_CONNECTED");validateSnapshot(s,ids);
   return {snapshotHash:hash(JSON.stringify(s)),mediaHash:hash(JSON.stringify(media.map(cleanMeta).sort((a,b)=>a.id.localeCompare(b.id))))};
  }
- function checkEntry(a){cleanMeta(a);if(!exact(a,[...fields,"chunks"])||!Array.isArray(a.chunks)||a.chunks.length!==Math.ceil(a.size/chunk)||a.chunks.some(r=>!exact(r,["key","sha256","bytes"])||!id(r.key)||!digest(r.sha256)||!gen(r.bytes)||r.bytes>maxBlob))fail("INTEGRITY_ERROR")}
+ const native=typeof archivePort.putOriginal==="function"&&typeof archivePort.getOriginal==="function";
+ function checkEntry(a){cleanMeta(a);if(a.raw){if(!exact(a,[...fields,"raw"])||!exact(a.raw,["key","sha256","bytes"])||!id(a.raw.key)||a.raw.bytes!==a.size||a.raw.sha256!==a.sha256)fail("INTEGRITY_ERROR");return}if(!exact(a,[...fields,"chunks"])||!Array.isArray(a.chunks)||a.chunks.length!==Math.ceil(a.size/chunk)||a.chunks.some(r=>!exact(r,["key","sha256","bytes"])||!id(r.key)||!digest(r.sha256)||!gen(r.bytes)||r.bytes>maxBlob))fail("INTEGRITY_ERROR")}
  function readArchiveOriginal(a){
-  checkEntry(a);const bytes=new Uint8Array(a.size);let offset=0;
+  checkEntry(a);if(a.raw){if(!native)fail("INTEGRITY_ERROR");const bytes=archivePort.getOriginal(a.raw,a),x={id:a.id,name:a.name,mime:a.mime,ext:a.ext,bytes};if(JSON.stringify(mediaMeta(x))!==JSON.stringify(cleanMeta(a)))fail("INTEGRITY_ERROR");return x}const bytes=new Uint8Array(a.size);let offset=0;
   for(const ref of a.chunks){const p=read(ref),n=Math.min(chunk,a.size-offset);if(!exact(p,["id","offset","hex"])||p.id!==a.id||p.offset!==offset||typeof p.hex!=="string"||p.hex.length!==2*n||!/^[0-9a-f]+$/.test(p.hex))fail("INTEGRITY_ERROR");for(let i=0;i<n;i++)bytes[offset+i]=parseInt(p.hex.slice(2*i,2*i+2),16);offset+=n}
   const x={id:a.id,name:a.name,mime:a.mime,ext:a.ext,bytes};if(JSON.stringify(mediaMeta(x))!==JSON.stringify(cleanMeta(a)))fail("INTEGRITY_ERROR");return x;
  }
+ function storeOriginal(m){const a=mediaMeta(m);if(native){const entry={...a,raw:archivePort.putOriginal(a,m.bytes)};readArchiveOriginal(entry);return entry}const chunks=[];for(let offset=0;offset<a.size;offset+=chunk)chunks.push(put({id:a.id,offset,hex:hex(m.bytes.subarray(offset,offset+chunk))}));return {...a,chunks}}
  function loadIndex(){
   const head=archivePort.readHead();if(!exact(head,["generation","manifest"])||!gen(head.generation))fail("INTEGRITY_ERROR");const m=readLarge(head.manifest);
   if(!exact(m,["schemaVersion","sourceId","generation","sourceGeneration","createdAt","snapshotHash","mediaHash","parts","media","previous"])||m.schemaVersion!==1||m.sourceId!==sourceId||m.generation!==head.generation||!gen(m.sourceGeneration)||!Number.isFinite(Date.parse(m.createdAt))||!digest(m.snapshotHash)||!digest(m.mediaHash)||!plain(m.parts)||!Array.isArray(m.media)||m.media.length>largeCount)fail("INTEGRITY_ERROR");
@@ -64,7 +66,7 @@ function createIndependentBackup({mode,sourceId,archiveId,archivePort,emptyArchi
    if(!old&&emptyArchive()!==true)fail("ROOT_NOT_EMPTY");
    const parts={};for(const k of ["domain","medical","notes","notifications",...(s.drafts?["drafts"]:[])])parts[k]=putLarge({kind:k,state:s[k]});
    const prior=new Map((old?.manifest.media||[]).map(m=>[m.id,m]));
-   const originals=media.map(m=>{const a=mediaMeta(m),prev=prior.get(m.id);if(prev&&["name","mime","ext","size","sha256"].every(k=>prev[k]===a[k]))return prev;const chunks=[];for(let offset=0;offset<a.size;offset+=chunk)chunks.push(put({id:a.id,offset,hex:hex(m.bytes.subarray(offset,offset+chunk))}));return {...a,chunks}});
+   const originals=media.map(m=>{const a=mediaMeta(m),prev=prior.get(m.id);if(prev&&["name","mime","ext","size","sha256"].every(k=>prev[k]===a[k]))return prev;return storeOriginal(m)});
    const manifest={schemaVersion:1,sourceId,generation:(oldHead?.generation??-1)+1,sourceGeneration:generation,createdAt:now(),...h,parts,media:originals,previous:oldHead?.manifest??null};
    if(!Number.isFinite(Date.parse(manifest.createdAt)))fail("INTEGRITY_ERROR");
    const head={generation:manifest.generation,manifest:putLarge(manifest)};
@@ -120,7 +122,7 @@ function createIndependentBackup({mode,sourceId,archiveId,archivePort,emptyArchi
    if(JSON.stringify(archivePort.readStageHead())!==JSON.stringify(q.checkpoint))return no("STALE_GENERATION");
    const p=readLarge(q.checkpoint.manifest);if(p.sourceGeneration!==q.sourceGeneration||p.completed.length!==q.progress)return no("STALE_GENERATION");
    let entry=q.prior;
-   if(entry){readArchiveOriginal(entry)}else{const chunks=[];for(let offset=0;offset<original.bytes.length;offset+=chunk)chunks.push(put({id:original.id,offset,hex:hex(original.bytes.subarray(offset,offset+chunk))}));entry={...q.next,chunks};readArchiveOriginal(entry)}
+   if(entry){readArchiveOriginal(entry)}else{entry=storeOriginal(original);if(!entry.raw)readArchiveOriginal(entry)}
    p.completed.push(entry);const checkpoint={generation:q.checkpoint.generation+1,manifest:putLarge(p)};archivePort.writeStageHead(checkpoint);
    if(JSON.stringify(archivePort.readStageHead())!==JSON.stringify(checkpoint))return no("OUTCOME_UNKNOWN");
    return ok({complete:false,sourceGeneration:p.sourceGeneration,progress:p.completed.length,total:p.expected.length});
@@ -176,6 +178,7 @@ function createIndependentBackup({mode,sourceId,archiveId,archivePort,emptyArchi
  function exportOriginal(generation,originalId,offset){return guard(()=>{
   const {x}=exportIndex(generation),a=x.media.find(m=>m.id===originalId);
   if(!a)return no("NOT_FOUND");if(!gen(offset)||offset>=a.size||offset%(8*chunk)!==0)return no("INVALID_REFERENCE");
+  if(a.raw){const b=readArchiveOriginal(a).bytes,end=Math.min(a.size,offset+8*chunk);return ok({generation:x.manifest.generation,id:a.id,offset,hex:hex(b.subarray(offset,end)),eof:end===a.size})}
   const parts=[];let at=offset;for(const ref of a.chunks.slice(offset/chunk,offset/chunk+8)){
    const p=read(ref),n=Math.min(chunk,a.size-at);
    if(!exact(p,["id","offset","hex"])||p.id!==a.id||p.offset!==at||typeof p.hex!=="string"||p.hex.length!==2*n||!/^[0-9a-f]+$/.test(p.hex))fail("INTEGRITY_ERROR");

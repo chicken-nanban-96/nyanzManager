@@ -71,6 +71,34 @@ function snapshotChecks({fresh,restore,makeJournal,hash,hashBytes,byteSize,detec
   if(!make().initializeStep(s,expected,null,opts).data.complete)return false;
   const result=make().readCurrent();return result.ok&&result.data.media.length===2&&result.data.media.every(m=>String(m.bytes)===String(png));
  });
+ test("native seed replaces legacy partial checkpoint without deleting or recopying completed raw files",()=>{
+  const d=fresh(),s=d.snapshot(),port=backend();let stage=null,savedStage=null;const raw=new Map();
+  port.readStageHead=()=>stage?JSON.parse(JSON.stringify(stage)):null;port.writeStageHead=h=>{stage=JSON.parse(JSON.stringify(h))};
+  const cat=attach(s,"local-first");cat.photos.push({...cat.photos[0],id:"fixture-use-2",attachmentId:"local-second",rank:1});
+  const originals=["local-first","local-second"].map(id=>fixtureMedia(id)),expected=originals.map(({bytes,...m})=>({...m,size:bytes.length,sha256:hashBytes(bytes)}));
+  const make=()=>makeJournal({backend:port,mode:"SYNTHETIC_ONLY",hash,hashBytes,byteSize,detectMedia,chunkBytes:16,compact:true,deferMedia:true});
+  const opts={emptyDestination:()=>true};if(!make().initializeStep(s,expected,null,opts).ok||make().initializeStep(s,expected,originals[0],opts).data.progress!==1)return false;
+  if(make().initializeStep(s,expected,originals[1],{...opts,maxChunks:1}).data.chunks!==1)return false;const oldStage=JSON.stringify(stage),oldCount=port.count();
+  port.putOriginal=(m,b)=>{const key="raw-"+ ++seq;raw.set(key,new Uint8Array(b));return {key,sha256:m.sha256,bytes:m.size}};port.getOriginal=r=>raw.get(r.key);
+  const nativeOpts={emptyDestination:()=>false,restartLegacy:true,onLegacyCheckpoint:h=>{savedStage=JSON.stringify(h)}};
+  const a=make().initializeStep(s,expected,null,nativeOpts);if(!a.ok||!a.data.restartedNative||savedStage!==oldStage||port.count()<=oldCount||raw.size!==0)return false;
+  for(let i=0;i<originals.length;i++){const r=make().initializeStep(s,expected,originals[i],nativeOpts);if(!r.ok||r.data.progress!==i+1||raw.size!==i+1)return false}
+  if(!make().initializeStep(s,expected,null,nativeOpts).data.complete)return false;
+  const r=make().readCurrent(),inventory=make().referenceInventory();return r.ok&&r.data.media.every(m=>String(m.bytes)===String(png))&&inventory.ok&&inventory.data.refs.filter(x=>x.key.startsWith("raw-")).length===2&&raw.size===2;
+ });
+ test("native rebuild can preserve a published legacy generation zero and reject edited snapshots",()=>{
+  const d=fresh(),s=d.snapshot(),port=backend(),raw=new Map();let stage=null,priorHead=null;
+  port.readStageHead=()=>stage?JSON.parse(JSON.stringify(stage)):null;port.writeStageHead=h=>{stage=JSON.parse(JSON.stringify(h))};
+  attach(s,"local-legacy");const original=fixtureMedia("local-legacy"),{bytes,...m}=original,expected=[{...m,size:bytes.length,sha256:hashBytes(bytes)}];
+  const make=()=>makeJournal({backend:port,mode:"SYNTHETIC_ONLY",hash,hashBytes,byteSize,detectMedia,chunkBytes:16,compact:true,deferMedia:true,resolveMedia:()=>original});
+  if(!make().initialize(s).ok)return false;const old=JSON.stringify(port.readHead());
+  port.putOriginal=(m,b)=>{const key="raw-"+ ++seq;raw.set(key,new Uint8Array(b));return {key,sha256:m.sha256,bytes:m.size}};port.getOriginal=r=>raw.get(r.key);
+  const opts={emptyDestination:()=>false,restartLegacy:true,onLegacyHead:h=>{priorHead=JSON.stringify(h)}};
+  if(!make().initializeStep(s,expected,null,opts).ok||priorHead!==old)return false;
+  if(make().initializeStep(s,expected,original,opts).data.progress!==1||JSON.stringify(port.readHead())!==old)return false;
+  const done=make().initializeStep(s,expected,null,opts);if(!done.ok||done.data.generation!==1||raw.size!==1)return false;
+  const r=make().readCurrent();return r.ok&&r.data.generation===1&&String(r.data.media[0].bytes)===String(bytes);
+ });
  return rows;
 }
 export {snapshotChecks};

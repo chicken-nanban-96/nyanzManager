@@ -1,17 +1,17 @@
 function backupChecks({createDemoData,createSnapshotJournal,createIndependentBackup,createDrivePort,detectMedia,hash,hashBytes,byteSize}){
  const rows=[],test=(name,fn)=>{try{rows.push({name,ok:!!fn()})}catch(e){rows.push({name,ok:false,error:e.message})}};
  let seq=0;const uuid=()=>"fixture-"+ ++seq,now=()=>"2026-12-21T12:00:00Z",owner="fixture@example.invalid";
- function setup(heic=false,maxOriginalBytes=12*1024*1024){
+ function setup(heic=false,maxOriginalBytes=12*1024*1024,nativeOriginals=false){
   let held=false;
   function port(rootId,keyPrefix,expectedRootName,filePrefix){
    const props=new Map([[keyPrefix+"ENABLE","SYNTHETIC_ONLY"],[keyPrefix+"ROOT_ID",rootId]]),files=new Map();let failure=null;
    const meta=(id,name)=>({id,name,owner,private:true,editors:[],viewers:[],trashed:false});
    const assert=()=>{if(!held)throw Error("LOCK_REQUIRED")};
    const empty=()=>files.size===0;
-   const p=createDrivePort({mode:"SYNTHETIC_ONLY",ownerEmail:owner,rootId,keyPrefix,expectedRootName,filePrefix,byteSize,uuid,
+   const p=createDrivePort({mode:"SYNTHETIC_ONLY",ownerEmail:owner,rootId,keyPrefix,expectedRootName,filePrefix,byteSize,uuid,nativeOriginals,
     properties:{get:k=>props.get(k)??null,set(k,v){assert();if(failure===k){failure=null;throw Error("WRITE_FAILED")}props.set(k,v)}},
     lock:{tryLock(){if(held)return false;held=true;return true},releaseLock(){assert();held=false}},
-    drive:{folder:id=>meta(id,expectedRootName),file:id=>files.get(id)?.meta,createJson(parent,name,text){assert();if(failure==="blob"){failure=null;throw Error("WRITE_FAILED")}const id=uuid(),m={...meta(id,name),parents:[parent],mimeType:"application/json",bytes:byteSize(text)};files.set(id,{meta:m,text});return m},readText:id=>files.get(id)?.text}
+    drive:{folder:id=>meta(id,expectedRootName),file:id=>files.get(id)?.meta,createJson(parent,name,text){assert();if(failure==="blob"){failure=null;throw Error("WRITE_FAILED")}const id=uuid(),m={...meta(id,name),parents:[parent],mimeType:"application/json",bytes:byteSize(text)};files.set(id,{meta:m,text});return m},createBinary(parent,name,mime,bytes){assert();const id=uuid(),m={...meta(id,name),parents:[parent],mimeType:mime,bytes:bytes.length};files.set(id,{meta:m,binary:new Uint8Array(bytes)});return m},readBinary:id=>new Uint8Array(files.get(id).binary),readText:id=>files.get(id)?.text}
    });
    const journal=createSnapshotJournal({mode:"SYNTHETIC_ONLY",backend:{...p,withLock:fn=>p.withLock(()=>{if(p.readHead()===null&&!empty())throw Error("UNSAFE_ROOT");return fn()})},hash,hashBytes,byteSize,detectMedia});
    return {p,journal,props,files,empty,fail:k=>failure=k,head:()=>JSON.parse(props.get(keyPrefix+"HEAD")||"null")};
@@ -90,6 +90,13 @@ function backupChecks({createDemoData,createSnapshotJournal,createIndependentBac
  test("非空の未初期化バックアップ・復元領域を拒否",()=>{const x=setup();x.arc.files.set("unrelated",{text:"existing"});if(x.archive.capture(x.src.journal).code!=="ROOT_NOT_EMPTY"||x.arc.files.size!==1)return false;const y=setup();if(!y.archive.capture(y.src.journal).ok)return false;y.dst.files.set("unrelated",{text:"existing"});return !y.archive.restoreIsolated({destinationId:"restore",destinationJournal:y.dst.journal}).ok&&y.dst.files.size===1});
  test("途中の保存失敗では前のバックアップを保持・再試行可能",()=>{const x=setup(),a=x.archive.capture(x.src.journal);if(!a.ok)return false;x.update();x.arc.fail("blob");if(x.archive.capture(x.src.journal).code!=="WRITE_FAILED"||x.archive.verify().data.snapshotHash!==a.data.snapshotHash)return false;x.arc.fail("P03E_BACKUP_HEAD");const b=x.archive.capture(x.src.journal);return b.code==="OUTCOME_UNKNOWN"&&x.archive.verify().data.sourceGeneration===0&&x.archive.capture(x.src.journal).data.sourceGeneration===1});
  test("原本/manifest改変を拒否し復元先に書き込まない",()=>{const x=setup();if(!x.archive.capture(x.src.journal).ok)return false;const m=JSON.parse(x.arc.files.get(x.arc.head().manifest.key).text),f=x.arc.files.get(m.media[0].chunks[0].key);f.text=f.text.replace("ffd8","0000");return x.archive.verify().code==="INTEGRITY_ERROR"&&!x.archive.restoreIsolated({destinationId:"restore",destinationJournal:x.dst.journal}).ok&&x.dst.files.size===0});
+ test("独立バックアップ・復元も原本バイナリで保存し、改変を拒否",()=>{
+  const x=setup(false,12*1024*1024,true),a=x.archive.capture(x.src.journal);if(!a.ok)return false;
+  const raw=files=>[...files.values()].filter(f=>f.binary);if(raw(x.src.files).length!==1||raw(x.arc.files).length!==1)return false;
+  const restored=x.archive.restoreIsolated({destinationId:"restore",destinationJournal:x.dst.journal});if(!restored.ok||raw(x.dst.files).length!==1)return false;
+  const m=x.dst.journal.readCurrent();if(!m.ok||String(m.data.media[0].bytes)!==String(raw(x.src.files)[0].binary))return false;
+  raw(x.arc.files)[0].binary[0]^=255;return x.archive.verify().code==="INTEGRITY_ERROR";
+ });
  return rows;
 }
 export {backupChecks};

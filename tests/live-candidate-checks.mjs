@@ -51,6 +51,8 @@ d.fetch=(url,opts)=>{
  const input=enc({alg:"RS256",kid:"test"})+"."+enc(claims);
  return {getResponseCode:()=>200,getContentText:()=>JSON.stringify({id_token:input+"."+sign("RSA-SHA256",Buffer.from(input),privateKey).toString("base64url")})}
 };
+d.nativeOriginals=true;d.binaryTransfer={decode:s=>new Uint8Array(Buffer.from(s,"base64")),encode:b=>Buffer.from(b).toString("base64")};
+d.drive.createBinary=(parent,name,mime,bytes)=>{assert.ok(held);const id=randomUUID(),m={...meta(id,name),parents:[parent],mimeType:mime,bytes:bytes.length};files.set(id,{meta:m,binary:new Uint8Array(bytes)});return m};d.drive.readBinary=id=>new Uint8Array(files.get(id).binary);
 d.drive.filesByName=(id,name)=>[...files.values()].filter(x=>x.meta.parents.includes(id)&&x.meta.name===name).map(x=>x.meta);
 props.set("P03L_HTTP_ENABLE","LIVE_PRIVATE");
 const call=(action,payload={},auth)=>JSON.parse(request(d,{postData:{type:"text/plain",contents:JSON.stringify({apiVersion:1,requestId:randomUUID(),action,payload,...(auth?{auth}:{})})}}));
@@ -81,6 +83,24 @@ const hospital=call("record.create",{operationId:"live-hospital-media",type:"hos
 assert.equal(hospital.ok,true,hospital.code);assert.equal(call("media.info",{id},b.data.session).data.size,6);assert.equal(call("media.read",{id,offset:0,length:6},b.data.session).data.hex,"ffd8ff00ffd9");assert.equal(props.has("P03L_STAGE_HEAD"),true);
 console.log("Live candidate: failed HEAD write, idempotent retry, stale update and hospital media readback passed.");
 
+const nativeBytes=new Uint8Array(1024*1024);nativeBytes.set([255,216,255]);nativeBytes.set([255,217],nativeBytes.length-2);
+const nativePayload={uploadId:"native-1m",name:"native.jpg",mime:"image/jpeg",size:nativeBytes.length,sha256:hash(nativeBytes),base64:Buffer.from(nativeBytes).toString("base64")};
+const beforeRaw=[...files.values()].filter(f=>f.binary).length;
+const n=call("media.upload",nativePayload,token);assert.equal(n.ok,true,n.code);assert.equal(call("media.upload",nativePayload,token).data.id,n.data.id);assert.equal([...files.values()].filter(f=>f.binary).length,beforeRaw+1);
+assert.equal(call("media.readNative",{id:n.data.id},b.data.session).ok,false);
+const nc=call("record.create",{operationId:"native-hospital",type:"hospital",fields:{name:"native-original-hospital",isPrimary:false,primaryDoctorName:"",memo:{value:{editorSchemaVersion:1,doc:{type:"doc",content:[{type:"paragraph",content:[{type:"attachment",attrs:{useId:"native-use"}}]}]}},attachments:[{id:"native-use",attachmentId:n.data.id,placement:"inline",displayMode:"card",previewSize:"medium"}]}}},token);assert.equal(nc.ok,true,nc.code);
+assert.equal([...files.values()].filter(f=>f.binary).length,beforeRaw+1,"formal save must reuse original");
+const nr=call("media.readNative",{id:n.data.id},b.data.session);assert.equal(nr.ok,true,nr.code);assert.equal(nr.data.sha256,nativePayload.sha256);assert.equal(nr.data.base64,nativePayload.base64);assert.equal(call("media.readNative",{id:n.data.id}).ok,false);
+for(const mib of [5,10,21]){
+ const bytes=new Uint8Array(mib*1024*1024);bytes.set([255,216,255]);bytes.set([255,217],bytes.length-2);
+ const payload={uploadId:"native-"+mib+"m",name:"native-"+mib+".jpg",mime:"image/jpeg",size:bytes.length,sha256:hash(bytes),base64:Buffer.from(bytes).toString("base64")};
+ const count=[...files.values()].filter(f=>f.binary).length;
+ const z=call("media.upload",payload,token);assert.equal(z.ok,true,z.code);assert.equal([...files.values()].filter(f=>f.binary).length,count+1);
+ const a=call("record.create",{operationId:"native-hospital-"+mib,type:"hospital",fields:{name:"native-original-"+mib,isPrimary:false,primaryDoctorName:"",memo:{value:{editorSchemaVersion:1,doc:{type:"doc",content:[{type:"paragraph",content:[{type:"attachment",attrs:{useId:"native-use-"+mib}}]}]}},attachments:[{id:"native-use-"+mib,attachmentId:z.data.id,placement:"inline",displayMode:"card",previewSize:"medium"}]}}},token);assert.equal(a.ok,true,a.code);assert.equal([...files.values()].filter(f=>f.binary).length,count+1);
+ const q=call("media.readNative",{id:z.data.id},b.data.session);assert.equal(q.ok,true,q.code);assert.equal(q.data.base64,payload.base64);
+ console.log("Native original: "+mib+" MiB single upload, single raw file, formal reference and single read verified.");
+}
+console.log("Native original: 1 MiB one request upload, one raw file, idempotent staging, shared read and authorization passed.");
 const due=new Function(body+"\nreturn liveBackupDue_;")(),now=Date.now(),baseStatus={requestedAt:null,schedule:"weekly",lastStep:null,lastCheckedAt:now};
 assert.equal(due(baseStatus,now),false);assert.equal(due({...baseStatus,lastCheckedAt:null},now),true);
 assert.equal(due({...baseStatus,lastCheckedAt:now-7*86400000},now),true);assert.equal(due({...baseStatus,schedule:"off",lastCheckedAt:null},now),false);
