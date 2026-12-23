@@ -12,7 +12,7 @@ assert.throws(()=>verify(jwt.replace(input,enc({alg:"RS256",kid:"test"})+"."+enc
 assert.throws(()=>verify(jwt,[{...key,kid:"other"}],hash,decode),/TOKEN_KEY/);
 assert.throws(()=>verify(jwt,[key,key],hash,decode),/TOKEN_KEY/);
 assert.equal(fixtures({}).ok,false);
-const props=new Map([["P03L_ENABLE","LIVE_PRIVATE"],["P03L_ROOT_ID","live-root"],["P03L_CAPACITY_PROFILE","large_trial"],["P03L_CLIENT_ID","123-test.apps.googleusercontent.com"],["P03L_CLIENT_SECRET","test-only-secret-123"],["P03L_SEED",randomBytes(32).toString("base64url")],["P03L_ADMIN_EMAIL","a.fixture@gmail.com"],["P03L_MEMBER_EMAIL","b.fixture@gmail.com"]]),files=new Map();
+const props=new Map([["P03L_ENABLE","LIVE_PRIVATE"],["P03L_ROOT_ID","live-root"],["P03L_CAPACITY_PROFILE","large_trial"],["P03L_CLIENT_ID","123-test.apps.googleusercontent.com"],["P03L_CLIENT_SECRET","test-only-secret-123"],["P03L_SEED",randomBytes(32).toString("base64url")],["P03L_ADMIN_EMAIL","a.fixture@gmail.com"],["P03L_MEMBER_EMAIL",""]]),files=new Map();
 let held=false,headFault=false;const owner="owner@example.invalid",rootId="live-root",meta=(id,name)=>({id,name,owner,private:true,editors:[],viewers:[],trashed:false});
 const d={mode:"LIVE_PRIVATE",rootId,ownerEmail:owner,hash,hashBytes:hash,byteSize:Buffer.byteLength,uuid:randomUUID,nowMs:()=>Date.now(),sessionHash:x=>createHash("sha256").update(x).digest("base64url"),derive:(x,k)=>createHmac("sha256",k).update(x).digest("base64url"),decode,properties:{get:k=>props.get(k)??null,set:(k,v)=>{assert.ok(held);if(k==='P03L_HEAD'&&headFault){headFault=false;throw Error('WRITE_FAILED')}props.set(k,v)},remove:k=>{assert.ok(held);props.delete(k)}},lock:{tryLock(){if(held)return false;held=true;return true},releaseLock(){assert.ok(held);held=false}},drive:{folder:id=>meta(id,"NyanzManager-P03l-LIVE"),empty:()=>files.size===0,file:id=>files.get(id)?.meta,createJson(parent,name,value){assert.ok(held);const id=randomUUID(),m={...meta(id,name),parents:[parent],mimeType:"application/json",bytes:Buffer.byteLength(value)};files.set(id,{meta:m,value});return m},readText:id=>files.get(id)?.value}};
 const moduleName=/\/\/ src\/app\/data\.mjs\nconst (M\d+)=/.exec(body)[1];
@@ -51,7 +51,9 @@ function login(email,sub){
 assert.equal(call("view.load").ok,false);
 const a=login("a.fixture@gmail.com","test-a");assert.equal(a.ok,true,a.code);
 const token=a.data.session;
-const b=login("b.fixture@gmail.com","test-b");assert.equal(b.ok,true,b.code);
+assert.equal(login("b.fixture@gmail.com","test-b").ok,false);
+const invite=new Function(body+"\nreturn liveInviteMember_;")();props.set("P03L_MEMBER_EMAIL","b.fixture@gmail.com");assert.equal(invite(d).code,"MEMBER_INVITED");
+const b=login("b.fixture@gmail.com","test-b");assert.equal(b.ok,true,b.code);props.set("P03L_MEMBER_EMAIL","other.fixture@gmail.com");assert.equal(invite(d).ok,false);props.delete("P03L_MEMBER_EMAIL");
 assert.equal(login("outside@gmail.com","test-c").ok,false);
 const z=call("record.create",{operationId:"live-create-cat",type:"cat",fields:{name:"保存試験猫",birth:null,arrival:null,death:null,memo:"original"}},token);assert.equal(z.ok,true,z.code);
 const item=z.data?.item??z.data;

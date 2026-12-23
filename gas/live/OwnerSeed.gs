@@ -23,9 +23,9 @@ function liveSeedStep_(d,seed,readOriginal){
    if(phase===null){
     if(P03L_KEYS_.some(k=>p.get("P03L_"+k)!==null)||p.get("P03L_SEED_DIGEST")!==null||p.get("P03L_SEED_STAGE_HEAD")!==null||p.get("P03L_SEED_STAGE_INITIALIZED")!==null||!d.drive.empty(root))return no("UNSAFE_INITIALIZATION");
     const a=(p.get("P03L_ADMIN_EMAIL")||"").trim().toLowerCase(),b=(p.get("P03L_MEMBER_EMAIL")||"").trim().toLowerCase(),gmail=x=>x.length<=254&&/^[a-z0-9._+%-]+@gmail\.com$/.test(x);
-    if(!gmail(a)||!gmail(b)||a===b)return no("INVALID_INVITATIONS");
+    if(!gmail(a)||b&&(!gmail(b)||a===b))return no("INVALID_INVITATIONS");
     p.set("P03L_HTTP_ENABLE","0");p.set("P03L_SEED_DIGEST",seedHash);p.set("P03L_INIT","STARTED");
-    port.writeAuth({seq:0,challenges:[],sessions:[],members:[{userId:"fixture-admin",role:"admin",state:"invited",displayName:"みかん",email:a,inviteExpires:Math.floor(d.nowMs()/1000)+30*86400},{userId:"fixture-member",role:"member",state:"invited",displayName:"おいちゃん",email:b,inviteExpires:Math.floor(d.nowMs()/1000)+30*86400}]});
+    port.writeAuth({seq:0,challenges:[],sessions:[],members:[{userId:"fixture-admin",role:"admin",state:"invited",displayName:"みかん",email:a,inviteExpires:Math.floor(d.nowMs()/1000)+30*86400},{userId:"fixture-member",role:"member",displayName:"おいちゃん",...(b?{state:"invited",email:b,inviteExpires:Math.floor(d.nowMs()/1000)+30*86400}:{state:"disabled"})}]});
     p.remove("P03L_ADMIN_EMAIL");p.remove("P03L_MEMBER_EMAIL");
    }else if(phase!=="STARTED"||p.get("P03L_SEED_DIGEST")!==seedHash||!port.readAuth())return no("INITIALIZATION_MISMATCH");
    return {ok:true};
@@ -67,6 +67,20 @@ function liveReadSeedSource_(d){
 function runNyanzLiveImportStep(){let r;try{const d=p03gLiveDeps_();if(d.mode!=="LIVE_PRIVATE")throw Error("DISABLED");const source=liveReadSeedSource_(d);r=liveSeedStep_(d,source.seed,source.readOriginal)}catch{r={ok:false,code:"SOURCE_OR_CONFIG_ERROR"}}console.log(JSON.stringify(r));return r}
 function enableNyanzLive(){const d=p03gLiveDeps_(),p=d.properties;try{p03gConfig_(p);return createDrivePort(d).withLock(()=>{if(p.get("P03L_INIT")!=="COMPLETE"||!p.get("P03L_SEED_DIGEST")||!["0","LIVE_PRIVATE"].includes(p.get("P03L_HTTP_ENABLE")))return {ok:false,code:"NOT_READY"};p.set("P03L_HTTP_ENABLE","LIVE_PRIVATE");return {ok:true,code:"HTTP_ENABLED"}})}catch{return {ok:false,code:"DISABLED"}}}
 function disableNyanzLive(){return disableP03g()}
+function liveInviteMember_(d){
+ const p=d.properties,email=(p.get("P03L_MEMBER_EMAIL")||"").trim().toLowerCase();
+ if(email.length>254||!/^[a-z0-9._+%-]+@gmail\.com$/.test(email))return {ok:false,code:"INVALID_INVITATIONS"};
+ try{const port=createDrivePort(d);return port.withLock(()=>{
+  if(p.get("P03L_INIT")!=="COMPLETE")return {ok:false,code:"NOT_READY"};
+  const auth=port.readAuth(),member=auth.members.find(x=>x.userId==="fixture-member"),admin=auth.members.find(x=>x.userId==="fixture-admin");
+  if(!member||!admin||member.role!=="member"||member.subject||!["disabled","invited"].includes(member.state)||admin.email===email)return {ok:false,code:"ALREADY_BOUND_OR_INVALID"};
+  member.state="invited";member.email=email;member.inviteExpires=Math.floor(d.nowMs()/1000)+30*86400;
+  auth.sessions=auth.sessions.filter(x=>x.userId!==member.userId);port.writeAuth(auth);p.remove("P03L_MEMBER_EMAIL");
+  return {ok:true,code:"MEMBER_INVITED"};
+ })}catch{return {ok:false,code:"INVITATION_FAILED"}}
+}
+function inviteNyanzLiveMember(){const r=liveInviteMember_(p03gLiveDeps_());console.log(JSON.stringify(r));return r}
+
 
 // One owner action starts a resumable periodic import; errors stop the trigger.
 function nyanzLiveImportTriggers_(){return ScriptApp.getProjectTriggers().filter(t=>t.getHandlerFunction()==="tickNyanzLiveImport")}
