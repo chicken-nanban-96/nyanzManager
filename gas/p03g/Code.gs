@@ -1601,6 +1601,10 @@ function createIndependentBackup({mode,sourceId,archiveId,archivePort,emptyArchi
  const guard=fn=>{try{return archivePort.withLock(fn)}catch(e){return no(["BUSY","INTEGRITY_ERROR","SIZE_LIMIT","WRITE_FAILED","OUTCOME_UNKNOWN","UNSAFE_ROOT","ROOT_NOT_EMPTY","STALE_GENERATION","SOURCE_MISMATCH","INVALID_REFERENCE","MEDIA_NOT_CONNECTED","SCHEMA_MISMATCH"].includes(e.message)?e.message:"MAINTENANCE")}};
  function read(ref){if(!exact(ref,["key","sha256","bytes"])||!id(ref.key)||!digest(ref.sha256)||!gen(ref.bytes)||ref.bytes>maxBlob)fail("INTEGRITY_ERROR");const raw=archivePort.getBlob(ref.key);if(typeof raw!=="string"||byteSize(raw)!==ref.bytes||hash(raw)!==ref.sha256)fail("INTEGRITY_ERROR");try{return JSON.parse(raw)}catch{fail("INTEGRITY_ERROR")}}
  function put(v){const raw=JSON.stringify(v),bytes=byteSize(raw),sha256=hash(raw);if(bytes>maxBlob||!digest(sha256))fail("SIZE_LIMIT");const ref={key:archivePort.putBlob(raw),sha256,bytes};if(JSON.stringify(read(ref))!==raw)fail("INTEGRITY_ERROR");return ref}
+ // A large metadata object is represented by one small descriptor blob.
+ // Head pointers remain the same size and older unsegmented objects are readable.
+ function putLarge(v){const raw=JSON.stringify(v);if(byteSize(raw)<=maxBlob)return put(v);if(raw.length>64*1024*1024)fail("SIZE_LIMIT");const segments=[];for(let at=0;at<raw.length;at+=128*1024)segments.push(put({offset:at,text:raw.slice(at,at+128*1024)}));return put({kind:"segmented-json-v1",units:raw.length,sha256:hash(raw),segments})}
+ function readLarge(ref){const v=read(ref);if(v?.kind!=="segmented-json-v1")return v;if(!exact(v,["kind","units","sha256","segments"])||!gen(v.units)||v.units<1||v.units>64*1024*1024||!digest(v.sha256)||!Array.isArray(v.segments)||!v.segments.length||v.segments.length>10000)fail("INTEGRITY_ERROR");let at=0;const rows=[];for(const r of v.segments){const x=read(r);if(!exact(x,["offset","text"])||x.offset!==at||typeof x.text!=="string"||!x.text.length||x.text.length>128*1024||at+x.text.length>v.units)fail("INTEGRITY_ERROR");rows.push(x.text);at+=x.text.length}const raw=rows.join("");if(at!==v.units||hash(raw)!==v.sha256)fail("INTEGRITY_ERROR");try{return JSON.parse(raw)}catch{fail("INTEGRITY_ERROR")}}
  function mediaMeta(m){if(!m||!id(m.id)||!m.id.startsWith("local-")||typeof m.name!=="string"||!m.name.length||m.name.length>180||/[\x00-\x1f\x7f\\/]/.test(m.name)||!(m.bytes instanceof Uint8Array)||m.bytes.length<1||m.bytes.length>maxFile)fail("INTEGRITY_ERROR");const t=detectMedia(m.bytes,m.mime),sha256=hashBytes(m.bytes);if(!t||t.mime!==m.mime||t.ext!==m.ext||!digest(sha256))fail("INTEGRITY_ERROR");return {id:m.id,name:m.name,mime:m.mime,ext:m.ext,size:m.bytes.length,sha256}}
  function validateData(s,media){
   if(!Array.isArray(media)||media.length>100)fail("SIZE_LIMIT");const ids=new Set(),refs=new Set();let total=0;
@@ -1627,13 +1631,13 @@ function createIndependentBackup({mode,sourceId,archiveId,archivePort,emptyArchi
   const x={id:a.id,name:a.name,mime:a.mime,ext:a.ext,bytes};if(JSON.stringify(mediaMeta(x))!==JSON.stringify(cleanMeta(a)))fail("INTEGRITY_ERROR");return x;
  }
  function loadIndex(){
-  const head=archivePort.readHead();if(!exact(head,["generation","manifest"])||!gen(head.generation))fail("INTEGRITY_ERROR");const m=read(head.manifest);
+  const head=archivePort.readHead();if(!exact(head,["generation","manifest"])||!gen(head.generation))fail("INTEGRITY_ERROR");const m=readLarge(head.manifest);
   if(!exact(m,["schemaVersion","sourceId","generation","sourceGeneration","createdAt","snapshotHash","mediaHash","parts","media","previous"])||m.schemaVersion!==1||m.sourceId!==sourceId||m.generation!==head.generation||!gen(m.sourceGeneration)||!Number.isFinite(Date.parse(m.createdAt))||!digest(m.snapshotHash)||!digest(m.mediaHash)||!plain(m.parts)||!Array.isArray(m.media)||m.media.length>largeCount)fail("INTEGRITY_ERROR");
   const kinds=["domain","medical","notes","notifications"],keys=Object.keys(m.parts);
   if(!(exact(m.parts,kinds)||exact(m.parts,[...kinds,"drafts"])))fail("INTEGRITY_ERROR");
   if(head.generation===0?m.previous!==null:!plain(m.previous))fail("INTEGRITY_ERROR");
-  if(m.previous){const previous=read(m.previous);if(previous.sourceId!==sourceId||previous.generation!==m.generation-1||previous.sourceGeneration>=m.sourceGeneration)fail("INTEGRITY_ERROR")}
-  const s={schemaVersion:2,mode:"SYNTHETIC_ONLY"};for(const k of keys){const p=read(m.parts[k]);if(!exact(p,["kind","state"])||p.kind!==k)fail("INTEGRITY_ERROR");s[k]=p.state}
+  if(m.previous){const previous=readLarge(m.previous);if(previous.sourceId!==sourceId||previous.generation!==m.generation-1||previous.sourceGeneration>=m.sourceGeneration)fail("INTEGRITY_ERROR")}
+  const s={schemaVersion:2,mode:"SYNTHETIC_ONLY"};for(const k of keys){const p=readLarge(m.parts[k]);if(!exact(p,["kind","state"])||p.kind!==k)fail("INTEGRITY_ERROR");s[k]=p.state}
   for(const a of m.media)checkEntry(a);
   const h=checkIndex(s,m.media);if(h.snapshotHash!==m.snapshotHash||h.mediaHash!==m.mediaHash)fail("INTEGRITY_ERROR");
   return {head,manifest:m,snapshot:s,media:m.media};
@@ -1648,12 +1652,12 @@ function createIndependentBackup({mode,sourceId,archiveId,archivePort,emptyArchi
    if(old&&generation<old.manifest.sourceGeneration)fail("STALE_GENERATION");
    if(old&&generation===old.manifest.sourceGeneration){if(h.snapshotHash!==old.manifest.snapshotHash||h.mediaHash!==old.manifest.mediaHash)fail("SOURCE_MISMATCH");return ok(summary(old))}
    if(!old&&emptyArchive()!==true)fail("ROOT_NOT_EMPTY");
-   const parts={};for(const k of ["domain","medical","notes","notifications",...(s.drafts?["drafts"]:[])])parts[k]=put({kind:k,state:s[k]});
+   const parts={};for(const k of ["domain","medical","notes","notifications",...(s.drafts?["drafts"]:[])])parts[k]=putLarge({kind:k,state:s[k]});
    const prior=new Map((old?.manifest.media||[]).map(m=>[m.id,m]));
    const originals=media.map(m=>{const a=mediaMeta(m),prev=prior.get(m.id);if(prev&&["name","mime","ext","size","sha256"].every(k=>prev[k]===a[k]))return prev;const chunks=[];for(let offset=0;offset<a.size;offset+=chunk)chunks.push(put({id:a.id,offset,hex:hex(m.bytes.subarray(offset,offset+chunk))}));return {...a,chunks}});
    const manifest={schemaVersion:1,sourceId,generation:(oldHead?.generation??-1)+1,sourceGeneration:generation,createdAt:now(),...h,parts,media:originals,previous:oldHead?.manifest??null};
    if(!Number.isFinite(Date.parse(manifest.createdAt)))fail("INTEGRITY_ERROR");
-   const head={generation:manifest.generation,manifest:put(manifest)};
+   const head={generation:manifest.generation,manifest:putLarge(manifest)};
    try{archivePort.writeHead(head)}catch{try{if(JSON.stringify(archivePort.readHead())===JSON.stringify(head))return ok(summary(load()))}catch{}return no("OUTCOME_UNKNOWN")}
    try{if(JSON.stringify(archivePort.readHead())!==JSON.stringify(head))return no("OUTCOME_UNKNOWN");return ok(summary(load()))}catch{return no("OUTCOME_UNKNOWN")}
   });
@@ -1669,14 +1673,14 @@ function createIndependentBackup({mode,sourceId,archiveId,archivePort,emptyArchi
    const oldHead=archivePort.readHead(),old=oldHead===null?null:loadIndex(),stage=archivePort.readStageHead();
    if(old&&generation<old.manifest.sourceGeneration)fail("STALE_GENERATION");
    if(old&&generation===old.manifest.sourceGeneration){if(h.snapshotHash!==old.manifest.snapshotHash||h.mediaHash!==old.manifest.mediaHash)fail("SOURCE_MISMATCH");return ok({complete:true,...summary(old)})}
-   let p=stage===null?null:read(stage.manifest);
+   let p=stage===null?null:readLarge(stage.manifest);
    if(p&&(!exact(p,["schemaVersion","sourceId","sourceGeneration","snapshotHash","mediaHash","previous","parts","expected","completed","createdAt"])||p.schemaVersion!==1||p.sourceId!==sourceId||!gen(p.sourceGeneration)||!digest(p.snapshotHash)||!digest(p.mediaHash)||!plain(p.parts)||!Array.isArray(p.expected)||!Array.isArray(p.completed)||p.completed.length>p.expected.length||!Number.isFinite(Date.parse(p.createdAt))))fail("INTEGRITY_ERROR");
    if(p&&p.sourceGeneration>generation)fail("STALE_GENERATION");
    if(!p||p.sourceGeneration!==generation||JSON.stringify(p.previous)!==JSON.stringify(oldHead?.manifest??null)){
     if(!old&&!stage&&emptyArchive()!==true)fail("ROOT_NOT_EMPTY");
-    const parts={};for(const k of ["domain","medical","notes","notifications",...(s.drafts?["drafts"]:[])])parts[k]=put({kind:k,state:s[k]});
+    const parts={};for(const k of ["domain","medical","notes","notifications",...(s.drafts?["drafts"]:[])])parts[k]=putLarge({kind:k,state:s[k]});
     p={schemaVersion:1,sourceId,sourceGeneration:generation,...h,previous:oldHead?.manifest??null,parts,expected,completed:[],createdAt:now()};
-    const checkpoint={generation:(stage?.generation??0)+1,manifest:put(p)};archivePort.writeStageHead(checkpoint);
+    const checkpoint={generation:(stage?.generation??0)+1,manifest:putLarge(p)};archivePort.writeStageHead(checkpoint);
     if(JSON.stringify(archivePort.readStageHead())!==JSON.stringify(checkpoint))fail("OUTCOME_UNKNOWN");
     return ok({complete:false,checkpoint,progress:0,total:expected.length,initialized:true});
    }
@@ -1684,7 +1688,7 @@ function createIndependentBackup({mode,sourceId,archiveId,archivePort,emptyArchi
    for(const [i,a] of p.completed.entries()){checkEntry(a);if(JSON.stringify(cleanMeta(a))!==JSON.stringify(expected[i]))fail("INTEGRITY_ERROR")}
    if(p.completed.length===expected.length){
     const manifest={schemaVersion:1,sourceId,generation:(oldHead?.generation??-1)+1,sourceGeneration:generation,createdAt:p.createdAt,...h,parts:p.parts,media:p.completed,previous:p.previous};
-    const head={generation:manifest.generation,manifest:put(manifest)};
+    const head={generation:manifest.generation,manifest:putLarge(manifest)};
     try{archivePort.writeHead(head)}catch{if(JSON.stringify(archivePort.readHead())!==JSON.stringify(head))return no("OUTCOME_UNKNOWN")}
     if(JSON.stringify(archivePort.readHead())!==JSON.stringify(head))return no("OUTCOME_UNKNOWN");
     return ok({complete:true,...summary(loadIndex())});
@@ -1697,10 +1701,10 @@ function createIndependentBackup({mode,sourceId,archiveId,archivePort,emptyArchi
   if(!q.prior){const r=sourceJournal.readOriginal(q.next.id,generation);if(!r.ok)return r;original=r.data;if(JSON.stringify(mediaMeta(original))!==JSON.stringify(q.next))return no("SOURCE_MISMATCH")}
   return guard(()=>{
    if(JSON.stringify(archivePort.readStageHead())!==JSON.stringify(q.checkpoint))return no("STALE_GENERATION");
-   const p=read(q.checkpoint.manifest);if(p.sourceGeneration!==generation||p.completed.length!==q.progress)return no("STALE_GENERATION");
+   const p=readLarge(q.checkpoint.manifest);if(p.sourceGeneration!==generation||p.completed.length!==q.progress)return no("STALE_GENERATION");
    let entry=q.prior;
    if(entry){readArchiveOriginal(entry)}else{const chunks=[];for(let offset=0;offset<original.bytes.length;offset+=chunk)chunks.push(put({id:original.id,offset,hex:hex(original.bytes.subarray(offset,offset+chunk))}));entry={...q.next,chunks};readArchiveOriginal(entry)}
-   p.completed.push(entry);const checkpoint={generation:q.checkpoint.generation+1,manifest:put(p)};archivePort.writeStageHead(checkpoint);
+   p.completed.push(entry);const checkpoint={generation:q.checkpoint.generation+1,manifest:putLarge(p)};archivePort.writeStageHead(checkpoint);
    if(JSON.stringify(archivePort.readStageHead())!==JSON.stringify(checkpoint))return no("OUTCOME_UNKNOWN");
    return ok({complete:false,sourceGeneration:generation,progress:p.completed.length,total:p.expected.length});
   });
@@ -1776,6 +1780,9 @@ function p03gGasDependencies_(){
 
 const createP03gServer_=M0.createSyntheticServer;
 const p03gDirectExchange_=M1.directExchange;
+const createP03gBackup_=M13.createIndependentBackup;
+const createP03gJournal_=M2.createSnapshotJournal;
+const p03gDetectMedia_=M7.detectMedia;
 // P03g separate synthetic-only, live OAuth/HTTP candidate. No production mode.
 // Never deploy before owner review, dedicated root and isolated project.
 const P03G_REDIRECT_="https://chicken-nanban-96.github.io/nyanzManager-test/connected/";
@@ -1787,13 +1794,19 @@ function p03gConfig_(p){
  if(!/^[0-9]+-[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$/.test(clientId||"")||typeof clientSecret!=="string"||clientSecret.length<12||clientSecret.length>512||!/^[-_A-Za-z0-9]{43}$/.test(seed||""))throw Error("NOT_CONFIGURED");
  return {clientId,clientSecret,seed,redirectUri:P03G_REDIRECT_};
 }
+function p03gCapacityProfile_(p){
+ const value=p.get("P03G_CAPACITY_PROFILE");
+ if(value===null||value==="legacy")return {maxCommittedBytes:24*1024*1024,maxCommittedCount:100};
+ if(value==="large_trial")return {maxCommittedBytes:2*1024**3,maxCommittedCount:10000};
+ throw Error("INVALID_CAPACITY_PROFILE");
+}
 function p03gServer_(d,{http=false}={}){
  const p=d.properties,config=p03gConfig_(p),original=createDrivePort({...d,fastGuard:true,reuseCreatedMeta:true});
  const port={...original,withLock:fn=>original.withLock(()=>{
   if(http&&(!p03gHttpEnabled_(p)||p.get("P03G_INIT")!=="COMPLETE"))throw Error("DISABLED");
   return fn();
  })};
- return createP03gServer_({mode:"SYNTHETIC_ONLY",authPolicy:"GOOGLE_BOUND",reuseParts:true,compact:true,deferMedia:true,cacheAuth:true,cacheHead:true,storageQuota:d.storageQuota,port,hash:d.hash,hashBytes:d.hashBytes,byteSize:d.byteSize,uuid:d.uuid,now:d.nowMs,authEnv:{config,hash:d.sessionHash,equal:(a,b)=>{if(typeof a!=="string"||typeof b!=="string"||a.length!==b.length)return false;let n=0;for(let i=0;i<a.length;i++)n|=a.charCodeAt(i)^b.charCodeAt(i);return n===0},derive:x=>d.derive(x,config.seed),exchange:(code,verifier)=>p03gDirectExchange_({fetch:d.fetch,decode:d.decode},config,code,verifier)}});
+ return createP03gServer_({mode:"SYNTHETIC_ONLY",authPolicy:"GOOGLE_BOUND",reuseParts:true,compact:true,deferMedia:true,cacheAuth:true,cacheHead:true,...p03gCapacityProfile_(p),storageQuota:d.storageQuota,port,hash:d.hash,hashBytes:d.hashBytes,byteSize:d.byteSize,uuid:d.uuid,now:d.nowMs,authEnv:{config,hash:d.sessionHash,equal:(a,b)=>{if(typeof a!=="string"||typeof b!=="string"||a.length!==b.length)return false;let n=0;for(let i=0;i<a.length;i++)n|=a.charCodeAt(i)^b.charCodeAt(i);return n===0},derive:x=>d.derive(x,config.seed),exchange:(code,verifier)=>p03gDirectExchange_({fetch:d.fetch,decode:d.decode},config,code,verifier)}});
 }
 function p03gInitialize_(d){
  const p=d.properties,port=createDrivePort(d),gmail=x=>typeof x==="string"&&x.length<=254&&/^[a-z0-9._+%-]+@gmail\.com$/.test(x);
@@ -1840,6 +1853,22 @@ function p03gNotificationTick_(d){
 // Configure a time-driven trigger for this owner-only function in Apps Script.
 // No automatic trigger installation or push delivery in this candidate.
 function runP03gNotifications(){const r=p03gNotificationTick_(p03gLiveDeps_());console.log(JSON.stringify(r));return r}
+// Separate private archive, never the live data root. Owner supplies the root
+// and enables the job only after a synthetic test. One step per invocation.
+function p03gBackupStep_(d){
+ const p=d.properties,archiveId=p.get("P03G_BACKUP_ROOT_ID");
+ if(p.get("P03G_ENABLE")!=="SYNTHETIC_ONLY"||p.get("P03G_INIT")!=="COMPLETE"||!p03gHttpEnabled_(p)||p.get("P03G_BACKUP_ENABLE")!=="SYNTHETIC_ONLY")return {ok:false,code:"DISABLED"};
+ if(typeof archiveId!=="string"||!/^[A-Za-z0-9_-]{1,100}$/.test(archiveId)||archiveId===d.rootId)return {ok:false,code:"UNSAFE_ROOT"};
+ try{
+  const cfg={mode:"SYNTHETIC_ONLY",hash:d.hash,hashBytes:d.hashBytes,byteSize:d.byteSize,detectMedia:p03gDetectMedia_};
+  const src=createP03gJournal_({...cfg,...p03gCapacityProfile_(p),backend:createDrivePort(d),compact:true,reuseParts:true,deferMedia:true});
+  const archivePort=createDrivePort({...d,rootId:archiveId,keyPrefix:"P03G_BACKUP_",expectedRootName:"NyanzManager-P03g-Backup-SYNTHETIC",filePrefix:"p03g-backup-"});
+  const backup=createP03gBackup_({...cfg,sourceId:d.rootId,archiveId,archivePort,emptyArchive:()=>d.drive.empty(archiveId),now:()=>new Date(d.nowMs()).toISOString()});
+  const r=backup.captureStep(src);if(!r.ok)return r;const x=r.data;
+  return {ok:true,code:"OK",data:{complete:x.complete,progress:x.progress??x.originals??0,total:x.total??x.originals??0,sourceGeneration:x.sourceGeneration??null,backupGeneration:x.backupGeneration??null}};
+ }catch{return {ok:false,code:"MAINTENANCE"}}
+}
+function runP03gBackupStep(){const r=p03gBackupStep_(p03gLiveDeps_());console.log(JSON.stringify(r));return r}
 function p03gJson_(s){return ContentService.createTextOutput(s).setMimeType(ContentService.MimeType.JSON)}
 function doGet(){return p03gJson_(JSON.stringify({apiVersion:1,ok:false,code:"P03G_SYNTHETIC_ONLY"}))}
 // No public timing endpoint. Fixed metrics only, temporary cache, successful operations only.

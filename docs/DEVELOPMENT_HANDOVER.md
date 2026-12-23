@@ -341,3 +341,7 @@ captureStepを追加。元データはメタ情報のみ取得し、原本は1�
 
 ## 内部JSONの2MiB超分割（2026-12-23）
 既存schema3/4/5の読込互換を維持し、メタデータpart又は媒体索引が2MiB blob上限を越える場合だけschema6で分割JSONを保存。各断片の長さ/offset/SHA、全体SHA、参照整合、原子的head確定を検証。小規模は既存compact高速方式、schema6の未変更partは再利用。試験は2MiB超のnotes、再読込/破損停止/変更なしpartの再利用。64Miコード単位/partの保護上限、全metadataの読み込み、バックアップ側のpart上限、GAS実行時間はなお別課題。旧GASへの直接ロールバック不可になる可能性。前段5050ae3 CI51223765013成功。今回CI未確認。
+
+
+## バックアップ側2MiB超分割・定期実行入口・容量profile（2026-12-23）
+バックアップの大きいメタデータ/進捗/manifestを分割し小さいrefを保持、既存形式と互換。P03g所有者専用runP03gBackupStepを追加（別の非公開専用root、P03G_BACKUP_ENABLE=SYNTHETIC_ONLY、HTTP試験有効時、1回1原本、時刻トリガー手動設定）。P03G_CAPACITY_PROFILE=large_trialで2GiB/10000件の試験profileを明示設定可、既定の試験上限は維持。無制限化・12MiB超個別原本・実Drive時間・大容量復元は未解決。旧世代の保持によりDrive物理使用量は原本サイズより大きい。前段ead3e46 CI51224131038成功。今回CI未確認・実データ禁止・未配備。
