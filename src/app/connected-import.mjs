@@ -17,7 +17,7 @@ async function readSourceManifest(entries){
  return result;
 }
 const sha=async b=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",b)),x=>x.toString(16).padStart(2,"0")).join("");
-const secretLike=s=>/(?:password|passwd|api[_ -]?key|secret|token|パスワード|暗証番号|認証情報|秘密鍵)\s*[:：=]|-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:ghp_|github_pat_|sk_live_|AKIA)[A-Za-z0-9_]{12,}/i.test(s);
+const secretLike=s=>/(?:^|\n)[ \t]*(?:ID|PW|ログインID|ユーザーID|パスワード)[ \t]*[:=]/i.test(s.normalize("NFKC"))||/(?:password|passwd|api[_ -]?key|secret|token|パスワード|暗証番号|認証情報|秘密鍵)\s*[:：=]|-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:ghp_|github_pat_|sk_live_|AKIA)[A-Za-z0-9_]{12,}/i.test(s);
 function createConnectedImport(data,{digest=sha}={}){
  let items=[],meta=null,originals=new Map(),epoch=0,busy=false,batching=false;
  function clear(){epoch++;items=[];meta=null;originals.clear()}
@@ -58,7 +58,8 @@ function createConnectedImport(data,{digest=sha}={}){
     const sourceHash=await digest(sourceBytes),provided=metadata.get(sourcePath);
     if(provided&&provided.sha256!==sourceHash)return no("IMPORT_MANIFEST_MISMATCH");
     const originalTitle=provided?.title??(sourcePath.split("/").at(-1).replace(/\.md$/i,"")||"移行・未整理（架空）");
-    const parsed=scanMarkdown({sourcePath,raw,inventory,aliases,sourceHash,reviewedForSecrets:true});
+    const visitSource=/(?:病院[メめ][モも]|診察[メめ][モも]|通院記録|診療記録)/.test(originalTitle)||/^#{1,6}[ \t　]+[▼●・]?[ \t　]*診察[メめ][モも][ \t　]*\r?$/m.test(raw);
+    const parsed=scanMarkdown({sourcePath,raw,inventory,aliases,sourceHash,reviewedForSecrets:true,visitSource});
     if(!parsed.ok)return no(parsed.code);
     for(const c of raw===""?[{start:0,end:0,raw:"",date:null,catIds:[],weights:[],attachments:[],flags:[]}]:parsed.data.candidates){
      if(next.length>=(lazy?MAX_ARCHIVE_ENTRIES:MAX_ENTRIES))return no("IMPORT_CANDIDATE_LIMIT");
@@ -69,7 +70,7 @@ function createConnectedImport(data,{digest=sha}={}){
      const id="migration-"+await digest(encoder.encode(JSON.stringify([sourcePath,c.start,c.end,c.raw])));
      for(const a of c.attachments)a.attachable=a.status==="found"&&await supported(a.path);
      const canAttach=c.attachments.length>0&&c.attachments.every(a=>a.attachable)&&!c.flags.includes("LINK_REVIEW");
-     next.push({id,sourcePath,importSource:{path:sourcePath,sourceHash,start:c.start,end:c.end,originalTitle,createdAt:provided?.createdAt??null,updatedAt:provided?.updatedAt??null,fileModifiedAt:entry.fileModifiedAt??null},fileModifiedAt:entry.fileModifiedAt??null,start:c.start,raw:c.raw,date:c.date,catIds:c.catIds,weights:c.weights,attachments:c.attachments,flags:c.flags,requiresTextOnly:c.attachments.length>0||c.flags.includes("LINK_REVIEW"),canAttach:!!canAttach,state:"unreviewed",recordId:null});
+     next.push({id,sourcePath,importSource:{path:sourcePath,sourceHash,start:c.start,end:c.end,originalTitle,createdAt:provided?.createdAt??null,updatedAt:provided?.updatedAt??null,fileModifiedAt:entry.fileModifiedAt??null},fileModifiedAt:entry.fileModifiedAt??null,start:c.start,raw:c.raw,date:c.date,catIds:c.catIds,weights:c.weights,visitPlan:c.visitPlan??null,recordType:c.visitPlan?"visit":"note",attachments:c.attachments,flags:c.flags,requiresTextOnly:c.attachments.length>0||c.flags.includes("LINK_REVIEW"),canAttach:!!canAttach,state:"unreviewed",recordId:null});
     }
     readNotes++;try{onProgress({readNotes,noteFileCount})}catch{}
    }
@@ -86,7 +87,7 @@ function createConnectedImport(data,{digest=sha}={}){
     next.push({id,sourcePath,orphanOriginal:true,importSource:{path:sourcePath,sourceHash,start:0,end:0,originalTitle,createdAt:null,updatedAt:null,fileModifiedAt:entry.fileModifiedAt??null},fileModifiedAt:entry.fileModifiedAt??null,start:0,raw:"",date:null,catIds:[],weights:[],attachments:[{path:sourcePath,status:"found",attachable:true,offset:0,length:0,token:""}],flags:[],requiresTextOnly:true,canAttach:true,state:"unreviewed",recordId:null});
    }
    if(!next.length&&!unmatched.length)return no("NO_MARKDOWN");
-   const knownSources=new Set((typeof data.allRecords==="function"?data.allRecords():data.list("note")).filter(n=>n.type==="note"&&n.importSource).map(n=>JSON.stringify([n.importSource.path,n.importSource.sourceHash,n.importSource.start,n.importSource.end])));
+   const knownSources=new Set((typeof data.allRecords==="function"?data.allRecords():data.list("note")).filter(n=>["note","visit"].includes(n.type)&&n.importSource).map(n=>JSON.stringify([n.importSource.path,n.importSource.sourceHash,n.importSource.start,n.importSource.end])));
    for(const row of next)if(row.importSource){const s=row.importSource;row.resumeCandidate=knownSources.has(JSON.stringify([s.path,s.sourceHash,s.start,s.end]))}
    const requiredPaths=new Set(next.filter(r=>r.state!=="blocked").flatMap(r=>r.attachments.filter(a=>a.attachable).map(a=>a.path)));
    const sum=paths=>[...paths].reduce((n,p)=>n+entries.get(p).byteSize,0);
@@ -132,47 +133,64 @@ function createConnectedImport(data,{digest=sha}={}){
   try{
    // Stable source-block operation ID survives page reloads, network ambiguity and
    // retries. Existing gateway rejects reuse for another actor or different payload.
-   let body=row.raw;
+   const type=bulk&&row.visitPlan?"visit":"note";let body=row.raw;
    // Only the authoritative successful operation result can prove a prior import.
    // Do not overwrite edits or resurrect deleted notes on resume.
    if(bulk&&row.resumeCandidate&&typeof data.operationStatus==="function"){
     const prior=await data.operationStatus(row.id);if(e!==epoch)return no("CANCELLED");
     if(!prior.ok&&prior.code!=="NOT_FOUND")return prior;
     if(prior.ok){const saved=prior.data?.result;if(!saved?.ok)return no("OPERATION_MISMATCH");const n=saved.data;
-     if(n?.type!=="note"||typeof n.id!=="string"||JSON.stringify(n.importSource)!==JSON.stringify(row.importSource))return no("OPERATION_MISMATCH");
+     if(n?.type!==type||typeof n.id!=="string"||JSON.stringify(n.importSource)!==JSON.stringify(row.importSource))return no("OPERATION_MISMATCH");
      const expected=[];for(const [index,a] of row.attachments.entries()){if(!a.attachable)continue;const entry=originals.get(a.path);if(!entry)return no("MISSING_ATTACHMENT");const h=await digest(await entry.read()),uploadId="imp-"+await digest(encoder.encode(JSON.stringify([a.path,h])));expected.push([row.id+"-"+index,"local-"+meta.actor+"-"+uploadId])}
-     if(JSON.stringify((n.attachments??[]).map(a=>[a.id,a.attachmentId]))!==JSON.stringify(expected))return no("OPERATION_MISMATCH");
-     if(e!==epoch||!available())return no("CANCELLED");row.state="imported";row.recordId=n.id;return {ok:true,data:{id:n.id},resumed:true};
+     const actual=type==="visit"?[...n.commonAttachments,...n.cats.flatMap(c=>c.attachments)]:n.attachments??[];if(JSON.stringify(actual.map(a=>[a.id,a.attachmentId]).sort())!==JSON.stringify(expected.sort()))return no("OPERATION_MISMATCH");
+     if(e!==epoch||!available())return no("CANCELLED");row.state="imported";row.recordId=n.id;row.recordType=type;return {ok:true,data:{id:n.id},resumed:true};
     }
    }
-   if(bulk&&row.requiresTextOnly){
-    const attachments=[],paragraphs=[{type:"paragraph",content:[]}];let cursor=0;
+   async function buildBody(ranges,markUncertain=false){
+    const attachments=[],paragraphs=[{type:"paragraph",content:[]}];
     const append=text=>{const lines=text.split("\n");for(let j=0;j<lines.length;j++){if(j)paragraphs.push({type:"paragraph",content:[]});if(lines[j])paragraphs.at(-1).content.push({type:"text",text:lines[j]})}};
-    for(const [index,a] of row.attachments.entries()){
-     const useId=row.id+"-"+index,end=a.offset-row.start+a.length;
-     if(end<cursor||end>row.raw.length)return no("INVALID_ATTACHMENT_POSITION");
-     append(row.raw.slice(cursor,end));cursor=end;
-     if(!a.attachable){append(" 【元のメモに添付あり・原本未取得】");continue}
-     const original=originals.get(a.path);if(!original)return no("MISSING_ATTACHMENT");const b=await original.read();
-     const hash=await digest(b),uploadId="imp-"+await digest(encoder.encode(JSON.stringify([a.path,hash])));
-     if(e!==epoch||!available())return no("CANCELLED");
-     const z=await data.media.add({name:a.path.split("/").at(-1),size:b.length,type:"application/octet-stream",importActor:meta.actor,arrayBuffer:async()=>b.slice().buffer},{stableUploadId:uploadId});
-     if(e!==epoch)return no("CANCELLED");if(!z.ok)return z;
-     attachments.push({id:useId,attachmentId:z.data.id,placement:"inline",displayMode:"preview",previewSize:"medium",displayName:a.path.split("/").at(-1)});
-     paragraphs.at(-1).content.push({type:"attachment",attrs:{useId}});
+    for(const range of ranges){
+     let cursor=range.start;
+     for(const [index,a] of row.attachments.entries()){
+      const at=a.offset-row.start,end=at+a.length;
+      if(at<range.start||at>=range.end&&!(row.orphanOriginal&&at===0))continue;
+      if(end<cursor||end>range.end)throw Error("INVALID_ATTACHMENT_POSITION");
+      append(row.raw.slice(cursor,end));cursor=end;
+      if(!a.attachable){append(" 【元のメモに添付あり・原本未取得】");continue}
+      const original=originals.get(a.path);if(!original)throw Error("MISSING_ATTACHMENT");const b=await original.read();
+      const hash=await digest(b),uploadId="imp-"+await digest(encoder.encode(JSON.stringify([a.path,hash])));
+      if(e!==epoch||!available())throw Error("CANCELLED");
+      const z=await data.media.add({name:a.path.split("/").at(-1),size:b.length,type:"application/octet-stream",importActor:meta.actor,arrayBuffer:async()=>b.slice().buffer},{stableUploadId:uploadId});
+      if(e!==epoch)throw Error("CANCELLED");if(!z.ok)throw Error(z.code);
+      const useId=row.id+"-"+index;
+      attachments.push({id:useId,attachmentId:z.data.id,placement:"inline",displayMode:"preview",previewSize:"medium",displayName:a.path.split("/").at(-1)});
+      paragraphs.at(-1).content.push({type:"attachment",attrs:{useId}});
+     }
+     append(row.raw.slice(cursor,range.end));
     }
-    append(row.raw.slice(cursor));if(!row.attachments.length&&row.flags.includes("LINK_REVIEW"))append("\n【元のメモに添付の可能性あり・原本未確認】");body={value:{editorSchemaVersion:1,doc:{type:"doc",content:paragraphs}},attachments};
+    if(markUncertain&&!row.attachments.length&&row.flags.includes("LINK_REVIEW"))append("\n【元のメモに添付の可能性あり・原本未確認】");
+    return {value:{editorSchemaVersion:1,doc:{type:"doc",content:paragraphs}},attachments};
    }
-   const title=bulk?((row.orphanOriginal?"未関連資料："+row.importSource.originalTitle:row.importSource.originalTitle).slice(0,200)||"移行・未整理（架空）"):"移行・未整理（架空）";
-   let folderId=null;
-   if(bulk){const f=await ensureFolder(row.sourcePath,e);if(!f.ok)return f;folderId=f.data}
+   let fields;
+   if(type==="visit"){
+    const v=row.visitPlan,cats=[];
+    for(const c of v.cats){const {ranges,...other}=c;cats.push({...other,body:await buildBody(ranges)})}
+    // Only identify a hospital from the source title, never a hospital mentioned in clinical prose.
+    const hospitals=data.list("hospital").filter(h=>h.name&&row.importSource.originalTitle.includes(h.name));
+    fields={date:v.date,hospitalId:hospitals.length===1?hospitals[0].id:null,doctorKind:"none",doctorName:"",cats,commonBody:await buildBody(v.commonRanges,true),importSource:row.importSource};
+   }else{
+    if(bulk&&row.requiresTextOnly)body=await buildBody([{start:0,end:row.raw.length}],true);
+    const title=bulk?((row.orphanOriginal?"未関連資料："+row.importSource.originalTitle:row.importSource.originalTitle).slice(0,200)||"移行・未整理（架空）"):"移行・未整理（架空）";
+    let folderId=null;if(bulk){const f=await ensureFolder(row.sourcePath,e);if(!f.ok)return f;folderId=f.data}
+    fields={title,scope:{mode:"none",catIds:[]},hospitalId:null,folderId,tagIds:[],body,...(bulk?{importSource:row.importSource}:{})};
+   }
    if(e!==epoch||!available())return no("REFRESH_REQUIRED");
-   const z=await data.save("note",{title,scope:{mode:"none",catIds:[]},hospitalId:null,folderId,tagIds:[],body,...(bulk?{importSource:row.importSource}:{})},null,row.id);
+   const z=await data.save(type,fields,null,row.id);
    if(e!==epoch)return no("CANCELLED");
    if(!z.ok)return z;
    const recordId=z.item?.id??z.data?.id;if(typeof recordId!=="string")return no("INVALID_RESPONSE");
-   row.state="imported";row.recordId=recordId;return {...z,data:{id:recordId}};
-  }catch(err){return no(["ZIP_CRC_MISMATCH","ZIP_SIZE_MISMATCH","ENTRY_SIZE_LIMIT","INVALID_ZIP"].includes(err.message)?err.message:"IMPORT_READ_FAILED")}finally{busy=false}
+   row.state="imported";row.recordId=recordId;row.recordType=type;return {...z,data:{id:recordId}};
+  }catch(err){return no(typeof err.message==="string"&&/^[A-Z][A-Z0-9_]{1,70}$/.test(err.message)?err.message:"IMPORT_READ_FAILED")}finally{busy=false}
  }
  function summary(){
   return {total:items.length,imported:items.filter(x=>x.state==="imported").length,blocked:items.filter(x=>x.state==="blocked").length,attachmentsPending:items.filter(x=>x.state!=="blocked"&&x.requiresTextOnly&&!x.canAttach).length,remaining:items.filter(x=>x.state!=="imported"&&x.state!=="blocked").length,unmatched:meta?.unmatched.length??0};

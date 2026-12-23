@@ -126,6 +126,14 @@ try{
  assert.equal((await resume.commitAll({confirmed:true})).ok,true);assert.equal(fresh.get("note",n.id).title,"後から整理");assert.equal(sent.slice(before).filter(r=>["record.create","media.begin","media.chunk"].includes(r.action)).length,0);
  const changed=zip([{path:"resume.md",raw:"架空の再開用本文\n![資料](resume.pdf)"},{path:"resume.pdf",raw:"%PDF-changed",method:0}]);assert.equal((await resume.load(file("changed.zip",changed))).ok,true);assert.equal((await resume.commitAll({confirmed:true})).code,"OPERATION_MISMATCH");
  });
+ await test("病院メモの単独日付・猫別記録・レギュラーと共通資料を診察記録へ移行",async()=>{
+ const cats=d.list("cat").slice(0,2),[ca,cb]=cats;assert.equal(cats.length,2);
+ const raw="## ▼診察めも\n\n2026/12/20\n"+ca.name+"\n　4.89kg\n　レギュラー＝肛門腺\n　![不足](missing.pdf)\n\n"+cb.name+"\n　レギュラー＝耳掃除\n　![原本](exam.pdf)\n\n共通の架空メモ\n";
+ const a=zip([{path:"診察めも.md",raw},{path:"exam.pdf",raw:"%PDF-visit",method:0}]),m=createConnectedImport(d);
+ assert.equal((await m.load(file("visit.zip",a))).ok,true);const candidate=m.list().candidates.find(x=>x.visitPlan);assert.ok(candidate);assert.deepEqual(candidate.visitPlan.cats.map(c=>c.regularCheck),["肛門腺絞り","耳掃除"]);
+ const z=await m.commitAll({confirmed:true});assert.equal(z.code,"IMPORT_INCOMPLETE");const row=m.list().candidates.find(x=>x.visitPlan),v=d.get("visit",row.recordId);assert.ok(v);assert.equal(v.hospitalId,null);assert.equal(v.date.value,"2026-12-20");assert.equal(v.cats[0].weightGrams,4890);assert.equal(v.cats[0].regularCheck,"肛門腺絞り");assert.equal(v.cats[1].regularCheck,"耳掃除");assert.ok(d.text(v.cats[0].body).includes("元のメモに添付あり"));assert.equal(v.cats[1].attachments.length,1);assert.ok(d.text(v.commonBody).includes("共通の架空メモ"));assert.equal(v.importSource.path,"診察めも.md");
+ assert.equal((await m.load(file("visit.zip",a))).ok,true);const before=sent.length;assert.equal((await m.commitAll({confirmed:true})).code,"IMPORT_INCOMPLETE");assert.equal(m.list().candidates.find(x=>x.visitPlan).recordId,v.id);assert.equal(sent.slice(before).filter(r=>r.action==="record.create").length,0);
+ });
  await test("不正UTF-8・未対応拡張子・切断時の読込拒否",async()=>{assert.equal((await i.load(file("a.md",Buffer.from([0xff])))).ok,false);assert.equal((await i.load(file("a.html",enc("x")))).code,"IMPORT_FILE_TYPE");d.disconnect();assert.equal((await i.load(file("a.md",enc(raw)))).code,"REFRESH_REQUIRED")});
 }finally{await h.close()}
 console.table(tests);if(tests.some(x=>!x.ok))process.exitCode=1;

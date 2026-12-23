@@ -22,9 +22,9 @@ function inspectInventory(entries,{maxEntries=20000,maxEntryBytes=2*1024**3,maxT
  }
  return ok({items,totalBytes:total});
 }
-function dateCandidate(line){
+function dateCandidate(line,plainDates=false){
  // Require an explicit heading; no inference from nearby year or prose.
- const t=line.replace(/\r?\n$/,"").match(/^\s{0,3}#{1,6}\s+(.+)$/);
+ const lineText=line.replace(/\r?\n$/,""),t=lineText.match(/^\s{0,3}#{1,6}\s+(.+)$/)|| (plainDates?lineText.match(/^(\d{4}[\/-]\d{1,2}[\/-]\d{1,2})[ \t　]*$/):null);
  if(!t)return null;
  const source=t[1],m=source.match(/^(\d{4})[年\/.-](\d{1,2})(?:[月\/.-](\d{1,2})(?:日)?)?月?(?=$|[ \t?？（(])/);
  if(!m){if(/^\d{1,2}[月\/.-]\d{1,2}/.test(source)||/^\d{4}年/.test(source))return {value:null,precision:"unknown",source,review:true};return null}
@@ -46,7 +46,31 @@ function locateAttachments(raw,sourcePath,inventory,baseOffset=0){
  }
  return found;
 }
-function scanMarkdown({sourcePath,raw,inventory,excludedRanges=[],aliases={},sourceHash,reviewedForSecrets=false}){
+// Exact cat headings and explicit regular-care values only. Unknown prose remains common text.
+const visitHeading=/^#{1,6}[ \t　]+[▼●・]?[ \t　]*(?:診察[メめ][モも]|通院記録|診療記録)[ \t　]*\r?$/m;
+function planVisitBlock(raw,date,aliases){
+ if(date?.precision!=="day"||date.review)return null;
+ const names=new Map();
+ for(const [name,id] of Object.entries(aliases)){if(!ident(id)||!name)continue;for(const alias of [name,name.replace(/(?:ちゃん|さん|くん|君)$/,"")]){if(!alias)continue;const key=alias.normalize("NFKC");if(!names.has(key))names.set(key,new Set());names.get(key).add(id)}}
+ const rows=new Map(),commonRanges=[];let current=null,offset=0;
+ const add=(ranges,start,end)=>{const prev=ranges.at(-1);if(prev&&prev.end===start)prev.end=end;else ranges.push({start,end})};
+ const regular={"爪切り":"爪切り","爪きり":"爪切り","肛門腺":"肛門腺絞り","肛門腺絞り":"肛門腺絞り","肛門腺しぼり":"肛門腺絞り","耳掃除":"耳掃除","耳そうじ":"耳掃除","歯磨き":"歯磨き","歯みがき":"歯磨き"};
+ for(const line of raw.match(/[^\n]*\n|[^\n]+$/g)||[]){
+  const v=line.trim().normalize("NFKC"),indented=/^[ \t　]/.test(line),idSet=!indented?names.get(v.replace(/[：:]$/,"")):null;
+  if(idSet?.size===1){const catId=[...idSet][0];if(!rows.has(catId))rows.set(catId,{catId,ranges:[],weights:new Set(),regular:new Set()});current=rows.get(catId)}
+  else if(v&&!indented)current=null;
+  add(current?current.ranges:commonRanges,offset,offset+line.length);
+  if(current&&indented){
+   const care=v.match(/^レギュラー\s*[=：:]\s*(.+)$/);
+   if(care)current.regular.add(Object.hasOwn(regular,care[1].trim())?regular[care[1].trim()]:null);
+   const w=v.match(/^(\d+(?:\.\d{1,3})?)\s*kg$/i);if(w&&Number(w[1])>0)current.weights.add(Math.round(Number(w[1])*1000));
+  }
+  offset+=line.length;
+ }
+ if(!rows.size)return null;
+ return {date:date.value,cats:[...rows.values()].map(r=>({catId:r.catId,ranges:r.ranges,weightGrams:r.weights.size===1?[...r.weights][0]:null,regularCheck:r.regular.size===1?[...r.regular][0]:null})),commonRanges};
+}
+function scanMarkdown({sourcePath,raw,inventory,excludedRanges=[],aliases={},sourceHash,reviewedForSecrets=false,visitSource=false}){
  if(!archivePath(sourcePath)||!sourcePath.toLowerCase().endsWith(".md")||typeof raw!=="string"||raw.length>20*1024**2||!hashOK(sourceHash)||!inventory||!Array.isArray(inventory.items)||!Array.isArray(excludedRanges))return no("VALIDATION_ERROR");
  if(!reviewedForSecrets)return no("SECRET_REVIEW_REQUIRED");
  // Exclusions are user-reviewed offsets; removed content is never returned,
@@ -59,17 +83,17 @@ function scanMarkdown({sourcePath,raw,inventory,excludedRanges=[],aliases={},sou
   const segment=raw.slice(span.start,span.end);
   // Preserve every character, including CRLF, spaces, blank lines and trailing text.
   const lines=segment.match(/[^\n]*\n|[^\n]+$/g)||[];
-  let offset=span.start,start=offset,date=null,chunk="";
+  const hasVisitHeading=visitSource&&visitHeading.test(raw);let visitSection=visitSource&&!hasVisitHeading,offset=span.start,start=offset,date=null,chunk="";
   function flush(){if(!chunk.length)return;
    const catIds=Object.entries(aliases).filter(([name,id])=>name&&ident(id)&&chunk.includes(name)).map(([,id])=>id);
    const weights=[...chunk.matchAll(/(\d+(?:\.\d{1,3})?)\s*(?:kg|㎏)/gi)].map(m=>({grams:Math.round(Number(m[1])*1000),offset:start+m.index,original:m[0]})).filter(x=>Number.isSafeInteger(x.grams)&&x.grams>0);
    const attachments=locateAttachments(chunk,sourcePath,inventory,start);
    const flags=[];if(!date||date.review)flags.push("DATE_REVIEW");if(!catIds.length)flags.push("CAT_REVIEW");if(catIds.length>1&&weights.length)flags.push("WEIGHT_MAPPING_REVIEW");if(attachments.some(a=>a.status!=="found"))flags.push("ATTACHMENT_REVIEW");
    if(/(?:!\[|\]\(|<img\b|<attachment\b)/i.test(chunk)&&!attachments.length)flags.push("LINK_REVIEW");
-   candidates.push({key:sourceHash+"-"+start+"-"+(start+chunk.length),sourcePath,start,end:start+chunk.length,raw:chunk,date,catIds:[...new Set(catIds)],weights,attachments,flags,kind:"unclassified",status:"review"});
+   candidates.push({key:sourceHash+"-"+start+"-"+(start+chunk.length),sourcePath,start,end:start+chunk.length,raw:chunk,date,catIds:[...new Set(catIds)],weights,attachments,flags,kind:"unclassified",status:"review",...(visitSection?{visitPlan:planVisitBlock(chunk,date,aliases)}:{})});
    chunk="";
   }
-  for(const line of lines){const d=dateCandidate(line);if(d){flush();start=offset;date=d}chunk+=line;offset+=line.length}flush();
+  for(const line of lines){const d=dateCandidate(line,visitSection);if(d){flush();start=offset;date=d}else if(visitSource&&/^#{1,6}[ \t　]+/.test(line)){flush();start=offset;date=null;if(hasVisitHeading)visitSection=visitHeading.test(line)}chunk+=line;offset+=line.length}flush();
  }
  return ok({candidates,excludedCount:ranges.length,sourceLength:raw.length});
 }
@@ -100,4 +124,4 @@ function createImportJob({uuid=()=>crypto.randomUUID()}={}){
  }
  return {mode:"SYNTHETIC_ONLY",start,read,review,prepare,acknowledge}
 }
-export {archivePath,inspectInventory,scanMarkdown,createImportJob};
+export {archivePath,inspectInventory,scanMarkdown,createImportJob,planVisitBlock};

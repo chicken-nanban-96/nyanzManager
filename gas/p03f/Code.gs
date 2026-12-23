@@ -805,6 +805,8 @@ function createP03({now=()=>new Date().toISOString(),uuid=()=>crypto.randomUUID(
  const partial=p=>{if(p===null)return true;if(!p||typeof p.estimated!=="boolean")return false;return p.precision==="unknown"?p.value===null:p.precision==="day"?date(p.value):p.precision==="month"?typeof p.value==="string"&&date(p.value+"-01"):p.precision==="year"?typeof p.value==="string"&&/^\d{4}$/.test(p.value)&&p.value!=="0000":false};
  const plain=o=>o&&typeof o==="object"&&!Array.isArray(o);
  const exact=(o,keys)=>plain(o)&&Object.keys(o).every(k=>keys.includes(k))&&keys.every(k=>Object.hasOwn(o,k));
+ const sourceDate=x=>x===null||typeof x==="string"&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(x)&&Number.isFinite(Date.parse(x))&&new Date(x).toISOString()===x;
+ const sourceOK=x=>exact(x,["path","sourceHash","start","end","originalTitle","createdAt","updatedAt","fileModifiedAt"])&&(typeof x.path==="string"&&x.path.length<=1024)&&!!x.path&&!/[\u0000-\u001f\u007f\\:%?#]/.test(x.path)&&x.path.split("/").every(p=>p&&p!=="."&&p!=="..")&&x.path.toLowerCase().endsWith(".md")&&typeof x.sourceHash==="string"&&/^[a-f0-9]{64}$/.test(x.sourceHash)&&Number.isSafeInteger(x.start)&&x.start>=0&&Number.isSafeInteger(x.end)&&x.end>=x.start&&(typeof x.originalTitle==="string"&&x.originalTitle.length<=1024)&&!!x.originalTitle&&!/[\u0000-\u001f\u007f]/.test(x.originalTitle)&&sourceDate(x.createdAt)&&sourceDate(x.updatedAt)&&sourceDate(x.fileModifiedAt)&&(x.createdAt===null||x.updatedAt===null||x.createdAt<=x.updatedAt);
  const name=v=>typeof v==="string"&&v.trim().length>0&&v.length<=200;
  const memo=v=>typeof v==="string"&&v.length<=50000;
  const richInput=v=>!!richCodec&&richCodec.validate(v);
@@ -837,12 +839,13 @@ function createP03({now=()=>new Date().toISOString(),uuid=()=>crypto.randomUUID(
    return {catId:p.catId,hospitalId:p.hospitalId,number:p.number.trim()};
   }
   if(type==="visit"){
-   if(!(exact(p,["date","hospitalId","doctorKind","doctorName","cats","commonBody"])||exact(p,["date","hospitalId","doctorKind","doctorName","cats","commonBody","primaryDoctorSnapshot"]))||(Object.hasOwn(p,"primaryDoctorSnapshot")&&(p.doctorKind!=="primary"||!name(p.primaryDoctorSnapshot)))||!date(p.date)||!["primary","other","none"].includes(p.doctorKind)||typeof p.doctorName!=="string"||p.doctorName.length>200||!bodyOK(p.commonBody)||!Array.isArray(p.cats)||p.cats.length===0||new Set(p.cats.map(c=>c?.catId)).size!==p.cats.length)return null;
-   const h=active(s,"hospital",p.hospitalId);if(!h)return null;
+   const source=old?.importSource??p?.importSource,keys=["date","hospitalId","doctorKind","doctorName","cats","commonBody",...(Object.hasOwn(p??{},"primaryDoctorSnapshot")?["primaryDoctorSnapshot"]:[]),...(Object.hasOwn(p??{},"importSource")?["importSource"]:[])];
+   if(!exact(p,keys)||Object.hasOwn(p,"importSource")&&(!!old||!sourceOK(p.importSource))||(Object.hasOwn(p,"primaryDoctorSnapshot")&&(p.doctorKind!=="primary"||!name(p.primaryDoctorSnapshot)))||!date(p.date)||!["primary","other","none"].includes(p.doctorKind)||typeof p.doctorName!=="string"||p.doctorName.length>200||!bodyOK(p.commonBody)||!Array.isArray(p.cats)||p.cats.length===0||new Set(p.cats.map(c=>c?.catId)).size!==p.cats.length)return null;
+   const h=active(s,"hospital",p.hospitalId);if(!h&&!(source&&p.hospitalId===null)||!h&&p.doctorKind==="primary")return null;
    if(p.cats.some(c=>!(exact(c,["catId","weightGrams","body"])||exact(c,["catId","weightGrams","body","regularCheck"]))||Object.hasOwn(c,"regularCheck")&&![null,"爪切り","肛門腺絞り","耳掃除","歯磨き"].includes(c.regularCheck)||!active(s,"cat",c.catId)||!(c.weightGrams===null||Number.isSafeInteger(c.weightGrams)&&c.weightGrams>0)||!bodyOK(c.body)))return null;
    const doctor=p.doctorKind==="none"?null:{kind:p.doctorKind,nameSnapshot:p.doctorKind==="primary"?(old?.hospitalId===h.id&&old?.doctor?.kind==="primary"?old.doctor.nameSnapshot:p.primaryDoctorSnapshot??h.primaryDoctorName):(p.doctorName.trim()||null)};
    if(p.doctorKind==="primary"&&!doctor.nameSnapshot)return null;
-   return {date:{value:p.date,precision:"day",estimated:false},hospitalId:h.id,hospitalNameSnapshot:old?.hospitalId===h.id?old.hospitalNameSnapshot:h.name,doctor,cats:p.cats.map(c=>({...c,regularCheck:Object.hasOwn(c,"regularCheck")?c.regularCheck:old?.cats?.find(x=>x.catId===c.catId)?.regularCheck??null,body:rich(c.body),attachments:uses(c.body)})),commonBody:rich(p.commonBody),commonAttachments:uses(p.commonBody)};
+   return {date:{value:p.date,precision:"day",estimated:false},hospitalId:h?.id??null,hospitalNameSnapshot:h?(old?.hospitalId===h.id?old.hospitalNameSnapshot:h.name):"病院未特定",...(source?{importSource:clone(source)}:{}),doctor,cats:p.cats.map(c=>({...c,regularCheck:Object.hasOwn(c,"regularCheck")?c.regularCheck:old?.cats?.find(x=>x.catId===c.catId)?.regularCheck??null,body:rich(c.body),attachments:uses(c.body)})),commonBody:rich(p.commonBody),commonAttachments:uses(p.commonBody)};
   }
   return null;
  }
@@ -885,7 +888,7 @@ function createP03({now=()=>new Date().toISOString(),uuid=()=>crypto.randomUUID(
   const signature=JSON.stringify({actor,trash:restore,type,req}),prior=Object.hasOwn(state.operations,req.operationId)?state.operations[req.operationId]:null;
   if(prior)return prior.signature===signature?clone(prior.result):fail("OPERATION_MISMATCH");
   const next=clone(state),old=get(next,type,req.id);if(!old||old.revision!==req.revision||!!old.deletedAt!==restore)return fail("STALE_REVISION");
-  if(restore&&(!active(next,"hospital",old.hospitalId)||(type==="visit"?old.cats.some(c=>!active(next,"cat",c.catId)):!active(next,"cat",old.catId))))return fail("DEPENDENCY_MISSING");
+  if(restore&&(!(type==="visit"&&old.importSource&&old.hospitalId===null)&&!active(next,"hospital",old.hospitalId)||(type==="visit"?old.cats.some(c=>!active(next,"cat",c.catId)):!active(next,"cat",old.catId))))return fail("DEPENDENCY_MISSING");
   if(restore&&type==="chartNumber"&&next.shards.chartNumber.some(x=>alive(x)&&x.id!==old.id&&x.catId===old.catId&&x.hospitalId===old.hospitalId))return fail("DUPLICATE_CHART_NUMBER");
   const at=now(),item={...old,revision:old.revision+1,deletedAt:restore?null:at,deletedBy:restore?null:actor,updatedAt:at,updatedBy:actor};
   next.shards[type]=next.shards[type].map(r=>r.id===item.id?item:r);next.history.push({recordId:item.id,type,before:clone(old),after:clone(item),at,actor});next.generation++;
