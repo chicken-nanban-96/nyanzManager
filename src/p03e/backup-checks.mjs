@@ -44,6 +44,7 @@ function backupChecks({createDemoData,createSnapshotJournal,createIndependentBac
   x.update();const head=x.arc.head();if(!x.archive.captureStep(bounded).ok||!x.archive.captureStep(bounded).ok||oneReads!==1||JSON.stringify(head)!==JSON.stringify(x.arc.head()))return false;
   const e=x.archive.captureStep(bounded);return e.ok&&e.data.complete&&e.data.backupGeneration===1&&x.archive.verify().ok&&x.archive.restoreIsolated({destinationId:"restore",destinationJournal:x.dst.journal}).ok;
  });
+ test("バックアップ途中の通常保存でも開始時の世代を確定できる",()=>{const x=setup(),j=x.src.journal;const a=x.archive.captureStep(j);if(!a.ok||a.data.complete)return false;x.update();const b=x.archive.captureStep(j),c=x.archive.captureStep(j);if(!b.ok||b.data.progress!==1||!c.ok||!c.data.complete||c.data.sourceGeneration!==0)return false;const d=x.archive.captureStep(j),e=x.archive.captureStep(j),f=x.archive.captureStep(j);return d.ok&&e.ok&&f.ok&&f.data.complete&&f.data.sourceGeneration===1&&x.archive.verify().ok});
  test("2MiB超のメタデータを分割して独立保存・復元",()=>{const x=setup(),cur=x.src.journal.readCurrent(),model=createDemoData({uuid,now,initialState:cur.data.snapshot});
  for(let i=0;i<36;i++){const r=model.save("note",{title:"架空大容量 "+i,scope:{mode:"none",catIds:[]},hospitalId:null,folderId:null,tagIds:[],body:"猫の架空記録".repeat(5000)},null,"large-backup-"+i);if(!r.ok)throw Error(r.code)}
  const s=model.snapshot();if(byteSize(JSON.stringify(s.notes))<=2*1024*1024)return false;const z=x.src.journal.commit(s,cur.data.generation);if(!z.ok)throw Error(z.code);
