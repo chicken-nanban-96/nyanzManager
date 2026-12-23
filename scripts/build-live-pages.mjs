@@ -18,6 +18,8 @@ try{
   if(key==="app/connected-google.mjs")body=body.replaceAll("nyanz-p03g-oauth-pending-v1","nyanz-live-oauth-pending-v1").replace("接続試験は未設定または停止中です。","実運用版はまだ接続されていません。").replace("本人確認・架空データ接続に成功しました。","本人確認・保存サーバーへの接続に成功しました。").replace("架空データ専用のGoogleログイン試験です。","招待済みのGoogleアカウントでログインしてください。");
   if(key==="app/app.mjs"){
    body=body.replace('+Object.keys(fixtures).map(k=>btn("＋ "+fixtureName(k),"richFile",k)).join("")','').replaceAll("架空の試験ファイルを選択","ファイルを選択").replaceAll("架空ファイルで差し替え","ファイルを差し替え").replaceAll("試験用の仮資料をサーバーに転送しました。正式保存前に確認してください。","ファイルを追加しました。記録の保存で確定します。").replaceAll("架空の試験ファイルのみ。PNG/JPEG・PDF・MP4（1件12MiB、全体24MiBの暫定上限）。実データ禁止。ファイルは試験領域に保持します。","ファイルは記録の保存で確定します。").replaceAll("架空資料","原本未取得").replaceAll("接続試験","Drive保存").replaceAll("専用試験画面を起動し直してください。","ログインし直してください。").replaceAll("架空のMarkdown（UTF-8）","Markdown（UTF-8）").replaceAll("実データは禁止です。","認証情報などは取り込まないでください。").replaceAll("架空ファイル専用","ファイル取り込み").replaceAll("架空データ専用です。ファイル全体","ファイル全体").replaceAll("（架空データ）","");
+   body=body.replace('+btn("＋ サンプル画像","lineSample")','').replaceAll("全件一括取り込み（試験）","全件一括取り込み").replaceAll("試験ファイル<input","ファイル<input");
+   assert.ok(!body.includes('btn("＋ サンプル画像","lineSample")'));
    // Add a common read-only banner for actual mode. All save actions use the connected client.
    assert.ok(body.includes("function visitCatPanel("));assert.ok(body.includes('function cleanNav()'));
   }

@@ -104,6 +104,54 @@ try{
   await c.click('#edit-form button[type=submit]');await c.ready("!document.querySelector('#edit-form')&&document.querySelector('#view').textContent.includes('レギュラー：肛門腺絞り')&&document.querySelector('#view').textContent.includes('レギュラー：歯磨き')");
   await c.click('[data-action="edit"]');await c.ready("!!document.querySelector('#edit-form')");assert.deepEqual(await chosen(ids[0]),["肛門腺絞り"]);assert.deepEqual(await chosen(ids[1]),["歯磨き"]);assert.deepEqual(c.errors,[]);
  });
- console.table(rows);console.log("Connected browser checks: "+rows.length+"/12 passed");
+
+ await test("猫別の複数PDF添付・保存・別端末で読み戻し・再編集",async()=>{
+  const g=await tab(debug);await g.role("admin");
+  await g.click('[data-action="go"][data-value="add"]');await g.click('[data-action="new"][data-value="visit"]');
+  const id=await g.evaluate("document.querySelector('#edit-form input[name=cats]').value");
+  await g.click('#edit-form input[name=cats][value="'+id+'"]');
+  const field='[data-rich="body-'+id+'"]';
+  await g.set(field+' textarea',"添付付き診察回帰試験\n二行目");
+  await g.evaluate("(()=>{const e=document.querySelector("+JSON.stringify(field+' input[type=file]')+");const dt=new DataTransfer();for(const n of ['test-visit-a.pdf','test-visit-b.pdf'])dt.items.add(new File(['%PDF-1.4\\n% fixture only\\n%%EOF'],n,{type:'application/pdf'}));e.files=dt.files;e.dispatchEvent(new Event('change',{bubbles:true}));return true})()");
+  await g.ready("document.querySelectorAll("+JSON.stringify(field+" .plain-file") +").length===2&&!document.querySelector("+JSON.stringify(field+' input[type=file]')+").disabled");
+  await g.click('#edit-form button[type=submit]');
+  await g.ready("!document.querySelector('#edit-form')&&document.querySelector('#view').textContent.includes('test-visit-a.pdf')&&document.querySelector('#view').textContent.includes('test-visit-b.pdf')");
+  const target=await g.evaluate("document.querySelector('[data-action=edit]').dataset.value");
+  const h=await tab(debug);await h.role("member");
+  await h.click('[data-action="go"][data-value="menu"]');await h.click('[data-action="go"][data-value="visits"]');
+  await h.click('[data-action="detail"][data-value="'+target+'"]');
+  await h.ready("document.querySelector('#view').textContent.includes('添付付き診察回帰試験')");
+  const media=await h.evaluate("Array.from(document.querySelectorAll('[data-action=mediaOpen]')).map(x=>x.dataset.value)");
+  assert.equal(media.length,2);await h.click('[data-action="mediaOpen"][data-value="'+media[0]+'"]');
+  await h.ready("document.querySelector('#media-dialog').open&&document.querySelector('#media-dialog').textContent.includes('PDFを開く')");await h.click('[data-action="mediaClose"]');
+  await h.click('[data-action="edit"]');await h.ready("!!document.querySelector('#edit-form')");
+  assert.equal(await h.evaluate("document.querySelector("+JSON.stringify(field+' textarea')+").value"),"添付付き診察回帰試験\n二行目");
+  assert.equal(await h.evaluate("document.querySelectorAll("+JSON.stringify(field+" .plain-file") +").length"),2);
+  await h.set(field+' textarea',"添付付き診察回帰試験・編集後\n二行目");await h.click('#edit-form button[type=submit]');
+  await h.ready("!document.querySelector('#edit-form')&&document.querySelector('#view').textContent.includes('添付付き診察回帰試験・編集後')&&document.querySelector('#view').textContent.includes('test-visit-b.pdf')");
+  assert.deepEqual([...g.errors,...h.errors],[]);
+ });
+ await test("ごみ箱の全選択・解除・複数復元・別利用者から確認",async()=>{
+  const g=await tab(debug);await g.role("admin");await g.evaluate("window.confirm=()=>true");
+  const targets=[];
+  for(const title of ["架空一括復元A","架空一括復元B"]){
+   await g.click('[data-action="go"][data-value="add"]');await g.click('[data-action="new"][data-value="note"]');
+   await g.set('#edit-form [name="title"]',title);await g.set('[data-rich="body"] textarea',"復元対象");
+   await g.click('#edit-form button[type=submit]');await g.ready("!document.querySelector('#edit-form')&&document.querySelector('#view').textContent.includes("+JSON.stringify(title)+")");
+   targets.push(await g.evaluate("document.querySelector('[data-action=trashRecord]').dataset.value"));
+   await g.click('[data-action="trashRecord"]');await g.ready("document.querySelector('#view').textContent.includes('削除済みの記録')&&!document.querySelector('#view').inert");
+  }
+  await g.click('[data-action="trashSelectAll"]');
+  assert.equal(await g.evaluate("document.querySelectorAll('input[name=trashSelection]:checked').length"),2);
+  await g.click('[data-action="trashSelectNone"]');
+  assert.equal(await g.evaluate("document.querySelectorAll('input[name=trashSelection]:checked').length"),0);
+  assert.equal(await g.evaluate("document.querySelector('[data-action=trashRestoreSelected]').disabled"),true);
+  for(const target of targets)await g.click('input[name=trashSelection][value="'+target+'"]');
+  await g.click('[data-action="trashRestoreSelected"]');
+  await g.ready("document.querySelector('#notice').textContent.includes('2 / 2件を復元しました')&&document.querySelector('#view').textContent.includes('ごみ箱は空です')");
+  const h=await tab(debug);await h.role("member");await h.click('[data-action="go"][data-value="menu"]');await h.click('[data-action="go"][data-value="notes"]');
+  await h.ready("document.querySelector('#view').textContent.includes('架空一括復元A')&&document.querySelector('#view').textContent.includes('架空一括復元B')");assert.deepEqual([...g.errors,...h.errors],[]);
+ });
+ console.table(rows);console.log("Connected browser checks: "+rows.length+" checks passed");
 }catch(e){console.error(e.message);process.exitCode=1}
 finally{for(const s of sockets)s.close();await stopChrome();await host.close()}
