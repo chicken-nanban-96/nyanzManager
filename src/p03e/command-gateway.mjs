@@ -3,7 +3,7 @@
 // (login/revocation/logout) in any future server adapter; journal lock is separate.
 const plain=x=>!!x&&typeof x==="object"&&!Array.isArray(x),own=(x,k)=>Object.hasOwn(x,k),exact=(x,keys)=>plain(x)&&Object.keys(x).length===keys.length&&keys.every(k=>own(x,k));
 const id=x=>typeof x==="string"&&/^[A-Za-z0-9_-]{1,100}$/.test(x),revision=x=>Number.isSafeInteger(x)&&x>=0;
-const core=["cat","hospital","visit","chartNumber"],medical=["medicine","examinationType","appointmentPurpose","examination","concern","appointment","membership","examinationPlan","calendarEvent"],notes=["folder","tag","template","note"],types=[...core,...medical,...notes],actions=["record.list","record.get","record.create","record.update","settings.get","settings.update","operation.status","trash.list","trash.delete","trash.restore","relation.list","relation.link","relation.unlink","tags.get","tags.set","tags.merge","tags.remove","settings.mark","folder.remove","template.remove","concern.append","concern.editEntry","benefit.list","benefit.use","plan.createRecord","appointment.createVisit","notification.list","notification.settings.get","notification.settings.update","notification.settings.reset","notification.mark","notification.markAll","media.begin","media.chunk","media.finish","media.discard","media.info","media.read","storage.usage","backup.status","backup.request","conflict.list","conflict.get","draft.list","draft.get","draft.save","draft.remove","draft.submit","note.duplicate","record.move","settings.moveFavorite","settings.rememberSearch","cat.appearance","view.load"];
+const core=["cat","hospital","visit","chartNumber"],medical=["medicine","examinationType","appointmentPurpose","examination","concern","appointment","membership","examinationPlan","calendarEvent"],notes=["folder","tag","template","note"],types=[...core,...medical,...notes],actions=["record.list","record.get","record.page","record.searchPage","record.historyPage","record.create","record.update","settings.get","settings.update","operation.status","trash.list","trash.delete","trash.restore","relation.list","relation.link","relation.unlink","tags.get","tags.set","tags.merge","tags.remove","settings.mark","folder.remove","template.remove","concern.append","concern.editEntry","benefit.list","benefit.use","plan.createRecord","appointment.createVisit","notification.list","notification.settings.get","notification.settings.update","notification.settings.reset","notification.mark","notification.markAll","media.begin","media.chunk","media.finish","media.discard","media.info","media.read","storage.usage","backup.status","backup.request","conflict.list","conflict.get","draft.list","draft.get","draft.save","draft.remove","draft.submit","note.duplicate","record.move","settings.moveFavorite","settings.rememberSearch","cat.appearance","view.load"];
 const ok=data=>({ok:true,code:"OK",data}),no=code=>({ok:false,code});
 const clone=x=>JSON.parse(JSON.stringify(x));
 function safe(x,depth=0){if(depth>40)return false;if(x===null||typeof x==="boolean")return true;if(typeof x==="number")return Number.isFinite(x);if(typeof x==="string")return x.length<=262144;if(Array.isArray(x))return x.length<=10000&&x.every(v=>safe(v,depth+1));return plain(x)&&Object.keys(x).length<=1000&&Object.keys(x).every(k=>!["__proto__","prototype","constructor"].includes(k)&&safe(x[k],depth+1))}
@@ -153,6 +153,35 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
      const target=api.get(record.type,record.id)?{type:record.type,id:record.id}:null;
      const n=api.notifications.generate([{kind:"other_update",occurrenceId:p.operationId,at:t,recipients:["fixture-admin","fixture-member"],actor,target}]);
      if(!n.ok)throw Error("INTEGRITY_ERROR");
+    }
+    // Bounded read-only pages, bound to a shared generation to prevent skipped or
+    // duplicated rows when the other household member changes the dataset.
+    if(["record.page","record.searchPage","record.historyPage"].includes(r.action)){
+     const pageKeys=["offset","limit","generation"],validPage=revision(p.offset)&&Number.isSafeInteger(p.limit)&&p.limit>=1&&p.limit<=30&&(p.generation===null||revision(p.generation));
+     if(!validPage)return no("VALIDATION_ERROR");
+     if(p.generation!==null&&p.generation!==generation)return no("STALE_GENERATION");
+     let rows;
+     if(r.action==="record.page"){
+      if(!exact(p,[...pageKeys,"type"])||!types.includes(p.type))return no("VALIDATION_ERROR");
+      rows=api.list(p.type);
+     }else if(r.action==="record.historyPage"){
+      if(!exact(p,[...pageKeys,"target"])||!exact(p.target,["type","id"])||![...types,"benefitUse"].includes(p.target.type)||!id(p.target.id))return no("VALIDATION_ERROR");
+      if(!api.get(p.target.type,p.target.id)&&!api.trash().some(x=>x.type===p.target.type&&x.id===p.target.id))return no("NOT_FOUND");
+      rows=api.historyFor(p.target.type,p.target.id);
+     }else{
+      if(!exact(p,[...pageKeys,"catIds","keywords","filters"])||!Array.isArray(p.catIds)||p.catIds.length>100||!p.catIds.every(id)||new Set(p.catIds).size!==p.catIds.length||typeof p.keywords!=="string"||p.keywords.length>1000||!exact(p.filters,["hospitalId","from","to","type","tagIds"]))return no("VALIDATION_ERROR");
+      const q=p.filters,date=x=>typeof x==="string"&&(x===""||/^\d{4}-\d{2}-\d{2}$/.test(x)&&Number.isFinite(Date.parse(x+"T00:00:00Z"))&&new Date(x+"T00:00:00Z").toISOString().slice(0,10)===x);
+      if(!(q.hospitalId===""||id(q.hospitalId))||!date(q.from)||!date(q.to)||q.from&&q.to&&q.from>q.to||!(q.type===""||api.visible.includes(q.type))||!Array.isArray(q.tagIds)||q.tagIds.length>100||!q.tagIds.every(id)||new Set(q.tagIds).size!==q.tagIds.length)return no("VALIDATION_ERROR");
+      rows=api.search(p.catIds,p.keywords,q);
+     }
+     // History rows may include large before/after bodies. Limit response bytes too.
+     const items=[];let bytes=0;
+     for(const row of rows.slice(p.offset,p.offset+p.limit)){
+      const n=byteSize(JSON.stringify(row));if(n>2*1024*1024)return no("PAGE_ITEM_TOO_LARGE");
+      if(items.length&&bytes+n>2*1024*1024)break;items.push(row);bytes+=n;
+     }
+     const nextOffset=p.offset+items.length<rows.length?p.offset+items.length:null;
+     return ok({generation,total:rows.length,offset:p.offset,nextOffset,items});
     }
     if(r.action==="record.list"){if(!exact(p,["type"])||!types.includes(p.type))return no("VALIDATION_ERROR");return ok({generation,items:api.list(p.type)})}
     if(r.action==="record.get"){if(!exact(p,["target"])||!target(p.target))return no("VALIDATION_ERROR");const item=api.get(p.target.type,p.target.id);return item?ok({generation,item}):no("NOT_FOUND")}

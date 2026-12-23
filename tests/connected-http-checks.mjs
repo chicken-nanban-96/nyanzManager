@@ -47,6 +47,19 @@ try{
  assert.equal((await member.call("conflict.get",{id:item.id})).code,"NOT_FOUND");assert.ok(!(await member.call("conflict.list",{offset:0,limit:30})).data.items.some(x=>x.id===item.id));
  assert.equal((await admin.call("conflict.list",{offset:0,limit:31})).code,"VALIDATION_ERROR");assert.equal((await admin.call("record.get",{target:{type:"cat",id:old.id}})).data.item.revision,updated.data.revision);
  });
+ await test("サーバー側の一覧・複合検索・履歴ページと世代固定・認証",async()=>{
+ const d=data();assert.equal((await d.refresh()).ok,true);
+ const made=[];for(let i=0;i<4;i++){const p={operationId:randomUUID(),type:"note",fields:{title:"架空サーバーページ"+i,scope:{mode:"selected",catIds:["cat-a"]},hospitalId:null,folderId:null,tagIds:[],body:"本文"}};const z=await admin.call("record.create",p);assert.equal(z.ok,true,z.code);made.push(z.data)}
+ const filters={type:"note",hospitalId:"",from:"",to:"",tagIds:[]},query={catIds:["cat-a"],keywords:"架空サーバーページ",filters,offset:0,limit:2,generation:null};
+ const a=await member.call("record.searchPage",query);assert.equal(a.ok,true,a.code);assert.equal(a.data.total,4);assert.equal(a.data.items.length,2);assert.equal(a.data.nextOffset,2);
+ const b=await member.call("record.searchPage",{...query,offset:a.data.nextOffset,generation:a.data.generation});assert.equal(b.ok,true);assert.equal(b.data.nextOffset,null);assert.equal(new Set([...a.data.items,...b.data.items].map(x=>x.id)).size,4);
+ const list=await member.call("record.page",{type:"note",offset:0,limit:1,generation:null});assert.equal(list.ok,true);assert.equal(list.data.items.length,1);assert.equal(list.data.nextOffset,1);
+ const old=made[0],{title,scope,hospitalId,folderId,tagIds}=old;const z=await admin.call("record.update",{operationId:randomUUID(),target:{type:"note",id:old.id},expectedRevision:old.revision,fields:{title,scope,hospitalId,folderId,tagIds,body:"編集後"}});assert.equal(z.ok,true,z.code);
+ assert.equal((await member.call("record.searchPage",{...query,generation:a.data.generation})).code,"STALE_GENERATION");
+ const h=await member.call("record.historyPage",{target:{type:"note",id:old.id},offset:0,limit:1,generation:null});assert.equal(h.ok,true,h.code);assert.equal(h.data.items[0].after.revision,z.data.revision);
+ assert.equal((await member.call("record.page",{type:"note",offset:0,limit:31,generation:null})).code,"VALIDATION_ERROR");
+ assert.equal((await member.call("record.historyPage",{target:{type:"note",id:"missing"},offset:0,limit:1,generation:null})).code,"NOT_FOUND");
+ });
  await test("ログアウト後のHTTPアクセス拒否",async()=>{assert.equal((await member.call("session.logout")).ok,true);assert.equal((await member.call("record.list",{type:"cat"})).code,"SESSION_EXPIRED")});
 }finally{await host.close()}
 console.table(rows);if(rows.some(r=>!r.ok))process.exitCode=1;
