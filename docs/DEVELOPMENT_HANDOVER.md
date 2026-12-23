@@ -313,3 +313,7 @@ openImportZipを追加。File.sliceで末尾最大65557B、中央ディレクト
 
 ## P09 原本形式の拡張候補（2026-12-23）
 HEIC/HEIF/AVIF/GIF/MOV/M4Aの原本保存、媒体台帳・仮領域・認証API・原本取得・独立保全を対応。ISO BMFF brand判別は https://mp4ra.org/registered-types/brands および https://www.loc.gov/preservation/digital/formats/fdd/fdd000526.shtml を参考。既存のvideo/mp4台帳は旧識別器で保存された可能性を考慮し、読込時は旧型のまま原本を保持（新規登録は新識別）。原本ダウンロード名を元のファイル名にし、画像/動画/音声表示と原本保存を用意。形式判定はヘッダー確認であり完全デコード・実機表示確認ではない。新GAS先行配備が必要。個別12MiB・全体24MiB/100件の上限は維持。前段2b8bbd84 CI51216898834成功。今回CI未確認・実データ禁止。
+
+
+## P03g 原本アップロードのI/O削減候補（2026-12-23）
+永続stageのmanifest構造と64KiB保存chunkは維持し、過去chunkを全件読戻す方式から必要なchunkのみ読込・差分追記する方式へ変更。完成時および正式共有記録への確定時は全原本のhash/形式検査を維持。途中の未参照chunk破損はfinish/正式保存まで発見が遅れるが、破損状態を正式確定しない。通信upload chunkは128KiBをサーバーから通知、旧サーバーは64KiBへフォールバック。DLは64KiBのまま。既存stage/record形式互換。新試験ではサーバー再生成をまたぐ256KiB超の原本、過去chunk再読回数、破損検出、共有読込を検査。24MiB/100原本の全体制約と12MiB個別制約は維持。前段5f1072ae CI51219065724 success。新GASの実機配備/速度測定は未実施。

@@ -10,7 +10,7 @@ function safe(x,depth=0){if(depth>40)return false;if(x===null||typeof x==="boole
 function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSize,detectMedia,staging=null,now=()=>Date.now(),deferMedia=false}){
  if(mode!=="SYNTHETIC_ONLY"||typeof withRequestLock!=="function")throw Error("DISABLED");
  // Private staging is deliberately volatile until a record commits the original.
- const volatilePending=new Map(),chunkLimit=65536,fileLimit=12*1024*1024,totalLimit=24*1024*1024;
+ const volatilePending=new Map(),chunkLimit=65536,uploadChunkLimit=131072,fileLimit=12*1024*1024,totalLimit=24*1024*1024;
  const hex=b=>Array.from(b,x=>x.toString(16).padStart(2,"0")).join("");
  const meta=m=>({id:m.id,name:m.name,mime:m.mime,ext:m.ext,size:m.size??m.bytes.length});
  function locate(s,op){const a=[["domain",s.domain.operations],["medical",s.medical.ops],["notes",s.notes.ops]].filter(([k,m])=>own(m,op));if(a.length>1)throw Error("INTEGRITY_ERROR");if(!a.length)return null;const [kind,m]=a[0],entry=m[op],sig=JSON.parse(entry.signature);return {kind,entry,sig}}
@@ -60,9 +60,9 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
       if(!exact(p,["uploadId","name","mime","size"])||!id(p.uploadId)||p.uploadId.length>70||typeof p.name!=="string"||p.name.length<1||p.name.length>180||/[\x00-\x1f\x7f\\/]/.test(p.name)||!["image/png","image/jpeg","image/gif","image/heic","image/heif","image/avif","application/pdf","video/mp4","video/quicktime","audio/mp4"].includes(p.mime)||!Number.isSafeInteger(p.size)||p.size<1||p.size>fileLimit)return no("VALIDATION_ERROR");
       const key="local-"+actor+"-"+p.uploadId,old=ownPending(key);
       if(committed.has(key))return no("ALREADY_COMMITTED");
-      if(old){if(old.name!==p.name||old.mime!==p.mime||old.bytes.length!==p.size)return no("OPERATION_MISMATCH");old.touched=t;persist();return ok({id:key,received:old.received,ready:old.ready})}
+      if(old){if(old.name!==p.name||old.mime!==p.mime||(old.size??old.bytes.length)!==p.size)return no("OPERATION_MISMATCH");old.touched=t;persist();return ok({id:key,received:old.received,ready:old.ready,chunkLimit:uploadChunkLimit})}
       if(pending.size+committed.size>=100||[...pending.values(),...media].reduce((n,m)=>n+(m.size??m.bytes.length),0)+p.size>totalLimit)return no("MEDIA_LIMIT");
-      pending.set(key,{id:key,actor,name:p.name,mime:p.mime,bytes:new Uint8Array(p.size),received:0,ready:false,touched:t});persist();return ok({id:key,received:0,ready:false});
+      const row={id:key,actor,name:p.name,mime:p.mime,size:p.size,received:0,ready:false,touched:t};if(staged)staged.create(row);else pending.set(key,{...row,bytes:new Uint8Array(p.size)});persist();return ok({id:key,received:0,ready:false,chunkLimit:uploadChunkLimit});
      }
      if(!id(p.id)||!p.id.startsWith("local-"))return no("VALIDATION_ERROR");
      if(r.action==="media.info"||r.action==="media.read"){
@@ -76,16 +76,16 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
      const m=ownPending(p.id);if(!m)return no("NOT_FOUND");
      if(r.action==="media.discard"){if(!exact(p,["id"]))return no("VALIDATION_ERROR");pending.delete(p.id);persist();return ok({id:p.id})}
      if(r.action==="media.finish"){
-      if(!exact(p,["id"]))return no("VALIDATION_ERROR");if(m.received!==m.bytes.length)return no("UPLOAD_INCOMPLETE");
+      if(!exact(p,["id"]))return no("VALIDATION_ERROR");if(m.received!==(m.size??m.bytes.length))return no("UPLOAD_INCOMPLETE");
       const type=detectMedia(m.bytes);if(!type||type.mime!==m.mime){pending.delete(p.id);persist();return no("MEDIA_TYPE")}
       m.ext=type.ext;m.ready=true;m.touched=t;persist();return ok(meta(m));
      }
-     if(!exact(p,["id","offset","hex"])||!revision(p.offset)||typeof p.hex!=="string"||!p.hex.length||p.hex.length>chunkLimit*2||p.hex.length%2||!/^[0-9a-f]+$/.test(p.hex))return no("VALIDATION_ERROR");
-     const length=p.hex.length/2,end=p.offset+length;if(end>m.bytes.length||p.offset>m.received)return no("INVALID_OFFSET");
-     if(p.offset<m.received){if(end>m.received||hex(m.bytes.subarray(p.offset,end))!==p.hex)return no("OPERATION_MISMATCH");m.touched=t;persist();return ok({id:m.id,received:m.received})}
+     if(!exact(p,["id","offset","hex"])||!revision(p.offset)||typeof p.hex!=="string"||!p.hex.length||p.hex.length>uploadChunkLimit*2||p.hex.length%2||!/^[0-9a-f]+$/.test(p.hex))return no("VALIDATION_ERROR");
+     const length=p.hex.length/2,end=p.offset+length;if(end>(m.size??m.bytes.length)||p.offset>m.received)return no("INVALID_OFFSET");
+     if(p.offset<m.received){if(end>m.received||(staged?!staged.compare(m,p.offset,p.hex):hex(m.bytes.subarray(p.offset,end))!==p.hex))return no("OPERATION_MISMATCH");m.touched=t;persist();return ok({id:m.id,received:m.received})}
      if(m.ready)return no("UPLOAD_COMPLETE");
-     for(let i=0;i<length;i++)m.bytes[p.offset+i]=parseInt(p.hex.slice(i*2,i*2+2),16);
-     m.received=end;m.touched=t;persist();return ok({id:m.id,received:m.received});
+     if(staged)staged.append(m,p.offset,p.hex);else{for(let i=0;i<length;i++)m.bytes[p.offset+i]=parseInt(p.hex.slice(i*2,i*2+2),16);m.received=end;}
+     m.touched=t;persist();return ok({id:m.id,received:m.received});
     }
     if(r.action.startsWith("draft.")){
      const rows=draftState.owners[actor];

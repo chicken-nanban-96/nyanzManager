@@ -205,7 +205,7 @@ function safe(x,depth=0){if(depth>40)return false;if(x===null||typeof x==="boole
 function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSize,detectMedia,staging=null,now=()=>Date.now(),deferMedia=false}){
  if(mode!=="SYNTHETIC_ONLY"||typeof withRequestLock!=="function")throw Error("DISABLED");
  // Private staging is deliberately volatile until a record commits the original.
- const volatilePending=new Map(),chunkLimit=65536,fileLimit=12*1024*1024,totalLimit=24*1024*1024;
+ const volatilePending=new Map(),chunkLimit=65536,uploadChunkLimit=131072,fileLimit=12*1024*1024,totalLimit=24*1024*1024;
  const hex=b=>Array.from(b,x=>x.toString(16).padStart(2,"0")).join("");
  const meta=m=>({id:m.id,name:m.name,mime:m.mime,ext:m.ext,size:m.size??m.bytes.length});
  function locate(s,op){const a=[["domain",s.domain.operations],["medical",s.medical.ops],["notes",s.notes.ops]].filter(([k,m])=>own(m,op));if(a.length>1)throw Error("INTEGRITY_ERROR");if(!a.length)return null;const [kind,m]=a[0],entry=m[op],sig=JSON.parse(entry.signature);return {kind,entry,sig}}
@@ -255,9 +255,9 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
       if(!exact(p,["uploadId","name","mime","size"])||!id(p.uploadId)||p.uploadId.length>70||typeof p.name!=="string"||p.name.length<1||p.name.length>180||/[\x00-\x1f\x7f\\/]/.test(p.name)||!["image/png","image/jpeg","image/gif","image/heic","image/heif","image/avif","application/pdf","video/mp4","video/quicktime","audio/mp4"].includes(p.mime)||!Number.isSafeInteger(p.size)||p.size<1||p.size>fileLimit)return no("VALIDATION_ERROR");
       const key="local-"+actor+"-"+p.uploadId,old=ownPending(key);
       if(committed.has(key))return no("ALREADY_COMMITTED");
-      if(old){if(old.name!==p.name||old.mime!==p.mime||old.bytes.length!==p.size)return no("OPERATION_MISMATCH");old.touched=t;persist();return ok({id:key,received:old.received,ready:old.ready})}
+      if(old){if(old.name!==p.name||old.mime!==p.mime||(old.size??old.bytes.length)!==p.size)return no("OPERATION_MISMATCH");old.touched=t;persist();return ok({id:key,received:old.received,ready:old.ready,chunkLimit:uploadChunkLimit})}
       if(pending.size+committed.size>=100||[...pending.values(),...media].reduce((n,m)=>n+(m.size??m.bytes.length),0)+p.size>totalLimit)return no("MEDIA_LIMIT");
-      pending.set(key,{id:key,actor,name:p.name,mime:p.mime,bytes:new Uint8Array(p.size),received:0,ready:false,touched:t});persist();return ok({id:key,received:0,ready:false});
+      const row={id:key,actor,name:p.name,mime:p.mime,size:p.size,received:0,ready:false,touched:t};if(staged)staged.create(row);else pending.set(key,{...row,bytes:new Uint8Array(p.size)});persist();return ok({id:key,received:0,ready:false,chunkLimit:uploadChunkLimit});
      }
      if(!id(p.id)||!p.id.startsWith("local-"))return no("VALIDATION_ERROR");
      if(r.action==="media.info"||r.action==="media.read"){
@@ -271,16 +271,16 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
      const m=ownPending(p.id);if(!m)return no("NOT_FOUND");
      if(r.action==="media.discard"){if(!exact(p,["id"]))return no("VALIDATION_ERROR");pending.delete(p.id);persist();return ok({id:p.id})}
      if(r.action==="media.finish"){
-      if(!exact(p,["id"]))return no("VALIDATION_ERROR");if(m.received!==m.bytes.length)return no("UPLOAD_INCOMPLETE");
+      if(!exact(p,["id"]))return no("VALIDATION_ERROR");if(m.received!==(m.size??m.bytes.length))return no("UPLOAD_INCOMPLETE");
       const type=detectMedia(m.bytes);if(!type||type.mime!==m.mime){pending.delete(p.id);persist();return no("MEDIA_TYPE")}
       m.ext=type.ext;m.ready=true;m.touched=t;persist();return ok(meta(m));
      }
-     if(!exact(p,["id","offset","hex"])||!revision(p.offset)||typeof p.hex!=="string"||!p.hex.length||p.hex.length>chunkLimit*2||p.hex.length%2||!/^[0-9a-f]+$/.test(p.hex))return no("VALIDATION_ERROR");
-     const length=p.hex.length/2,end=p.offset+length;if(end>m.bytes.length||p.offset>m.received)return no("INVALID_OFFSET");
-     if(p.offset<m.received){if(end>m.received||hex(m.bytes.subarray(p.offset,end))!==p.hex)return no("OPERATION_MISMATCH");m.touched=t;persist();return ok({id:m.id,received:m.received})}
+     if(!exact(p,["id","offset","hex"])||!revision(p.offset)||typeof p.hex!=="string"||!p.hex.length||p.hex.length>uploadChunkLimit*2||p.hex.length%2||!/^[0-9a-f]+$/.test(p.hex))return no("VALIDATION_ERROR");
+     const length=p.hex.length/2,end=p.offset+length;if(end>(m.size??m.bytes.length)||p.offset>m.received)return no("INVALID_OFFSET");
+     if(p.offset<m.received){if(end>m.received||(staged?!staged.compare(m,p.offset,p.hex):hex(m.bytes.subarray(p.offset,end))!==p.hex))return no("OPERATION_MISMATCH");m.touched=t;persist();return ok({id:m.id,received:m.received})}
      if(m.ready)return no("UPLOAD_COMPLETE");
-     for(let i=0;i<length;i++)m.bytes[p.offset+i]=parseInt(p.hex.slice(i*2,i*2+2),16);
-     m.received=end;m.touched=t;persist();return ok({id:m.id,received:m.received});
+     if(staged)staged.append(m,p.offset,p.hex);else{for(let i=0;i<length;i++)m.bytes[p.offset+i]=parseInt(p.hex.slice(i*2,i*2+2),16);m.received=end;}
+     m.touched=t;persist();return ok({id:m.id,received:m.received});
     }
     if(r.action.startsWith("draft.")){
      const rows=draftState.owners[actor];
@@ -489,20 +489,51 @@ function createStagingStore({port,mode,hash,byteSize,detectMedia}){
  function validate(m){
   if(!plain(m)||!actors.includes(m.actor)||!id(m.id)||!m.id.startsWith("local-"+m.actor+"-")||typeof m.name!=="string"||!m.name.length||m.name.length>180||/[\x00-\x1f\x7f\\/]/.test(m.name)||!types.includes(m.mime)||!gen(m.size)||m.size<1||m.size>maxFile||!gen(m.received)||m.received>m.size||typeof m.ready!=="boolean"||!gen(m.touched)||m.ready&&m.received!==m.size||!m.ready&&m.ext!==null)fail("INTEGRITY_ERROR");
  }
+ // The persistent manifest is unchanged. Read old pieces only when their
+ // bytes are requested; finish and publication still validate the full original.
  function open(){
-  const head=port.readStageHead(),old=new Map(),pending=new Map();
+  const head=port.readStageHead(),pending=new Map(),parts=new Map();
+  function refOK(ref){return exact(ref,["key","sha256","bytes"])&&id(ref.key)&&digest(ref.sha256)&&gen(ref.bytes)&&ref.bytes<=2*1024*1024}
+  function addRow(m,refs=[]){
+   const x={id:m.id,actor:m.actor,name:m.name,mime:m.mime,size:m.size,received:m.received,ready:m.ready,touched:m.touched,...(m.ready?{ext:m.ext}:{})},p={refs:[...refs],dirty:new Map(),materialized:null,baseReceived:m.received};
+   parts.set(x.id,p);pending.set(x.id,x);
+   Object.defineProperty(x,"bytes",{enumerable:true,get(){
+    if(p.materialized)return p.materialized;
+    const bytes=new Uint8Array(x.size);
+    for(let i=0;i<Math.ceil(x.received/chunkBytes);i++){const b=piece(x,i),n=Math.min(chunkBytes,x.received-i*chunkBytes);if(b.length!==n)fail("INTEGRITY_ERROR");bytes.set(b,i*chunkBytes)}
+    if(x.ready){const t=detectMedia(bytes,x.mime);if(!t||t.mime!==x.mime||t.ext!==x.ext)fail("INTEGRITY_ERROR")}
+    p.materialized=bytes;return bytes;
+   }});
+   return x;
+  }
+  function piece(x,index){
+   const p=parts.get(x.id);if(!p)fail("INTEGRITY_ERROR");
+   if(p.dirty.has(index))return p.dirty.get(index);
+   const ref=p.refs[index],offset=index*chunkBytes,n=Math.min(chunkBytes,p.baseReceived-offset);
+   if(!ref||n<1)fail("INTEGRITY_ERROR");const c=read(ref);
+   if(!exact(c,["id","offset","hex"])||c.id!==x.id||c.offset!==offset||typeof c.hex!=="string"||c.hex.length!==2*n||!/^[0-9a-f]+$/.test(c.hex))fail("INTEGRITY_ERROR");
+   const b=new Uint8Array(n);for(let j=0;j<n;j++)b[j]=parseInt(c.hex.slice(2*j,2*j+2),16);return b;
+  }
   if(head!==null){
    if(!exact(head,["generation","manifest"])||!gen(head.generation)||head.generation<1)fail("INTEGRITY_ERROR");
    const manifest=read(head.manifest);if(!exact(manifest,["generation","entries"])||manifest.generation!==head.generation||!Array.isArray(manifest.entries)||manifest.entries.length>100)fail("INTEGRITY_ERROR");
    let total=0;
    for(const m of manifest.entries){
     if(!exact(m,["id","actor","name","mime","size","received","ready","touched","ext","chunks"]))fail("INTEGRITY_ERROR");validate(m);
-    if(old.has(m.id)||(total+=m.size)>maxTotal||!Array.isArray(m.chunks)||m.chunks.length!==Math.ceil(m.received/chunkBytes))fail("INTEGRITY_ERROR");
-    const bytes=new Uint8Array(m.size);let offset=0;
-    for(const ref of m.chunks){const c=read(ref),n=Math.min(chunkBytes,m.received-offset);if(!exact(c,["id","offset","hex"])||c.id!==m.id||c.offset!==offset||typeof c.hex!=="string"||c.hex.length!==2*n||!/^[0-9a-f]+$/.test(c.hex))fail("INTEGRITY_ERROR");for(let i=0;i<n;i++)bytes[offset+i]=parseInt(c.hex.slice(2*i,2*i+2),16);offset+=n}
-    if(m.ready){const t=detectMedia(bytes,m.mime);if(!t||t.mime!==m.mime||t.ext!==m.ext)fail("INTEGRITY_ERROR")}
-    old.set(m.id,m);pending.set(m.id,{id:m.id,actor:m.actor,name:m.name,mime:m.mime,bytes,received:m.received,ready:m.ready,touched:m.touched,...(m.ready?{ext:m.ext}:{})});
+    if(pending.has(m.id)||(total+=m.size)>maxTotal||!Array.isArray(m.chunks)||m.chunks.length!==Math.ceil(m.received/chunkBytes)||!m.chunks.every(refOK))fail("INTEGRITY_ERROR");
+    addRow(m,m.chunks);
    }
+  }
+  function create(m){if(pending.has(m.id))fail("INTEGRITY_ERROR");validate({...m,ext:null});return addRow({...m,ext:null})}
+  function compare(x,offset,hexText){
+   const end=offset+hexText.length/2;if(offset<0||end>x.received)return false;
+   let at=offset;while(at<end){const i=Math.floor(at/chunkBytes),b=piece(x,i),start=at%chunkBytes,n=Math.min(end-at,b.length-start);if(n<1)fail("INTEGRITY_ERROR");if(hex(b.subarray(start,start+n))!==hexText.slice(2*(at-offset),2*(at-offset+n)))return false;at+=n}return true;
+  }
+  function append(x,offset,hexText){
+   const p=parts.get(x.id);if(!p||x.ready||offset!==x.received||offset+hexText.length/2>x.size)fail("INTEGRITY_ERROR");
+   const end=offset+hexText.length/2;let at=offset;p.materialized=null;
+   while(at<end){const i=Math.floor(at/chunkBytes),start=at%chunkBytes,n=Math.min(end-at,chunkBytes-start),b=new Uint8Array(start+n);if(start){const prior=piece(x,i);if(prior.length!==start)fail("INTEGRITY_ERROR");b.set(prior)}for(let j=0;j<n;j++)b[start+j]=parseInt(hexText.slice(2*(at-offset+j),2*(at-offset+j)+2),16);p.dirty.set(i,b);at+=n}
+   x.received=end;
   }
   let saved=false;
   function save(){
@@ -510,18 +541,21 @@ function createStagingStore({port,mode,hash,byteSize,detectMedia}){
    if(JSON.stringify(port.readStageHead())!==JSON.stringify(head))fail("STALE_GENERATION");
    if(pending.size>100)fail("SIZE_LIMIT");let total=0;const entries=[];
    for(const [key,x] of pending){
-    if(!(x.bytes instanceof Uint8Array)||key!==x.id)fail("INTEGRITY_ERROR");
-    const m={id:x.id,actor:x.actor,name:x.name,mime:x.mime,size:x.bytes.length,received:x.received,ready:x.ready,touched:x.touched,ext:x.ext??null};validate(m);
-    if((total+=m.size)>maxTotal)fail("SIZE_LIMIT");if(m.ready){const t=detectMedia(x.bytes,m.mime);if(!t||t.mime!==m.mime||t.ext!==m.ext)fail("INTEGRITY_ERROR")}
-    const prior=old.get(key),chunks=[];
-    for(let offset=0;offset<m.received;offset+=chunkBytes){const v={id:key,offset,hex:hex(x.bytes.subarray(offset,Math.min(offset+chunkBytes,m.received)))},ref=prior?.chunks[offset/chunkBytes];chunks.push(ref&&hash(JSON.stringify(v))===ref.sha256?ref:put(v))}
+    const p=parts.get(key);if(!p||key!==x.id)fail("INTEGRITY_ERROR");
+    const m={id:x.id,actor:x.actor,name:x.name,mime:x.mime,size:x.size,received:x.received,ready:x.ready,touched:x.touched,ext:x.ext??null};validate(m);if((total+=m.size)>maxTotal)fail("SIZE_LIMIT");
+    const chunks=[];
+    for(let i=0;i<Math.ceil(m.received/chunkBytes);i++){
+     const b=p.dirty.get(i),offset=i*chunkBytes,n=Math.min(chunkBytes,m.received-offset);
+     if(b){if(b.length!==n)fail("INTEGRITY_ERROR");chunks.push(put({id:key,offset,hex:hex(b)}))}
+     else{const ref=p.refs[i];if(!refOK(ref)||n!==Math.min(chunkBytes,p.baseReceived-offset))fail("INTEGRITY_ERROR");chunks.push(ref)}
+    }
     entries.push({...m,chunks});
    }
    const generation=(head?.generation??0)+1,next={generation,manifest:put({generation,entries})};
    try{port.writeStageHead(next)}catch{try{if(JSON.stringify(port.readStageHead())===JSON.stringify(next))return}catch{}fail("OUTCOME_UNKNOWN")}
    if(JSON.stringify(port.readStageHead())!==JSON.stringify(next))fail("OUTCOME_UNKNOWN");
   }
-  return {pending,save};
+  return {pending,create,compare,append,save};
  }
  return {open};
 }

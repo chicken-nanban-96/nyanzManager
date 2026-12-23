@@ -22,9 +22,9 @@ function createConnectedMedia({run,uuid,makeURL=(b,mime)=>URL.createObjectURL(ne
   const result=await run(async call=>{
    const retry=async(action,p)=>{const z=await call(action,p);return z.code==="OUTCOME_UNKNOWN"?call(action,p):z};
    let z=await retry("media.begin",{uploadId,name,mime:t.mime,size:b.length});if(!z.ok)return z;
-   const id=z.data.id;
+   const id=z.data.id,uploadChunk=z.data.chunkLimit===131072?131072:chunk;
    // Always replay the exact bytes from offset zero, even if part was received.
-   for(let offset=0;offset<b.length;offset+=chunk){z=await retry("media.chunk",{id,offset,hex:hex(b.subarray(offset,offset+chunk))});if(!z.ok)return z}
+   for(let offset=0;offset<b.length;offset+=uploadChunk){z=await retry("media.chunk",{id,offset,hex:hex(b.subarray(offset,offset+uploadChunk))});if(!z.ok)return z}
    z=await retry("media.finish",{id});if(!z.ok)return z;if(e!==epoch)return no("CANCELLED");
    if(z.data.id!==id||z.data.size!==b.length||z.data.mime!==t.mime)return no("INVALID_MEDIA");
    remember(z.data,b);return z;
