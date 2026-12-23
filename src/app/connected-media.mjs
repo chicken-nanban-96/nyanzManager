@@ -1,16 +1,19 @@
 import {detectMedia} from "./media.mjs";
 const no=code=>({ok:false,code}),max=12*1024*1024,chunk=65536;
 const hex=b=>Array.from(b,x=>x.toString(16).padStart(2,"0")).join("");
-function createConnectedMedia({run,uuid,makeURL=(b,mime)=>URL.createObjectURL(new Blob([b],{type:mime})),revokeURL=u=>URL.revokeObjectURL(u)}){
- const known=new Map(),cache=new Map(),urls=new Map(),published=new Set();let epoch=0;
- function clear(){epoch++;for(const u of urls.values())revokeURL(u);known.clear();cache.clear();urls.clear();published.clear()}
- function evict(id){if(urls.has(id))revokeURL(urls.get(id));urls.delete(id);cache.delete(id);known.delete(id);published.delete(id)}
+function createConnectedMedia({run,uuid,makeURL=(b,mime)=>URL.createObjectURL(new Blob([b],{type:mime})),revokeURL=u=>URL.revokeObjectURL(u),cacheLimit=24*1024*1024}){
+ const known=new Map(),cache=new Map(),urls=new Map(),published=new Set();let epoch=0,cachedBytes=0;
+ if(!Number.isSafeInteger(cacheLimit)||cacheLimit<max)throw Error("INVALID_CACHE_LIMIT");
+ function dropBytes(id){const b=cache.get(id);if(b)cachedBytes-=b.length;if(urls.has(id))revokeURL(urls.get(id));urls.delete(id);cache.delete(id)}
+ function touch(id){const b=cache.get(id);if(b){cache.delete(id);cache.set(id,b)}return b}
+ function clear(){epoch++;for(const u of urls.values())revokeURL(u);known.clear();cache.clear();urls.clear();published.clear();cachedBytes=0}
+ function evict(id){dropBytes(id);known.delete(id);published.delete(id)}
  function install(rows){for(const m of rows){known.set(m.id,m);published.add(m.id)}}
  function reconcile(rows){const visible=new Set(rows.map(m=>m.id));for(const id of published)if(!visible.has(id))evict(id);install(rows)}
  function get(id){const m=known.get(id);return m?{...m}:null}
- function url(id){return urls.get(id)||null}
- function bytes(id){const b=cache.get(id);return b?new Uint8Array(b):null}
- function remember(m,b){if(!m||!Number.isSafeInteger(m.size)||m.size!==b.length||m.size<1||m.size>max)throw Error("INVALID_MEDIA");if(urls.has(m.id))revokeURL(urls.get(m.id));known.set(m.id,m);cache.set(m.id,b);urls.set(m.id,makeURL(b,m.mime))}
+ function url(id){touch(id);return urls.get(id)||null}
+ function bytes(id){const b=touch(id);return b?new Uint8Array(b):null}
+ function remember(m,b){if(!m||!Number.isSafeInteger(m.size)||m.size!==b.length||m.size<1||m.size>max)throw Error("INVALID_MEDIA");dropBytes(m.id);while(cachedBytes+b.length>cacheLimit&&cache.size)dropBytes(cache.keys().next().value);known.set(m.id,m);cache.set(m.id,b);cachedBytes+=b.length;urls.set(m.id,makeURL(b,m.mime))}
  async function add(file,{imageOnly=false,stableUploadId=null}={}){
   const e=epoch;
   if(!file||!Number.isSafeInteger(file.size)||file.size<1||file.size>max||typeof file.arrayBuffer!=="function")return no("FILE_SIZE");
@@ -41,9 +44,12 @@ function createConnectedMedia({run,uuid,makeURL=(b,mime)=>URL.createObjectURL(ne
   return run(async call=>{
    const info=await call("media.info",{id});if(!info.ok){evict(id);return info}
    const m=info.data;if(m.id!==id||!Number.isSafeInteger(m.size)||m.size<1||m.size>max)return no("INVALID_MEDIA");
-   const b=new Uint8Array(m.size);
-   for(let offset=0;offset<b.length;offset+=chunk){const n=Math.min(chunk,b.length-offset),z=await call("media.read",{id,offset,length:n});if(!z.ok)return z;const p=z.data;if(p.id!==id||p.offset!==offset||typeof p.hex!=="string"||p.hex.length!==2*n||!/^[0-9a-f]+$/.test(p.hex)||p.eof!==(offset+n===b.length))return no("INVALID_MEDIA");for(let i=0;i<n;i++)b[offset+i]=parseInt(p.hex.slice(2*i,2*i+2),16)}
-   const t=detectMedia(b,m.mime);if(!t||t.mime!==m.mime||t.ext!==m.ext||e!==epoch)return no("INVALID_MEDIA");remember(m,b);published.add(id);return info;
+   const b=new Uint8Array(m.size),readChunk=m.readChunkLimit===131072?131072:chunk;
+   if(m.readChunkLimit!==undefined&&(!/^[a-f0-9]{64}$/.test(m.sha256??"")))return no("INVALID_MEDIA");
+   for(let offset=0;offset<b.length;offset+=readChunk){const n=Math.min(readChunk,b.length-offset),z=await call("media.read",{id,offset,length:n});if(!z.ok)return z;const p=z.data;if(p.id!==id||p.offset!==offset||typeof p.hex!=="string"||p.hex.length!==2*n||!/^[0-9a-f]+$/.test(p.hex)||p.eof!==(offset+n===b.length))return no("INVALID_MEDIA");for(let i=0;i<n;i++)b[offset+i]=parseInt(p.hex.slice(2*i,2*i+2),16)}
+   const t=detectMedia(b,m.mime);if(!t||t.mime!==m.mime||t.ext!==m.ext||e!==epoch)return no("INVALID_MEDIA");
+   if(m.sha256!==undefined){if(!/^[a-f0-9]{64}$/.test(m.sha256)||!globalThis.crypto?.subtle)return no("INVALID_MEDIA");const h=hex(new Uint8Array(await crypto.subtle.digest("SHA-256",b)));if(h!==m.sha256||e!==epoch)return no("INTEGRITY_ERROR")}
+   remember(m,b);published.add(id);return info;
   });
  }
  async function info(id){return run(async call=>{const r=await call("media.info",{id});if(r.ok)install([r.data]);return r})}

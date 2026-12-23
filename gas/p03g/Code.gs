@@ -139,12 +139,17 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
  function mediaMetadata(m){
   if(!exact(m,["id","name","mime","ext","size","sha256","chunks"])||!id(m.id)||!m.id.startsWith("local-")||!goodName(m.name)||!gen(m.size)||m.size<1||m.size>maxFile||!digest(m.sha256)||!Array.isArray(m.chunks)||m.chunks.length!==Math.ceil(m.size/chunkBytes)||!Object.hasOwn({"image/png":"png","image/jpeg":"jpg","image/gif":"gif","image/heic":"heic","image/heif":"heif","image/avif":"avif","application/pdf":"pdf","video/mp4":"mp4","video/quicktime":"mov","audio/mp4":"m4a"},m.mime)||({"image/png":"png","image/jpeg":"jpg","image/gif":"gif","image/heic":"heic","image/heif":"heif","image/avif":"avif","application/pdf":"pdf","video/mp4":"mp4","video/quicktime":"mov","audio/mp4":"m4a"})[m.mime]!==m.ext)throw Error("INTEGRITY_ERROR");
   for(const ref of m.chunks)checkRef(ref);
-  return {id:m.id,name:m.name,mime:m.mime,ext:m.ext,size:m.size};
+  return {id:m.id,name:m.name,mime:m.mime,ext:m.ext,size:m.size,sha256:m.sha256};
+ }
+ function readPiece(m,index){
+  const offset=index*chunkBytes,ref=m.chunks[index],c=JSON.parse(read(ref));
+  if(!exact(c,["id","offset","hex"])||c.id!==m.id||c.offset!==offset)throw Error("INTEGRITY_ERROR");
+  const b=fromHex(c.hex);if(b.length!==Math.min(chunkBytes,m.size-offset))throw Error("INTEGRITY_ERROR");return b;
  }
  function readMedia(m){
   mediaMetadata(m);
   const bytes=new Uint8Array(m.size);let offset=0;
-  for(const ref of m.chunks){const c=JSON.parse(read(ref));if(!exact(c,["id","offset","hex"])||c.id!==m.id||c.offset!==offset)throw Error("INTEGRITY_ERROR");const b=fromHex(c.hex);if(b.length!==Math.min(chunkBytes,m.size-offset))throw Error("INTEGRITY_ERROR");bytes.set(b,offset);offset+=b.length}
+  for(let index=0;index<m.chunks.length;index++){const b=readPiece(m,index);bytes.set(b,offset);offset+=b.length}
   const x={id:m.id,name:m.name,mime:m.mime,ext:m.ext,bytes},meta=inspectMedia(x);if(offset!==m.size||meta.sha256!==m.sha256)throw Error("INTEGRITY_ERROR");return x
  }
  function collect(s,old=[],lookup=resolveMedia){
@@ -183,9 +188,19 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
  // Default full verification is retained for backup, restore and owner integrity checks.
  function readCurrent({metadataOnly=false}={}){return locked(()=>{const {mediaIndex,parts,...data}=load(metadataOnly);return ok(data)})}
  function readOriginal(id,expectedGeneration){return locked(()=>{const s=load(true);if(s.generation!==expectedGeneration)return no("STALE_GENERATION");const m=s.mediaIndex.find(x=>x.id===id);return m?ok(readMedia(m)):no("NOT_FOUND")})}
+ // Each range is verified by its immutable, hash-checked piece reference.
+ // Complete-original SHA-256 is separately checked by the recipient; full
+ // owner/backup reads continue to verify every byte as before.
+ function readOriginalRange(id,expectedGeneration,offset,length){return locked(()=>{
+  const s=load(true);if(s.generation!==expectedGeneration)return no("STALE_GENERATION");const m=s.mediaIndex.find(x=>x.id===id);if(!m)return no("NOT_FOUND");
+  if(!gen(offset)||!gen(length)||length<1||length>131072||offset>=m.size)return no("VALIDATION_ERROR");
+  const end=Math.min(m.size,offset+length),bytes=new Uint8Array(end-offset);let at=offset;
+  while(at<end){const i=Math.floor(at/chunkBytes),b=readPiece(m,i),start=at%chunkBytes,n=Math.min(b.length-start,end-at);if(n<1)throw Error("INTEGRITY_ERROR");bytes.set(b.subarray(start,start+n),at-offset);at+=n}
+  return ok({bytes});
+ })}
  // Called only with trusted model-generated state, not a client-supplied snapshot.
  function commit(s,expectedGeneration,lookup=resolveMedia){return locked(()=>{const old=load(deferMedia);if(!gen(expectedGeneration)||old.generation!==expectedGeneration)return no("STALE_GENERATION");if(old.snapshot.drafts&&!s.drafts)s={...s,drafts:old.snapshot.drafts};if(s.drafts&&s.drafts.generation<(old.snapshot.drafts||emptyDrafts()).generation)return no("STALE_GENERATION");for(const k of kinds)if(s[k].generation<old.snapshot[k].generation)return no("STALE_GENERATION");if(JSON.stringify(s)===JSON.stringify(old.snapshot))return ok({generation:old.generation});return publish(s,old.generation+1,old,lookup)})}
- return {initialize,readCurrent,readOriginal,commit};
+ return {initialize,readCurrent,readOriginal,readOriginalRange,commit};
 }
 
 return {validateSnapshot,createSnapshotJournal};
@@ -264,9 +279,9 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
       // Only committed originals can be read across the two household accounts.
       if(!exact(p,r.action==="media.info"?["id"]:["id","offset","length"]))return no("VALIDATION_ERROR");
       const x=allowed(p.id)?committed.get(p.id):null;if(!x)return no("NOT_FOUND");
-      if(r.action==="media.info")return ok(meta(x));
-      const size=x.size??x.bytes.length;if(!revision(p.offset)||!Number.isInteger(p.length)||p.length<1||p.length>chunkLimit||p.offset>=size)return no("VALIDATION_ERROR");
-      const original=deferMedia?journal.readOriginal(x.id,generation):ok(x);if(!original.ok)return original;const bytes=original.data.bytes,end=Math.min(size,p.offset+p.length);return ok({id:x.id,offset:p.offset,hex:hex(bytes.subarray(p.offset,end)),eof:end===size});
+      if(r.action==="media.info")return ok({...meta(x),...(deferMedia&&x.sha256?{sha256:x.sha256,readChunkLimit:131072}:{})});
+      const size=x.size??x.bytes.length;if(!revision(p.offset)||!Number.isInteger(p.length)||p.length<1||p.length>(deferMedia?131072:chunkLimit)||p.offset>=size)return no("VALIDATION_ERROR");
+      const end=Math.min(size,p.offset+p.length);if(deferMedia){const r=journal.readOriginalRange(x.id,generation,p.offset,p.length);if(!r.ok)return r;return ok({id:x.id,offset:p.offset,hex:hex(r.data.bytes),eof:end===size})}return ok({id:x.id,offset:p.offset,hex:hex(x.bytes.subarray(p.offset,end)),eof:end===size});
      }
      const m=ownPending(p.id);if(!m)return no("NOT_FOUND");
      if(r.action==="media.discard"){if(!exact(p,["id"]))return no("VALIDATION_ERROR");pending.delete(p.id);persist();return ok({id:p.id})}

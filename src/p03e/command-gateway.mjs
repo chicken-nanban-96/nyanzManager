@@ -69,9 +69,9 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
       // Only committed originals can be read across the two household accounts.
       if(!exact(p,r.action==="media.info"?["id"]:["id","offset","length"]))return no("VALIDATION_ERROR");
       const x=allowed(p.id)?committed.get(p.id):null;if(!x)return no("NOT_FOUND");
-      if(r.action==="media.info")return ok(meta(x));
-      const size=x.size??x.bytes.length;if(!revision(p.offset)||!Number.isInteger(p.length)||p.length<1||p.length>chunkLimit||p.offset>=size)return no("VALIDATION_ERROR");
-      const original=deferMedia?journal.readOriginal(x.id,generation):ok(x);if(!original.ok)return original;const bytes=original.data.bytes,end=Math.min(size,p.offset+p.length);return ok({id:x.id,offset:p.offset,hex:hex(bytes.subarray(p.offset,end)),eof:end===size});
+      if(r.action==="media.info")return ok({...meta(x),...(deferMedia&&x.sha256?{sha256:x.sha256,readChunkLimit:131072}:{})});
+      const size=x.size??x.bytes.length;if(!revision(p.offset)||!Number.isInteger(p.length)||p.length<1||p.length>(deferMedia?131072:chunkLimit)||p.offset>=size)return no("VALIDATION_ERROR");
+      const end=Math.min(size,p.offset+p.length);if(deferMedia){const r=journal.readOriginalRange(x.id,generation,p.offset,p.length);if(!r.ok)return r;return ok({id:x.id,offset:p.offset,hex:hex(r.data.bytes),eof:end===size})}return ok({id:x.id,offset:p.offset,hex:hex(x.bytes.subarray(p.offset,end)),eof:end===size});
      }
      const m=ownPending(p.id);if(!m)return no("NOT_FOUND");
      if(r.action==="media.discard"){if(!exact(p,["id"]))return no("VALIDATION_ERROR");pending.delete(p.id);persist();return ok({id:p.id})}
