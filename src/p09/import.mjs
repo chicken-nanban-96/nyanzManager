@@ -65,10 +65,10 @@ function planVisitBlock(raw,date,aliases){
  for(const [name,id] of Object.entries(aliases)){if(!ident(id)||!name)continue;for(const alias of catAliases(name)){if(!alias)continue;const key=alias.normalize("NFKC");if(!names.has(key))names.set(key,new Set());names.get(key).add(id)}}
  const rows=new Map(),commonRanges=[];let current=null,offset=0;
  const add=(ranges,start,end)=>{const prev=ranges.at(-1);if(prev&&prev.end===start)prev.end=end;else ranges.push({start,end})};
- const regular={"爪切り":"爪切り","爪きり":"爪切り","肛門腺":"肛門腺絞り","肛門腺絞り":"肛門腺絞り","肛門腺しぼり":"肛門腺絞り","耳掃除":"耳掃除","耳そうじ":"耳掃除","歯磨き":"歯磨き","歯みがき":"歯磨き"};
+ const regular={"爪切り":"爪切り","爪きり":"爪切り","肛門腺":"肛門腺絞り","肛門腺絞り":"肛門腺絞り","肛門腺しぼり":"肛門腺絞り","肛門腺搾り":"肛門腺絞り","耳掃除":"耳掃除","耳そうじ":"耳掃除","歯磨き":"歯磨き","歯みがき":"歯磨き"};
  for(const line of raw.match(/[^\n]*\n|[^\n]+$/g)||[]){
-  const v=line.trim().normalize("NFKC"),indented=/^[ \t　]/.test(line),idSet=!indented?names.get(v.replace(/[：:]$/,"")):null;
-  if(idSet?.size===1){const catId=[...idSet][0];if(!rows.has(catId))rows.set(catId,{catId,ranges:[],weights:new Set(),regular:new Set()});current=rows.get(catId)}
+  const v=line.trim().normalize("NFKC"),indented=/^[ \t　]/.test(line),inline=!indented?v.match(/^(.+?)[ \t]+(\d+(?:\.\d{1,3})?)\s*kg$/i):null,idSet=!indented?names.get(inline?inline[1].trim():v.replace(/[：:]$/,"")):null;
+  if(idSet?.size===1){const catId=[...idSet][0];if(!rows.has(catId))rows.set(catId,{catId,ranges:[],weights:new Set(),regular:new Set()});current=rows.get(catId);if(inline&&Number(inline[2])>0)current.weights.add(Math.round(Number(inline[2])*1000))}
   else if(v&&!indented)current=null;
   add(current?current.ranges:commonRanges,offset,offset+line.length);
   if(current&&indented){
@@ -162,7 +162,7 @@ function scanMarkdown({sourcePath,raw,inventory,excludedRanges=[],aliases={},sou
   // Preserve every character, including CRLF, spaces, blank lines and trailing text.
   const lines=segment.match(/[^\n]*\n|[^\n]+$/g)||[];
   const rootCategory=sourceCategory(sourceTitle),catalog=rootCategory?.kind==="medicineCatalog",hasVisitHeading=visitSource&&visitHeading.test(raw);
-  let category=visitSource&&!hasVisitHeading?{kind:"visit",name:sourceTitle}:rootCategory,visitSection=category?.kind==="visit",offset=span.start,start=offset,date=null,chunk="",concernBoundary=false;
+  let category=visitSource&&!hasVisitHeading?{kind:"visit",name:sourceTitle}:rootCategory,visitSection=category?.kind==="visit",visitParent=visitSection?category:null,visitAside=false,offset=span.start,start=offset,date=null,chunk="",concernBoundary=false;
   function flush(){if(!chunk.length)return;
    const catIds=Object.entries(aliases).filter(([name,id])=>name&&ident(id)&&chunk.includes(name)).map(([,id])=>id);
    const weights=[...chunk.matchAll(/(\d+(?:\.\d{1,3})?)\s*(?:kg|㎏)/gi)].map(m=>({grams:Math.round(Number(m[1])*1000),offset:start+m.index,original:m[0]})).filter(x=>Number.isSafeInteger(x.grams)&&x.grams>0);
@@ -188,17 +188,20 @@ function scanMarkdown({sourcePath,raw,inventory,excludedRanges=[],aliases={},sou
     if(concernBoundary&&concernLine(line)){flush();start=offset;date=null}
     if(/^-{3,}$/.test(line.trim())&&chunk.split(/\r?\n/).some(concernLine))concernBoundary=true;
    }
-   const schedule=["appointment","examinationPlan"].includes(category?.kind),d=schedule?scheduleDate(line):(category?.kind==="examination"?examinationDate(line):null)||dateCandidate(line,visitSection||category?.kind==="examination");
+   const schedule=["appointment","examinationPlan"].includes(category?.kind),d=schedule?scheduleDate(line):(category?.kind==="examination"?examinationDate(line):null)||dateCandidate(line,visitSection||visitAside||category?.kind==="examination");
    const heading=line.match(/^(#{1,6})[ \t　]+([^\r\n]*)/),label=heading?cleanHeading(heading[2]):"",section=heading&&sourceCategory(label);
    // The drug catalog has explicitly marked individual drug headings, not dosage schedule entries.
    const drug=catalog&&heading&&/^#{2,6}$/.test(heading[1])&&/^[\s⚫●\uFE0E\uFE0F]+/u.test(heading[2])&&label?{kind:"medicine",name:label}:null;
-   if(d){flush();start=offset;date=d}
+   if(d){flush();start=offset;date=d;if(visitAside&&visitParent){category=visitParent;visitSection=true;visitAside=false}}
+   else if(heading&&visitParent&&heading[1].length>=3&&(visitAside||label==="費用目安")){
+    if(!visitAside){flush();start=offset;date=null;category={kind:"note",name:"費用目安"};visitSection=false;visitAside=true}
+   }
    else if(heading&&(drug||section||visitSource&&heading[1].length<=2||catalog&&label)){
     flush();start=offset;date=null;
     if(drug)category=drug;
     else if(section)category=section;
     else if(visitSource||catalog)category=null;
-    visitSection=category?.kind==="visit";
+    visitSection=category?.kind==="visit";visitParent=visitSection?category:null;visitAside=false;
    }
    chunk+=line;offset+=line.length
   }flush();
