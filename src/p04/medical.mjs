@@ -33,7 +33,7 @@ function createMedical({uuid=()=>crypto.randomUUID(),now=()=>new Date().toISOStr
   if(p&&Object.hasOwn(p,"importSource")){if(old||!["examination","concern","medicine","appointment","examinationPlan"].includes(t)||!sourceOK(p.importSource))return null;p={...p};delete p.importSource}
   let period=old?.importPeriod??null;if(p&&Object.hasOwn(p,"importPeriod")){if(old||t!=="examination"||!source||!exact(p.importPeriod,["start","end"])||!date(p.importPeriod.start)||!date(p.importPeriod.end)||p.importPeriod.start>p.importPeriod.end)return null;period=clone(p.importPeriod);p={...p};delete p.importPeriod}
   if(["medicine","examinationType","appointmentPurpose"].includes(t)){
-   if(!exact(p,["name","memo"])||!required(p.name)||!(t==="medicine"&&source?bodyOK(p.memo):str(p.memo)))return null;
+   if(!exact(p,["name","memo"])||!required(p.name)||!(t==="medicine"?bodyOK(p.memo):str(p.memo))||t==="medicine"&&old?.attachments?.length&&typeof p.memo==="string")return null;
    return {name:p.name.trim(),memo:rich(p.memo),rank:old?.rank??s.records[t].length,attachments:uses(p.memo),...imported};
   }
   if(t==="benefitUse"){

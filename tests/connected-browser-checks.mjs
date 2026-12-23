@@ -164,6 +164,24 @@ try{
   await h.click('[data-action="edit"]');await h.ready("!!document.querySelector('[data-rich=memo] .plain-file')");await h.set('[data-rich="memo"] textarea',"受付の資料・追記");await h.click('#edit-form button[type=submit]');await h.ready("!document.querySelector('#edit-form')&&document.querySelector('#view').textContent.includes('受付の資料・追記')&&document.querySelector('#view').textContent.includes('hospital-fixture.pdf')");assert.deepEqual([...g.errors,...h.errors],[]);
  });
 
+ await test("表示テーマの保存前プレビューと利用者別保存",async()=>{
+  const g=await tab(debug);await g.role("admin");await g.click('[data-action="go"][data-value="menu"]');await g.click('[data-action="go"][data-value="settings"]');
+  const previous=await g.evaluate("document.body.dataset.palette");await g.set('#settings-form [name=appearanceTheme]',"simple");
+  await g.evaluate("document.querySelector('#settings-form [name=appearanceTheme]').dispatchEvent(new Event('change',{bubbles:true}))");
+  await g.ready("document.querySelector('#appearance-preview').dataset.palette==='simple'");assert.equal(await g.evaluate("document.body.dataset.palette"),previous);
+  await g.click('#settings-form button[type=submit]');await g.ready("document.body.dataset.palette==='simple'&&document.querySelector('#notice').textContent.includes('個人設定を更新しました')");
+  const h=await tab(debug);await h.role("member");assert.notEqual(await h.evaluate("document.body.dataset.palette"),"simple");assert.deepEqual([...g.errors,...h.errors],[]);
+ });
+ await test("お薬に原本と文字色・リンクを保存し別利用者の一覧から開く",async()=>{
+  const g=await tab(debug);await g.role("admin");await g.click('[data-action="go"][data-value="menu"]');await g.click('[data-action="go"][data-value="medicine"]');
+  await g.click('[data-action="new"][data-value="medicine"]');await g.set('#edit-form [name=name]',"架空薬・添付試験");await g.set('[data-rich=body] textarea',"架空説明");
+  await g.evaluate("(()=>{const root=document.querySelector('[data-rich=body]');root.querySelector('[data-color-enabled]').checked=true;root.querySelector('[data-rich-color]').value='#123456';root.querySelector('[data-rich-link]').value='https://example.invalid/medicine';const e=root.querySelector('input[type=file]');const dt=new DataTransfer();dt.items.add(new File(['%PDF-1.4\\n% synthetic\\n%%EOF'],'medicine-fixture.pdf',{type:'application/pdf'}));e.files=dt.files;e.dispatchEvent(new Event('change',{bubbles:true}));return true})()");
+  await g.ready("!!document.querySelector('[data-rich=body] [data-file-mode]')&&!document.querySelector('[data-rich=body] input[type=file]').disabled");await g.click('#edit-form button[type=submit]');await g.ready("!document.querySelector('#edit-form')&&document.querySelector('#view').textContent.includes('medicine-fixture.pdf')");
+  assert.equal(await g.evaluate("document.querySelector('.rich-view a').getAttribute('href')"),"https://example.invalid/medicine");assert.equal(await g.evaluate("document.querySelector('.rich-view [style*=color]').style.color"),"rgb(18, 52, 86)");
+  const h=await tab(debug);await h.role("member");await h.click('[data-action="go"][data-value="menu"]');await h.click('[data-action="go"][data-value="attachments"]');
+  await h.ready("document.querySelector('#view').textContent.includes('medicine-fixture.pdf')");const target=await g.evaluate("document.querySelector('[data-action=edit]').dataset.value");await h.click('[data-action="detail"][data-value="'+target+'"]');
+  await h.ready("document.querySelector('#view').textContent.includes('架空薬・添付試験')&&document.querySelector('#view').textContent.includes('medicine-fixture.pdf')");await h.click('[data-action=edit]');assert.equal(await h.evaluate("document.querySelector('[data-rich-color]').value"),"#123456");assert.equal(await h.evaluate("document.querySelector('[data-rich-link]').value"),"https://example.invalid/medicine");assert.deepEqual([...g.errors,...h.errors],[]);
+ });
  await test("利用者プロフィールの保存と個人設定の分離",async()=>{
   const g=await tab(debug);await g.role("admin");await g.click('[data-action="go"][data-value="menu"]');await g.click('[data-action="go"][data-value="settings"]');
   await g.set('#user-profile-form [name=displayName]',"架空の別名");await g.set('#user-profile-form [name=avatarKind]',"emoji");await g.set('#user-profile-form [name=avatarEmoji]',"🐾");await g.click('#user-profile-form button[type=submit]');

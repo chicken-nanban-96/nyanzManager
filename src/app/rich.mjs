@@ -12,14 +12,14 @@ const richCodec=createRichCodec(id=>mediaStore.get(id));
 function editableDoc(value,attachments=[],lookup=null){
  const doc=typeof value==="string"?fromText(value):value??fromText("");
  const packet={value:doc,attachments};if(!(lookup?createRichCodec(lookup).validate(packet):validate(packet)))throw Error("未対応の本文形式");
- // This first editor supports paragraph/text/attachment nodes and the four basic marks only.
- if(doc.doc.content.some(p=>p.type!=="paragraph"||p.attrs||p.content.some(n=>!["text","attachment"].includes(n.type)||n.marks?.some(m=>!marks.includes(m.type)))))throw Error("この本文は現在の編集機能では編集できません");
+ // Paragraph-based editor accepts the four basic marks, color, highlight and links.
+ if(doc.doc.content.some(p=>p.type!=="paragraph"||p.attrs||p.content.some(n=>!["text","attachment"].includes(n.type)||n.marks?.some(m=>![...marks,"textStyle","highlight","link"].includes(m.type)))))throw Error("この本文は現在の編集機能では編集できません");
  return copy(packet)
 }
 function packetFromRows(rows,uuid,lookup=null){
  const attachments=[],content=[];
  for(const p of rows){const nodes=[];for(const n of p.nodes){
- if(n.kind==="text"){if(n.text)nodes.push({type:"text",text:n.text,...(n.marks.length?{marks:n.marks.map(type=>({type}))}:{})})}
+ if(n.kind==="text"){const style=[...n.marks.map(type=>({type})),...(n.extraMarks||[])];if(n.text)nodes.push({type:"text",text:n.text,...(style.length?{marks:style}:{})})}
  else {const id=n.id||uuid();attachments.push({id,attachmentId:n.attachmentId,placement:"inline",displayMode:n.displayMode||"card",previewSize:n.previewSize||"medium",displayName:n.displayName||fixtureName(n.attachmentId),...(n.description?{description:n.description}:{})});nodes.push({type:"attachment",attrs:{useId:id}})}
  }content.push({type:"paragraph",content:nodes})}
  const packet={value:{editorSchemaVersion:1,doc:{type:"doc",content}},attachments};
