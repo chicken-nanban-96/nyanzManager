@@ -12,16 +12,27 @@ const richCodec=createRichCodec(id=>mediaStore.get(id));
 function editableDoc(value,attachments=[],lookup=null){
  const doc=typeof value==="string"?fromText(value):value??fromText("");
  const packet={value:doc,attachments};if(!(lookup?createRichCodec(lookup).validate(packet):validate(packet)))throw Error("未対応の本文形式");
- // Paragraph-based editor accepts the four basic marks, color, highlight and links.
- if(doc.doc.content.some(p=>p.type!=="paragraph"||p.attrs||p.content.some(n=>!["text","attachment"].includes(n.type)||n.marks?.some(m=>![...marks,"textStyle","highlight","link"].includes(m.type)))))throw Error("この本文は現在の編集機能では編集できません");
  return copy(packet)
 }
 function packetFromRows(rows,uuid,lookup=null){
  const attachments=[],content=[];
- for(const p of rows){const nodes=[];for(const n of p.nodes){
- if(n.kind==="text"){const style=[...n.marks.map(type=>({type})),...(n.extraMarks||[])];if(n.text)nodes.push({type:"text",text:n.text,...(style.length?{marks:style}:{})})}
- else {const id=n.id||uuid();attachments.push({id,attachmentId:n.attachmentId,placement:"inline",displayMode:n.displayMode||"card",previewSize:n.previewSize||"medium",displayName:n.displayName||fixtureName(n.attachmentId),...(n.description?{description:n.description}:{})});nodes.push({type:"attachment",attrs:{useId:id}})}
- }content.push({type:"paragraph",content:nodes})}
+ function attachment(n,placement){
+  const id=n.id||uuid();attachments.push({id,attachmentId:n.attachmentId,placement,displayMode:n.displayMode||"card",previewSize:n.previewSize||"medium",displayName:n.displayName||fixtureName(n.attachmentId),...(n.description?{description:n.description}:{}),...(placement==="standalone"?{rank:attachments.filter(a=>a.placement==="standalone").length}:{})});
+  return {type:"attachment",attrs:{useId:id}}
+ }
+ function block(p){
+  if(["bulletList","orderedList","taskList"].includes(p.type)){
+   return {type:p.type,...(p.type==="orderedList"?{attrs:{start:p.start??1}}:{}),content:p.items.map(i=>({type:p.type==="taskList"?"taskItem":"listItem",...(p.type==="taskList"?{attrs:{checked:!!i.checked}}:{}),content:i.blocks.map(block)}))}
+  }
+  const nodes=[];for(const n of p.nodes){
+   if(n.kind==="text"){const style=[...n.marks.map(type=>({type})),...(n.extraMarks||[])];if(n.text)nodes.push({type:"text",text:n.text,...(style.length?{marks:style}:{})})}
+   else if(n.kind==="hardBreak")nodes.push({type:"hardBreak"});
+   else if(n.kind==="attachment")nodes.push(attachment(n,"inline"));
+   else throw Error("未対応の本文要素");
+  }
+  return p.type==="heading"?{type:"heading",attrs:{level:p.level},content:nodes}:{type:"paragraph",...(p.indent!==undefined?{attrs:{indent:p.indent}}:{}),content:nodes}
+ }
+ for(const p of rows){if(p.type==="standalone"){for(const n of p.nodes)attachment(n,"standalone")}else content.push(block(p))}
  const packet={value:{editorSchemaVersion:1,doc:{type:"doc",content}},attachments};
  if(!(lookup?createRichCodec(lookup).validate(packet):validate(packet)))throw Error("本文または資料の入力内容を確認してください");
  return packet
