@@ -161,6 +161,31 @@ function p03gRestoreStep_(d){
  }catch{return {ok:false,code:"MAINTENANCE"}}
 }
 function runP03gRestoreStep(){const r=p03gRestoreStep_(p03gLiveDeps_());console.log(JSON.stringify(r));return r}
+// Owner-only bounded inventory. No file is moved or deleted.
+function p03gStorageAudit_(d){
+ const p=d.properties;if(p.get("P03G_ENABLE")!=="SYNTHETIC_ONLY"||p.get("P03G_INIT")!=="COMPLETE")return {ok:false,code:"DISABLED"};
+ try{
+  const port=createDrivePort(d),cfg={mode:"SYNTHETIC_ONLY",hash:d.hash,hashBytes:d.hashBytes,byteSize:d.byteSize,detectMedia:p03gDetectMedia_,...p03gCapacityProfile_(p)};
+  return port.withLock(()=>{
+   const backend={...port,withLock:fn=>fn()},journal=createP03gJournal_({...cfg,backend,compact:true,reuseParts:true,deferMedia:true});
+   const current=journal.referenceInventory();if(!current.ok)return current;
+   const staged=createP03gStage_({...cfg,port:backend}).open().referenceInventory(),listing=port.inventory(1000);
+   if(!listing||!Array.isArray(listing.items)||typeof listing.complete!=="boolean")return {ok:false,code:"INTEGRITY_ERROR"};
+   const live=new Map(current.data.refs.map(r=>[r.key,r])),pending=new Map(staged.refs.map(r=>[r.key,r])),seen=new Set(),present=new Set(),categories=Object.fromEntries(["current","staging","thumbnails","olderCandidates","other"].map(k=>[k,{count:0,bytes:0}]));
+   for(const f of listing.items){
+    if(!f||typeof f.id!=="string"||seen.has(f.id)||typeof f.name!=="string"||!Number.isSafeInteger(f.bytes)||f.bytes<0||typeof f.trashed!=="boolean")return {ok:false,code:"INTEGRITY_ERROR"};
+    seen.add(f.id);if(f.trashed)continue;present.add(f.id);
+    const ref=live.get(f.id)??pending.get(f.id);if(ref&&ref.bytes!==f.bytes)return {ok:false,code:"INTEGRITY_ERROR"};
+    const kind=live.has(f.id)?"current":pending.has(f.id)?"staging":/^p03g-thumb-[a-f0-9]{64}\.json$/.test(f.name)?"thumbnails":/^p03g-[A-Za-z0-9_-]+\.json$/.test(f.name)?"olderCandidates":"other";
+    categories[kind].count++;categories[kind].bytes+=f.bytes;
+   }
+   const missingReferenced=listing.complete?[...new Set([...live.keys(),...pending.keys()])].filter(id=>!present.has(id)).length:null;
+   const result={at:d.nowMs(),generation:current.data.generation,stageGeneration:staged.generation,complete:listing.complete,missingReferenced,categories};
+   p.set("P03G_STORAGE_AUDIT",JSON.stringify(result));return {ok:true,code:"OK",data:result};
+  })
+ }catch(e){return {ok:false,code:e.message==="NOT_IMPLEMENTED"?"NOT_IMPLEMENTED":"MAINTENANCE"}}
+}
+function runP03gStorageAudit(){const r=p03gStorageAudit_(p03gLiveDeps_());console.log(JSON.stringify(r));return r}
 function p03gJson_(s){return ContentService.createTextOutput(s).setMimeType(ContentService.MimeType.JSON)}
 function doGet(){return p03gJson_(JSON.stringify({apiVersion:1,ok:false,code:"P03G_SYNTHETIC_ONLY"}))}
 // No public timing endpoint. Fixed metrics only, temporary cache, successful operations only.

@@ -184,7 +184,7 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
   }
   if(!plain(s)||m.chunkBytes!==chunkBytes||!Array.isArray(mediaIndex)||mediaIndex.length>maxCount||mediaIndex.some(x=>!gen(x?.size))||mediaIndex.reduce((n,x)=>n+x.size,0)>maxTotal)throw Error("INTEGRITY_ERROR");
   const ids=mediaRefs(s),seen=new Set();for(const x of mediaIndex){if(!ids.has(x.id)||seen.has(x.id))throw Error("INTEGRITY_ERROR");seen.add(x.id)}if(seen.size!==ids.size)throw Error("MEDIA_NOT_CONNECTED");
-  validateSnapshot(s,seen);if(!metadataOnly&&mediaIndex.reduce((n,x)=>n+x.size,0)>fullReadLimit)throw Error("SIZE_LIMIT");const media=mediaIndex.map(metadataOnly?mediaMetadata:readMedia);return {generation:h.generation,snapshot:s,media,mediaIndex,parts,segmentedParts};
+  validateSnapshot(s,seen);if(!metadataOnly&&mediaIndex.reduce((n,x)=>n+x.size,0)>fullReadLimit)throw Error("SIZE_LIMIT");const media=mediaIndex.map(metadataOnly?mediaMetadata:readMedia);return {generation:h.generation,snapshot:s,media,mediaIndex,parts,segmentedParts,manifestRef:h.manifest,mediaIndexSegments:m.schemaVersion===6?m.mediaIndex.segments:[]};
  }
  function locked(fn){try{return backend.withLock(fn)}catch(e){return no(code(e))}}
  function publish(s,generation,old=null,lookup=resolveMedia){const media=collect(s,old?.mediaIndex||[],lookup).map(x=>x.existing||putMedia(x.m));return publishIndex(s,generation,old,media)}
@@ -245,7 +245,12 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
   })
  }
  // Default full verification is retained for backup, restore and owner integrity checks.
- function readCurrent({metadataOnly=false}={}){return locked(()=>{const {mediaIndex,parts,segmentedParts,...data}=load(metadataOnly);return ok(data)})}
+ function readCurrent({metadataOnly=false}={}){return locked(()=>{const {mediaIndex,parts,segmentedParts,manifestRef,mediaIndexSegments,...data}=load(metadataOnly);return ok(data)})}
+ function referenceInventory(){return locked(()=>{
+  const s=load(true),refs=[s.manifestRef,...Object.values(s.parts),...Object.values(s.segmentedParts||{}).flatMap(x=>x.segments),...s.mediaIndexSegments,...s.mediaIndex.flatMap(x=>x.chunks)],byKey=new Map();
+  for(const r of refs){checkRef(r);const old=byKey.get(r.key);if(old&&JSON.stringify(old)!==JSON.stringify(r))throw Error("INTEGRITY_ERROR");byKey.set(r.key,r)}
+  return ok({generation:s.generation,refs:[...byKey.values()]});
+ })}
  function readOriginal(id,expectedGeneration){return locked(()=>{const s=load(true);if(s.generation!==expectedGeneration)return no("STALE_GENERATION");const m=s.mediaIndex.find(x=>x.id===id);return m?ok(readMedia(m)):no("NOT_FOUND")})}
  // Each range is verified by its immutable, hash-checked piece reference.
  // Complete-original SHA-256 is separately checked by the recipient; full
@@ -259,7 +264,7 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
  })}
  // Called only with trusted model-generated state, not a client-supplied snapshot.
  function commit(s,expectedGeneration,lookup=resolveMedia){return locked(()=>{const old=load(deferMedia);if(!gen(expectedGeneration)||old.generation!==expectedGeneration)return no("STALE_GENERATION");if(old.snapshot.drafts&&!s.drafts)s={...s,drafts:old.snapshot.drafts};if(s.drafts&&s.drafts.generation<(old.snapshot.drafts||emptyDrafts()).generation)return no("STALE_GENERATION");for(const k of kinds)if(s[k].generation<old.snapshot[k].generation)return no("STALE_GENERATION");if(JSON.stringify(s)===JSON.stringify(old.snapshot))return ok({generation:old.generation});return publish(s,old.generation+1,old,lookup)})}
- return {initialize,initializeStep,readCurrent,readOriginal,readOriginalRange,commit,mediaLimits:Object.freeze({maxFile,maxCommittedBytes:maxTotal,maxCommittedCount:maxCount,fullReadLimit})};
+ return {initialize,initializeStep,readCurrent,referenceInventory,readOriginal,readOriginalRange,commit,mediaLimits:Object.freeze({maxFile,maxCommittedBytes:maxTotal,maxCommittedCount:maxCount,fullReadLimit})};
 }
 
 return {validateSnapshot,createSnapshotJournal};
@@ -753,7 +758,8 @@ function createStagingStore({port,mode,hash,byteSize,detectMedia,maxOriginalByte
    try{port.writeStageHead(next)}catch{try{if(JSON.stringify(port.readStageHead())===JSON.stringify(next))return}catch{}fail("OUTCOME_UNKNOWN")}
    if(JSON.stringify(port.readStageHead())!==JSON.stringify(next))fail("OUTCOME_UNKNOWN");
   }
-  return {pending,create,compare,append,save};
+  const referenceInventory=()=>({generation:head?.generation??0,refs:head?[head.manifest,...[...parts.values()].flatMap(p=>p.refs)]:[]});
+  return {pending,create,compare,append,save,referenceInventory};
  }
  return {open};
 }
@@ -2043,7 +2049,10 @@ function createDrivePort({properties,drive,lock,uuid,byteSize,ownerEmail,rootId,
   const name=derivedName(key),f=drive.createJson(root.id,name,value);checkFile(f,f.id);
   if(f.name!==name||readDerived(key)!==value)throw Error("INTEGRITY_ERROR");return value;
  }
- return {withLock,putBlob,getBlob,readHead,writeHead,readAuth,writeAuth,readStageHead,writeStageHead,readDerived,writeDerived};
+ function inventory(limit=1000){
+  requireLock();if(!Number.isSafeInteger(limit)||limit<1||limit>2000||typeof drive.inventory!=="function")throw Error("NOT_IMPLEMENTED");return drive.inventory(root.id,limit);
+ }
+ return {withLock,putBlob,getBlob,readHead,writeHead,readAuth,writeAuth,readStageHead,writeStageHead,readDerived,writeDerived,inventory};
 }
 
 // GAS binding. Run only in a NEW manually configured test project. No doGet/doPost.
@@ -2064,6 +2073,7 @@ function p03gGasDependencies_(){
  folder:id=>meta(folder(id)),
  empty:id=>{const f=folder(id);return !f.getFiles().hasNext()&&!f.getFolders().hasNext()},
  file:id=>fileMeta(file(id)),
+ inventory:(id,limit)=>{const it=folder(id).getFiles(),items=[];while(it.hasNext()&&items.length<limit){const f=it.next();items.push({id:f.getId(),name:f.getName(),bytes:f.getSize(),trashed:f.isTrashed()})}return {items,complete:!it.hasNext()}},
  filesByName:(id,name)=>{const it=folder(id).getFilesByName(name),rows=[];while(it.hasNext()&&rows.length<2){const f=it.next();handles.set(f.getId(),f);rows.push(fileMeta(f))}return rows},
  createJson:(id,name,text)=>{const x=folder(id).createFile(Utilities.newBlob(text,"application/json",name)),m=fileMeta(x);handles.set(m.id,x);return m},
  readText:id=>file(id).getBlob().getDataAsString("UTF-8")
@@ -2075,6 +2085,7 @@ const p03gDirectExchange_=M1.directExchange;
 const createP03gBackup_=M13.createIndependentBackup;
 const createP03gJournal_=M2.createSnapshotJournal;
 const p03gDetectMedia_=M7.detectMedia;
+const createP03gStage_=M4.createStagingStore;
 // P03g separate synthetic-only, live OAuth/HTTP candidate. No production mode.
 // Never deploy before owner review, dedicated root and isolated project.
 const P03G_REDIRECT_="https://chicken-nanban-96.github.io/nyanzManager-test/connected/";
@@ -2238,6 +2249,31 @@ function p03gRestoreStep_(d){
  }catch{return {ok:false,code:"MAINTENANCE"}}
 }
 function runP03gRestoreStep(){const r=p03gRestoreStep_(p03gLiveDeps_());console.log(JSON.stringify(r));return r}
+// Owner-only bounded inventory. No file is moved or deleted.
+function p03gStorageAudit_(d){
+ const p=d.properties;if(p.get("P03G_ENABLE")!=="SYNTHETIC_ONLY"||p.get("P03G_INIT")!=="COMPLETE")return {ok:false,code:"DISABLED"};
+ try{
+  const port=createDrivePort(d),cfg={mode:"SYNTHETIC_ONLY",hash:d.hash,hashBytes:d.hashBytes,byteSize:d.byteSize,detectMedia:p03gDetectMedia_,...p03gCapacityProfile_(p)};
+  return port.withLock(()=>{
+   const backend={...port,withLock:fn=>fn()},journal=createP03gJournal_({...cfg,backend,compact:true,reuseParts:true,deferMedia:true});
+   const current=journal.referenceInventory();if(!current.ok)return current;
+   const staged=createP03gStage_({...cfg,port:backend}).open().referenceInventory(),listing=port.inventory(1000);
+   if(!listing||!Array.isArray(listing.items)||typeof listing.complete!=="boolean")return {ok:false,code:"INTEGRITY_ERROR"};
+   const live=new Map(current.data.refs.map(r=>[r.key,r])),pending=new Map(staged.refs.map(r=>[r.key,r])),seen=new Set(),present=new Set(),categories=Object.fromEntries(["current","staging","thumbnails","olderCandidates","other"].map(k=>[k,{count:0,bytes:0}]));
+   for(const f of listing.items){
+    if(!f||typeof f.id!=="string"||seen.has(f.id)||typeof f.name!=="string"||!Number.isSafeInteger(f.bytes)||f.bytes<0||typeof f.trashed!=="boolean")return {ok:false,code:"INTEGRITY_ERROR"};
+    seen.add(f.id);if(f.trashed)continue;present.add(f.id);
+    const ref=live.get(f.id)??pending.get(f.id);if(ref&&ref.bytes!==f.bytes)return {ok:false,code:"INTEGRITY_ERROR"};
+    const kind=live.has(f.id)?"current":pending.has(f.id)?"staging":/^p03g-thumb-[a-f0-9]{64}\.json$/.test(f.name)?"thumbnails":/^p03g-[A-Za-z0-9_-]+\.json$/.test(f.name)?"olderCandidates":"other";
+    categories[kind].count++;categories[kind].bytes+=f.bytes;
+   }
+   const missingReferenced=listing.complete?[...new Set([...live.keys(),...pending.keys()])].filter(id=>!present.has(id)).length:null;
+   const result={at:d.nowMs(),generation:current.data.generation,stageGeneration:staged.generation,complete:listing.complete,missingReferenced,categories};
+   p.set("P03G_STORAGE_AUDIT",JSON.stringify(result));return {ok:true,code:"OK",data:result};
+  })
+ }catch(e){return {ok:false,code:e.message==="NOT_IMPLEMENTED"?"NOT_IMPLEMENTED":"MAINTENANCE"}}
+}
+function runP03gStorageAudit(){const r=p03gStorageAudit_(p03gLiveDeps_());console.log(JSON.stringify(r));return r}
 function p03gJson_(s){return ContentService.createTextOutput(s).setMimeType(ContentService.MimeType.JSON)}
 function doGet(){return p03gJson_(JSON.stringify({apiVersion:1,ok:false,code:"P03G_SYNTHETIC_ONLY"}))}
 // No public timing endpoint. Fixed metrics only, temporary cache, successful operations only.

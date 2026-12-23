@@ -41,7 +41,10 @@ function createDrivePort({properties,drive,lock,uuid,byteSize,ownerEmail,rootId,
   const name=derivedName(key),f=drive.createJson(root.id,name,value);checkFile(f,f.id);
   if(f.name!==name||readDerived(key)!==value)throw Error("INTEGRITY_ERROR");return value;
  }
- return {withLock,putBlob,getBlob,readHead,writeHead,readAuth,writeAuth,readStageHead,writeStageHead,readDerived,writeDerived};
+ function inventory(limit=1000){
+  requireLock();if(!Number.isSafeInteger(limit)||limit<1||limit>2000||typeof drive.inventory!=="function")throw Error("NOT_IMPLEMENTED");return drive.inventory(root.id,limit);
+ }
+ return {withLock,putBlob,getBlob,readHead,writeHead,readAuth,writeAuth,readStageHead,writeStageHead,readDerived,writeDerived,inventory};
 }
 
 // GAS binding. Run only in a NEW manually configured test project. No doGet/doPost.
@@ -62,6 +65,7 @@ function p03eGasDependencies_(){
  folder:id=>meta(folder(id)),
  empty:id=>{const f=folder(id);return !f.getFiles().hasNext()&&!f.getFolders().hasNext()},
  file:id=>fileMeta(file(id)),
+ inventory:(id,limit)=>{const it=folder(id).getFiles(),items=[];while(it.hasNext()&&items.length<limit){const f=it.next();items.push({id:f.getId(),name:f.getName(),bytes:f.getSize(),trashed:f.isTrashed()})}return {items,complete:!it.hasNext()}},
  filesByName:(id,name)=>{const it=folder(id).getFilesByName(name),rows=[];while(it.hasNext()&&rows.length<2){const f=it.next();handles.set(f.getId(),f);rows.push(fileMeta(f))}return rows},
  createJson:(id,name,text)=>{const x=folder(id).createFile(Utilities.newBlob(text,"application/json",name)),m=fileMeta(x);handles.set(m.id,x);return m},
  readText:id=>file(id).getBlob().getDataAsString("UTF-8")

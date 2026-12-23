@@ -85,7 +85,8 @@ function createStagingStore({port,mode,hash,byteSize,detectMedia,maxOriginalByte
    try{port.writeStageHead(next)}catch{try{if(JSON.stringify(port.readStageHead())===JSON.stringify(next))return}catch{}fail("OUTCOME_UNKNOWN")}
    if(JSON.stringify(port.readStageHead())!==JSON.stringify(next))fail("OUTCOME_UNKNOWN");
   }
-  return {pending,create,compare,append,save};
+  const referenceInventory=()=>({generation:head?.generation??0,refs:head?[head.manifest,...[...parts.values()].flatMap(p=>p.refs)]:[]});
+  return {pending,create,compare,append,save,referenceInventory};
  }
  return {open};
 }
