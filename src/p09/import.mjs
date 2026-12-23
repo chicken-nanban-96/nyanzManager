@@ -81,6 +81,26 @@ function planVisitBlock(raw,date,aliases){
  if(!rows.size)return null;
  return {date:date.value,cats:[...rows.values()].map(r=>({catId:r.catId,ranges:r.ranges,weightGrams:r.weights.size===1?[...r.weights][0]:null,regularCheck:r.regular.size===1?[...r.regular][0]:null})),commonRanges};
 }
+// Omit only structural source headings which are represented by fields.
+// Source offsets and raw candidate are kept unchanged for audit and recovery.
+function visitBodyRanges(raw,plan,aliases){
+ const names=new Map();
+ for(const [name,id] of Object.entries(aliases))if(ident(id))for(const a of catAliases(name)){const k=a.normalize("NFKC");if(!names.has(k))names.set(k,new Set());names.get(k).add(id)}
+ function filtered(ranges,cat=null){
+  const out=[];
+  for(const r of ranges){let at=r.start;for(const line of raw.slice(r.start,r.end).match(/[^\n]*\n|[^\n]+$/g)||[]){
+   const v=line.trim().normalize("NFKC");let omit=false;
+   if(cat){
+    const m=v.match(/^(.+?)[ \t]+(\d+(?:\.\d{1,3})?)\s*kg$/i),name=m?m[1].trim():v.replace(/[:：]$/,""),ids=names.get(name);
+    omit=ids?.size===1&&ids.has(cat.catId)&&!(/^[ \t　]/.test(line))&&(!m||cat.weightGrams===Math.round(Number(m[2])*1000));
+   }else if(at===0){const d=dateCandidate(line,true);omit=!!d&&!d.review&&d.value===plan.date&&/^(?:#{1,6}\s+)?\d{4}[\/-]\d{1,2}[\/-]\d{1,2}$/.test(v)}
+   if(!omit){const prev=out.at(-1);if(prev&&prev.end===at)prev.end=at+line.length;else out.push({start:at,end:at+line.length})}
+   at+=line.length;
+  }}
+  return out;
+ }
+ return {commonRanges:filtered(plan.commonRanges),cats:plan.cats.map(c=>({...c,ranges:filtered(c.ranges,c)}))};
+}
 // Classify explicit section labels, not arbitrary medical keywords inside prose.
 const cleanHeading=s=>s.normalize("NFKC").replace(/^[\s#◾■★⚫●▼・\uFE0E\uFE0F]+/u,"").trim();
 // Concerns separated by a Markdown horizontal rule are distinct questions.
@@ -180,7 +200,7 @@ function scanMarkdown({sourcePath,raw,inventory,excludedRanges=[],aliases={},sou
    else if(category?.kind==="concern"){const first=chunk.split(/\r?\n/).find(concernLine);if(first)medicalPlan={kind:"concern",name:category.name,title:first.trim().slice(0,100),catIds:scoped}}
    else if(["appointment","examinationPlan"].includes(category?.kind))medicalPlan=schedulePlan(category,chunk,date,scoped);
    else if(category?.kind==="medicine"&&chunk.trim())medicalPlan={kind:"medicine",name:category.name};
-   candidates.push({key:sourceHash+"-"+start+"-"+(start+chunk.length),sourcePath,start,end:start+chunk.length,raw:chunk,date,catIds:[...new Set(catIds)],explicitCatIds:scoped,weights,attachments,flags,kind:"unclassified",status:"review",...(medicalPlan?{medicalPlan}:{}),...(visitSection?{visitPlan:planVisitBlock(chunk,date,aliases)}:{})});
+   candidates.push({key:sourceHash+"-"+start+"-"+(start+chunk.length),sourcePath,start,end:start+chunk.length,raw:chunk,date,catIds:[...new Set(catIds)],explicitCatIds:scoped,weights,attachments,flags,kind:"unclassified",status:"review",...(medicalPlan?{medicalPlan}:{}),...(visitSection?{visitPlan:(()=>{const plan=planVisitBlock(chunk,date,aliases);return plan?{...plan,...visitBodyRanges(chunk,plan,aliases)}:null})()}:{})});
    chunk="";concernBoundary=false;
   }
   for(const line of lines){
