@@ -91,6 +91,12 @@ try{
   const updated=await d.save("note",{title:"整理後",scope:note.scope,hospitalId:null,folderId:null,tagIds:[],body:raw},note);assert.equal(updated.ok,true);assert.deepEqual(d.get("note",note.id).importSource,note.importSource);
   const bad={...metadata,notes:[{...metadata.notes[0],sha256:"0".repeat(64)}]};assert.equal((await m.load(file("bad.zip",zip([{path,raw},{path:"nyanz-import-manifest.json",raw:JSON.stringify(bad)}])))).code,"IMPORT_MANIFEST_MISMATCH");
  });
+ await test("全件対象を維持した一覧ページ分割と原本容量の事前集計",async()=>{
+  const rows=Array.from({length:35},(_,i)=>({path:"n"+i+".md",raw:"架空メモ "+i+"\n![資料](a.pdf)"}));rows.push({path:"a.pdf",raw:"%PDF-capacity",method:0},{path:"orphan.pdf",raw:"%PDF-unmatched",method:0});
+  const m=createConnectedImport(d),progress=[];assert.equal((await m.load(file("pages.zip",zip(rows)),{onProgress:p=>progress.push(p)})).ok,true);
+  assert.equal(m.summary().total,35);const j=m.list({offset:30,limit:30,unmatchedLimit:0});assert.equal(j.candidateCount,35);assert.equal(j.candidates.length,5);assert.equal(j.unmatched.length,0);assert.equal(m.summary().unmatched,1);
+  assert.equal(j.capacity.noteFileCount,35);assert.equal(j.capacity.originalCount,2);assert.equal(j.capacity.requiredCount,1);assert.equal(j.capacity.requiredBytes,Buffer.byteLength("%PDF-capacity"));assert.equal(j.capacity.exceedsCurrentServer,false);assert.deepEqual(progress.at(-1),{readNotes:35,noteFileCount:35});
+ });
  await test("不正UTF-8・未対応拡張子・切断時の読込拒否",async()=>{assert.equal((await i.load(file("a.md",Buffer.from([0xff])))).ok,false);assert.equal((await i.load(file("a.html",enc("x")))).code,"IMPORT_FILE_TYPE");d.disconnect();assert.equal((await i.load(file("a.md",enc(raw)))).code,"REFRESH_REQUIRED")});
 }finally{await h.close()}
 console.table(tests);if(tests.some(x=>!x.ok))process.exitCode=1;

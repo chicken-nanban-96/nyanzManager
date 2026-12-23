@@ -22,8 +22,8 @@ function createConnectedImport(data,{digest=sha}={}){
  let items=[],meta=null,originals=new Map(),epoch=0,busy=false,batching=false;
  function clear(){epoch++;items=[];meta=null;originals.clear()}
  function available(){return data.mode==="CONNECTED_SYNTHETIC_ONLY"&&data.state().phase==="ready"}
- function list(){return meta?{...meta,candidates:clone(items)}:null}
- async function load(file){
+ function list({offset=0,limit=items.length,unmatchedLimit=10000}={}){if(!meta)return null;const {unmatched,...other}=meta;return {...clone(other),unmatched:unmatched.slice(0,unmatchedLimit),candidateCount:items.length,candidates:clone(items.slice(offset,offset+limit))}}
+ async function load(file,{onProgress=()=>{}}={}){
   if(!available())return no("REFRESH_REQUIRED");if(busy||batching)return no("BUSY");
   if(!file||typeof file.name!=="string"||!Number.isSafeInteger(file.size)||file.size<0||file.size>MAX_ARCHIVE||typeof file.arrayBuffer!=="function")return no("IMPORT_SIZE_LIMIT");
   const lower=file.name.toLowerCase();if(!lower.endsWith(".md")&&!lower.endsWith(".zip"))return no("IMPORT_FILE_TYPE");
@@ -48,6 +48,7 @@ function createConnectedImport(data,{digest=sha}={}){
     const ok=!!detectMedia(await x.read());eligible.set(path,ok);return ok;
    }
    const aliases=Object.fromEntries(data.list("cat").map(c=>[c.name,c.id])),next=[],referenced=new Set();
+   const noteFileCount=[...entries.keys()].filter(p=>p.toLowerCase().endsWith(".md")).length;let readNotes=0;
    for(const [sourcePath,entry] of entries){
     if(!sourcePath.toLowerCase().endsWith(".md"))continue;
     if(e!==epoch||!available()||data.actor!==actor)return no("CANCELLED");
@@ -69,10 +70,15 @@ function createConnectedImport(data,{digest=sha}={}){
      let canAttach=c.attachments.length>0&&!c.flags.includes("LINK_REVIEW");for(const a of c.attachments)if(a.status!=="found"||!(await supported(a.path)))canAttach=false;
      next.push({id,sourcePath,importSource:{path:sourcePath,sourceHash,start:c.start,end:c.end,originalTitle,createdAt:provided?.createdAt??null,updatedAt:provided?.updatedAt??null,fileModifiedAt:entry.fileModifiedAt??null},fileModifiedAt:entry.fileModifiedAt??null,start:c.start,raw:c.raw,date:c.date,catIds:c.catIds,weights:c.weights,attachments:c.attachments,flags:c.flags,requiresTextOnly:c.attachments.length>0||c.flags.includes("LINK_REVIEW"),canAttach:!!canAttach,state:"unreviewed",recordId:null});
     }
+    readNotes++;try{onProgress({readNotes,noteFileCount})}catch{}
    }
    if(!next.length)return no("NO_MARKDOWN");
    if(e!==epoch||!available()||data.actor!==actor)return no("CANCELLED");
-   items=next;originals=entries;meta={entryCount:entries.size,sourceBytes:file.size,actor,unmatched:[...entries.keys()].filter(p=>p!==manifestPath&&!p.toLowerCase().endsWith(".md")&&!referenced.has(p))};return {ok:true,data:list()};
+   const originalPaths=[...entries.keys()].filter(p=>p!==manifestPath&&!p.toLowerCase().endsWith(".md"));
+   const requiredPaths=new Set(next.filter(r=>r.state!=="blocked"&&r.canAttach).flatMap(r=>r.attachments.map(a=>a.path)));
+   const sum=paths=>[...paths].reduce((n,p)=>n+entries.get(p).byteSize,0);
+   const requiredBytes=sum(requiredPaths),capacity={noteFileCount,originalCount:originalPaths.length,originalBytes:sum(originalPaths),requiredCount:requiredPaths.size,requiredBytes,largestOriginalBytes:originalPaths.reduce((n,p)=>Math.max(n,entries.get(p).byteSize),0),serverOriginalCountLimit:100,serverOriginalBytesLimit:24*1024*1024,exceedsCurrentServer:requiredPaths.size>100||requiredBytes>24*1024*1024};
+   items=next;originals=entries;meta={entryCount:entries.size,sourceBytes:file.size,actor,capacity,unmatched:originalPaths.filter(p=>!referenced.has(p))};return {ok:true,data:list({limit:30,unmatchedLimit:50})};
   }catch(err){return no(["ZIP_SIZE_LIMIT","INVALID_ZIP","UNSAFE_ENTRY","ZIP_NAME_ENCODING","AMBIGUOUS_PATH","ZIP_CRC_MISMATCH","ZIP_SIZE_MISMATCH","ENTRY_SIZE_LIMIT","IMPORT_MANIFEST_INVALID"].includes(err.message)?err.message:"IMPORT_READ_FAILED")}
   finally{busy=false}
  }
