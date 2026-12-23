@@ -193,7 +193,7 @@ function createConnectedImport(data,{digest=sha}={}){
      const hospitals=data.list("hospital").filter(h=>h.name&&row.importSource.originalTitle.includes(h.name));
      const suffix=v.period?v.period.start+"〜"+v.period.end:v.date;
      fields={catId:v.catId,date:v.date,hospitalId:hospitals.length===1?hospitals[0].id:null,examinationTypeId:exam.id,title:(v.examName+" "+suffix).slice(0,200),body,importSource:row.importSource,...(v.period?{importPeriod:v.period}:{})};
-    }else if(type==="concern")fields={scope:{mode:v.catIds.length?"selected":"none",catIds:v.catIds},title:v.name.slice(0,200),body,status:"unconfirmed",statusReason:"",lineSent:false,importSource:row.importSource};
+    }else if(type==="concern")fields={scope:{mode:v.catIds.length?"selected":"none",catIds:v.catIds},title:(v.title||v.name).slice(0,200),body,status:"unconfirmed",statusReason:"",lineSent:false,importSource:row.importSource};
     else fields={name:v.name.slice(0,200),memo:body,importSource:row.importSource};
    }else{
     if(bulk&&row.requiresTextOnly)body=await buildBody([{start:0,end:row.raw.length}],true);

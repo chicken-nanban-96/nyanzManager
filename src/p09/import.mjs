@@ -83,6 +83,10 @@ function planVisitBlock(raw,date,aliases){
 }
 // Classify explicit section labels, not arbitrary medical keywords inside prose.
 const cleanHeading=s=>s.normalize("NFKC").replace(/^[\s#◾■★⚫●▼・\uFE0E\uFE0F]+/u,"").trim();
+// Concerns separated by a Markdown horizontal rule are distinct questions.
+// Keep heading/rules/whitespace in the original text; only substantive lines
+// may supply a title. Never infer completion or a cat from general prose.
+const concernLine=line=>{const t=line.trim();return !!t&&!/^#{1,6}(?:\s|$)|^-{3,}$/.test(t)};
 function sourceCategory(title){
  const name=cleanHeading(title);
  if(/^血液検査(?:\s*\([^)]+\))?$/.test(name))return {kind:"examination",examName:"血液検査",name};
@@ -138,7 +142,7 @@ function scanMarkdown({sourcePath,raw,inventory,excludedRanges=[],aliases={},sou
   // Preserve every character, including CRLF, spaces, blank lines and trailing text.
   const lines=segment.match(/[^\n]*\n|[^\n]+$/g)||[];
   const rootCategory=sourceCategory(sourceTitle),catalog=rootCategory?.kind==="medicineCatalog",hasVisitHeading=visitSource&&visitHeading.test(raw);
-  let category=visitSource&&!hasVisitHeading?{kind:"visit",name:sourceTitle}:rootCategory,visitSection=category?.kind==="visit",offset=span.start,start=offset,date=null,chunk="";
+  let category=visitSource&&!hasVisitHeading?{kind:"visit",name:sourceTitle}:rootCategory,visitSection=category?.kind==="visit",offset=span.start,start=offset,date=null,chunk="",concernBoundary=false;
   function flush(){if(!chunk.length)return;
    const catIds=Object.entries(aliases).filter(([name,id])=>name&&ident(id)&&chunk.includes(name)).map(([,id])=>id);
    const weights=[...chunk.matchAll(/(\d+(?:\.\d{1,3})?)\s*(?:kg|㎏)/gi)].map(m=>({grams:Math.round(Number(m[1])*1000),offset:start+m.index,original:m[0]})).filter(x=>Number.isSafeInteger(x.grams)&&x.grams>0);
@@ -153,12 +157,16 @@ function scanMarkdown({sourcePath,raw,inventory,excludedRanges=[],aliases={},sou
    // not evidence that a blood test took place on that date.
    const eventOnly=!attachments.length&&date?.precision==="day"&&chunk.split(/\r?\n/).slice(1).some(l=>/^(?:(?:[0-2]?\d:[0-5]\d|朝|午前|午後|夕方|夜)(?:[ \t　]*から)?[ \t　]*)?(?:入院|退院|永眠|逝去)(?:[ \t　]*(?:しました|した))?[。.]?[ \t　]*$/.test(l.trim()));
    if(category?.kind==="examination"&&!eventOnly&&scoped.length===1&&date&&!date.review&&["day","range"].includes(date.precision))medicalPlan={kind:"examination",catId:scoped[0],examName:category.examName,date:date.precision==="day"?date.value:null,period:date.period??null,name:category.name};
-   else if(category?.kind==="concern"&&chunk.split(/\r?\n/).some(l=>l.trim()&&!/^#{1,6}\s|^-{3,}$/.test(l.trim())))medicalPlan={kind:"concern",name:category.name,catIds:scoped};
+   else if(category?.kind==="concern"){const first=chunk.split(/\r?\n/).find(concernLine);if(first)medicalPlan={kind:"concern",name:category.name,title:first.trim().slice(0,100),catIds:scoped}}
    else if(category?.kind==="medicine"&&chunk.trim())medicalPlan={kind:"medicine",name:category.name};
    candidates.push({key:sourceHash+"-"+start+"-"+(start+chunk.length),sourcePath,start,end:start+chunk.length,raw:chunk,date,catIds:[...new Set(catIds)],explicitCatIds:scoped,weights,attachments,flags,kind:"unclassified",status:"review",...(medicalPlan?{medicalPlan}:{}),...(visitSection?{visitPlan:planVisitBlock(chunk,date,aliases)}:{})});
-   chunk="";
+   chunk="";concernBoundary=false;
   }
   for(const line of lines){
+   if(category?.kind==="concern"){
+    if(concernBoundary&&concernLine(line)){flush();start=offset;date=null}
+    if(/^-{3,}$/.test(line.trim())&&chunk.split(/\r?\n/).some(concernLine))concernBoundary=true;
+   }
    const d=(category?.kind==="examination"?examinationDate(line):null)||dateCandidate(line,visitSection||category?.kind==="examination");
    const heading=line.match(/^(#{1,6})[ \t　]+([^\r\n]*)/),label=heading?cleanHeading(heading[2]):"",section=heading&&sourceCategory(label);
    // The drug catalog has explicitly marked individual drug headings, not dosage schedule entries.

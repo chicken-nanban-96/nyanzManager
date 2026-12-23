@@ -6,9 +6,22 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {setTimeout as sleep} from "node:timers/promises";
 import {startConnectedHost} from "./local-connected-host.mjs";
-const host=await startConnectedHost(),dir=await mkdtemp(join(tmpdir(),"nyanz-browser-"));
-const chrome=spawn(process.env.CHROME_BIN||"google-chrome",["--headless=new","--disable-gpu","--no-sandbox","--disable-dev-shm-usage","--disable-background-networking","--no-first-run","--no-default-browser-check","--remote-debugging-port=0","--remote-debugging-address=127.0.0.1","--user-data-dir="+dir,"about:blank"],{stdio:"ignore"});
-let launchError=null;chrome.on("error",e=>{launchError=e});const sockets=[],rows=[];
+const host=await startConnectedHost();
+let dir=null,chrome=null,launchError=null,stderr="";const sockets=[],rows=[];
+async function stopChrome(){
+ if(chrome&&chrome.exitCode===null&&chrome.signalCode===null){const done=new Promise(ok=>chrome.once("exit",ok));chrome.kill();await Promise.race([done,sleep(2000)])}
+ if(dir)await rm(dir,{recursive:true,force:true}).catch(()=>{});
+ chrome=null;dir=null;
+}
+async function startChrome(){
+ for(let attempt=1;attempt<=2;attempt++){
+  dir=await mkdtemp(join(tmpdir(),"nyanz-browser-"));launchError=null;stderr="";
+  chrome=spawn(process.env.CHROME_BIN||"google-chrome",["--headless=new","--disable-gpu","--no-sandbox","--disable-dev-shm-usage","--disable-background-networking","--no-first-run","--no-default-browser-check","--remote-debugging-port=0","--remote-debugging-address=127.0.0.1","--user-data-dir="+dir,"about:blank"],{stdio:["ignore","ignore","pipe"]});
+  chrome.on("error",e=>{launchError=e});chrome.stderr.on("data",b=>{stderr=(stderr+b.toString()).slice(-3000)});
+  try{return await wait(async()=>{if(chrome.exitCode!==null||chrome.signalCode!==null)throw Error("Chrome exited before debugger");const s=await readFile(join(dir,"DevToolsActivePort"),"utf8"),port=s.split("\n")[0];return /^\d+$/.test(port)?port:null},"Chrome debugging startup",30000)}
+  catch(e){console.error("Chrome startup attempt "+attempt+": "+e.message+"\n"+stderr);await stopChrome();if(attempt===2)throw e}
+ }
+}
 async function wait(fn,label,ms=12000){const deadline=Date.now()+ms;let error;while(Date.now()<deadline){if(launchError)throw launchError;try{const x=await fn();if(x)return x}catch(e){error=e}await sleep(80)}throw Error(label+(error?": "+error.message:""))}
 async function tab(debug){
  const target=await (await fetch(debug+"/json/new?about:blank",{method:"PUT"})).json(),ws=new WebSocket(target.webSocketDebuggerUrl);sockets.push(ws);
@@ -27,7 +40,7 @@ async function tab(debug){
 }
 const test=async(name,fn)=>{await fn();rows.push({name,ok:true});console.log("PASS "+name)};
 try{
- const ports=await wait(async()=>{const s=await readFile(join(dir,"DevToolsActivePort"),"utf8");return s.split("\n")[0]},"Chrome debugging startup");
+ const ports=await startChrome();
  const debug="http://127.0.0.1:"+ports;
  const a=await tab(debug);
  await test("実Chrome・モバイル幅で接続起動",async()=>{await a.role("admin");assert.equal(await a.evaluate("document.querySelectorAll('.catcard').length"),3);assert.equal(await a.evaluate("document.documentElement.scrollWidth<=window.innerWidth"),true)});
@@ -68,4 +81,4 @@ try{
  });
  console.table(rows);console.log("Connected browser checks: "+rows.length+"/9 passed");
 }catch(e){console.error(e.message);process.exitCode=1}
-finally{for(const s of sockets)s.close();chrome.kill();await Promise.race([new Promise(ok=>chrome.once("exit",ok)),sleep(1500)]);await host.close();await rm(dir,{recursive:true,force:true}).catch(()=>{})}
+finally{for(const s of sockets)s.close();await stopChrome();await host.close()}

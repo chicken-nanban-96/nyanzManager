@@ -163,6 +163,13 @@ try{
  assert.equal(open.recordType,"note");assert.equal(event.recordType,"note");assert.equal(d.get("note",open.recordId).attachments.length,1);assert.deepEqual(d.get("note",event.recordId).scope,{mode:"selected",catIds:[cat.id]});assert.equal(d.get("examination",exact.recordId).date.value,"2026-04-01");
  const before=sent.length;assert.equal((await m.load(file("exam-boundaries.zip",a))).ok,true);assert.equal((await m.commitAll({confirmed:true})).ok,true);assert.equal(sent.slice(before).filter(r=>r.action==="record.create").length,0);
  });
+ await test("区切られた質問を個別の気になることとして登録し状態を独立管理",async()=>{
+ const title="★気になることとか",raw="# "+title+"  \n  \n---  \n架空質問その一  \n補足  \n---  \n架空質問その二  \n---  \n",m=createConnectedImport(d),a=zip([{path:title+".md",raw}]);
+ assert.equal((await m.load(file("concerns.zip",a))).ok,true);const rows=m.list().candidates;assert.equal(rows.length,2);assert.equal(rows.map(r=>r.raw).join(""),raw);
+ const z=await m.commitAll({confirmed:true});assert.equal(z.ok,true,z.code);const saved=m.list().candidates.map(r=>d.get("concern",r.recordId));
+ assert.equal(saved.length,2);assert.ok(saved.every(r=>r.status==="unconfirmed"&&r.scope.mode==="none"));assert.deepEqual(saved.map(r=>r.title),["架空質問その一","架空質問その二"]);assert.equal(saved.map(r=>d.body(r)).join(""),raw);
+ const before=sent.length;assert.equal((await m.load(file("concerns.zip",a))).ok,true);assert.equal((await m.commitAll({confirmed:true})).ok,true);assert.equal(sent.slice(before).filter(r=>r.action==="record.create").length,0);
+ });
  await test("薬の種類は明示された薬だけ登録・既存の薬や投薬メモを上書きしない",async()=>{
  const raw="# お薬の種類\n### ⚫︎架空新薬\n説明A\n### ⚫︎サンプル薬\n説明B\n",cat=d.list("cat")[0],schedule=cat.name+"ちゃんお薬.md",a=zip([{path:"お薬の種類.md",raw},{path:schedule,raw:"架空の在庫と投薬メモ"}]),m=createConnectedImport(d);
  assert.equal((await m.load(file("medicine.zip",a))).ok,true);assert.equal(m.list().candidates.map(r=>r.recordType).filter(x=>x==="medicine").length,1);
