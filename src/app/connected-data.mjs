@@ -118,6 +118,16 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
    pending=null;const r=await refreshInner(e);return {...z.data.result,...(!r.ok?{refreshRequired:true,refreshCode:r.code}:{})};
   }finally{held=false}
  }
+ async function retryUnknown(){
+  if(held)return no("BUSY");if(!pending?.payload.operationId)return no("MANUAL_RECONCILIATION_REQUIRED");
+  const saved=clone(pending),e=epoch;
+  const checked=await resolveUnknown();if(checked.code!=="NOT_FOUND")return checked;
+  if(e!==epoch||!pending||pending.payload.operationId!==saved.payload.operationId)return no("CANCELLED");
+  const refreshed=await acknowledgeUnknown();if(!refreshed.ok)return refreshed;
+  if(e!==epoch)return no("CANCELLED");
+  // Reuse the identical command, original revision and operation ID; no new record ID.
+  return write(saved.action,saved.payload);
+ }
  // An unresolved non-ledger command is never silently reissued.
  async function acknowledgeUnknown(){if(held)return no("BUSY");if(!pending)return no("NOT_FOUND");held=true;const e=epoch;try{const r=await refreshInner(e);if(r.ok){pending=null;status("ready")}return r}finally{held=false}}
  const settings=()=>requireModel().settings(),op=()=>uuid();
@@ -163,7 +173,7 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
  const operationStatus=operationId=>auxiliary(call=>call("operation.status",{operationId}));
  const storageUsage=()=>auxiliary(call=>call("storage.usage",{}));
  const mediaLimits=()=>clone(projection?.mediaLimits??{maxFile:12*1024*1024,maxCommittedBytes:24*1024*1024,maxCommittedCount:100,maxStageBytes:24*1024*1024});
- const api={mode:"CONNECTED_SYNTHETIC_ONLY",operationStatus,storageUsage,mediaLimits,refresh,disconnect,state,write,resolveUnknown,acknowledgeUnknown,settings,notifications,media,drafts,submitDraft,...methods};
+ const api={mode:"CONNECTED_SYNTHETIC_ONLY",operationStatus,storageUsage,mediaLimits,refresh,disconnect,state,write,resolveUnknown,retryUnknown,acknowledgeUnknown,settings,notifications,media,drafts,submitDraft,...methods};
  for(const k of readMethods)api[k]=(...args)=>requireModel()[k](...args);
  for(const k of ["actor","otherActor","names","visible","trashTypes","relationKinds"])Object.defineProperty(api,k,{get:()=>requireModel()[k],enumerable:true});
  return api;

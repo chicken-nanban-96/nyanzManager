@@ -295,14 +295,14 @@ function connectionNotice(){
 async function recoverConnection(){
  const s=data.state();let z;
  if(s.phase==="unknown"){
-  if(s.pending?.operationId){z=await data.resolveUnknown();if(!z.ok&&z.code!=="NOT_FOUND"&&z.code!=="CONFLICT"){connectionNotice();return}if(z.code==="NOT_FOUND"){if(!confirm("操作結果が未登録です。最新状態を確認してから入力を再確認しますか？"))return;z=await data.acknowledgeUnknown();deferredSave=null}else if(z.code==="CONFLICT"){deferredSave=null}}
+  if(s.pending?.operationId){z=await data.resolveUnknown();if(!z.ok&&z.code!=="NOT_FOUND"&&z.code!=="CONFLICT"){connectionNotice();return}if(z.code==="NOT_FOUND"){if(!confirm("保存結果が未登録です。同じ操作ID・同じ入力内容で再送しますか？ 重複登録や他の人の更新の上書きはしません。"))return;z=await data.retryUnknown();if(!z.ok&&data.state().phase==="ready")deferredSave=null}else if(z.code==="CONFLICT"){deferredSave=null}}
   else {if(!confirm("保存結果を画面の最新状態で照合します。自動再送はしません。よろしいですか？"))return;z=await data.acknowledgeUnknown();deferredSave=null}
  }else z=await data.refresh();
  if(z?.ok&&s.phase==="unknown"&&deferredSave&&z.refreshRequired)deferredSave.result={...z,item:z.data,refreshRequired:false};
  if(data.state().phase!=="ready"){connectionNotice();return}
  const d=deferredSave;deferredSave=null;
  if(d&&(d.result?.ok||z.ok)){d.finish(d.result?{...d.result,refreshRequired:false}:{...z,item:z.data,refreshRequired:false});return}
- if(connected&&state.route==="edit"&&state.draftId){const d=drafts.get(state.draftId),row=d&&savedDraftState(d);if(row)d.serverRevision=row.revision}if(state.route!=="edit"||!dirty)render();notice.textContent="最新状態を確認しました。入力内容を確認してください。";
+ if(connected&&state.route==="edit"&&state.draftId){const d=drafts.get(state.draftId),row=d&&savedDraftState(d);if(row)d.serverRevision=row.revision}if(state.route!=="edit"||!dirty)render();notice.textContent=z?.ok?"最新状態を確認しました。入力内容を確認してください。":"保存できませんでした（"+(z?.code??"不明")+"）。入力内容を確認してください。";
 }
 function uiEvent(fn){return e=>{
  // Do not lock native submit buttons, form controls or unrelated clicks before their default action.
