@@ -10,7 +10,7 @@ function createCommandClient({send,getToken,requestId,byteSize}){
   const anonymous=["session.challenge","session.login"].includes(action);
   let token;
   if(!anonymous){token=getToken();if(typeof token!=="string"||!/^[A-Za-z0-9_-]{43}$/.test(token))return no("UNAUTHENTICATED")}
-  let body;try{body=JSON.stringify({apiVersion:1,requestId:rid,action,...(anonymous?{}:{auth:token}),payload,...(options.includeView===true?{includeView:true}:{})})}catch{return no("VALIDATION_ERROR")}
+  let body;try{body=JSON.stringify({apiVersion:1,requestId:rid,action,...(anonymous?{}:{auth:token}),payload,...(options.includeView===true?{includeView:true,...(Number.isSafeInteger(options.deltaBase)&&options.deltaBase>=0?{deltaBase:options.deltaBase}:{})}:{})})}catch{return no("VALIDATION_ERROR")}
   if(byteSize(body)>524288)return no("PAYLOAD_TOO_LARGE");
   // Even a timeout or malformed response may occur after a committed write.
   try{
@@ -18,7 +18,7 @@ function createCommandClient({send,getToken,requestId,byteSize}){
    if(typeof raw!=="string"||byteSize(raw)>16*1024*1024)return no("OUTCOME_UNKNOWN");
    const r=JSON.parse(raw);
    if(!plain(r)||r.apiVersion!==1||r.requestId!==rid||typeof r.ok!=="boolean"||typeof r.code!=="string"||r.ok&&r.code!=="OK")return no("OUTCOME_UNKNOWN");
-   return {ok:r.ok,code:r.code,...(Object.hasOwn(r,"data")?{data:r.data}:{}),...(options.includeView===true&&Object.hasOwn(r,"view")?{view:r.view}:{}),...(options.includeView===true&&typeof r.viewCode==="string"?{viewCode:r.viewCode}:{})};
+   return {ok:r.ok,code:r.code,...(Object.hasOwn(r,"data")?{data:r.data}:{}),...(options.includeView===true&&Object.hasOwn(r,"view")?{view:r.view}:{}),...(Number.isSafeInteger(options.deltaBase)&&Object.hasOwn(r,"viewDelta")?{viewDelta:r.viewDelta}:{}),...(options.includeView===true&&typeof r.viewCode==="string"?{viewCode:r.viewCode}:{})};
   }catch{return no("OUTCOME_UNKNOWN")}
  }
  return {call};

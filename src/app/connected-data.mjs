@@ -6,7 +6,7 @@ const readMethods=["list","get","ids","title","date","text","body","matches","me
 const ref=r=>({type:r.type,id:r.id}),revRef=r=>({...ref(r),revision:r.revision});
 function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onChange=()=>{},mediaOptions={}}){
  if(!client||typeof client.call!=="function"||typeof uuid!=="function")throw Error("INVALID_CONFIG");
- let model=null,projection=null,phase="disconnected",lastCode=null,held=false,epoch=0,pending=null,draftRows=[],combinedView=true,inlineView=false;
+ let model=null,projection=null,phase="disconnected",lastCode=null,held=false,epoch=0,pending=null,draftRows=[],combinedView=true,inlineView=false,deltaView=false;
  const state=()=>({phase,lastCode,generation:projection?.generation??null,actor:projection?.actor??null,pending:pending?{action:pending.action,operationId:pending.payload.operationId??null}:null});
  function notify(){try{onChange(state())}catch{}}
  function status(p,code=null){phase=p;lastCode=code;notify()}
@@ -21,7 +21,7 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
   // The other user's local placeholder settings contain no actual other-user data.
   const initialState={schemaVersion:2,mode:"SYNTHETIC_ONLY",domain:{...s.domain,conflicts:[],operations:{}},medical:{...s.medical,conflicts:[],ops:{}},notes:{...s.notes,conflicts:[],ops:{},settings:{[a]:v.settings,[b]:{...clone(v.settings),favorites:[],notePins:[],searchHistory:[],savedSearches:[]}}},notifications:{generation:n.generation,sequence:n.sequence,settings:{[a]:n.settings,[b]:clone(n.settings)},inbox:{[a]:n.inbox,[b]:[]}}};
   const next=createDemoData({uuid,now,actor:a,initialState,mediaLookup:id=>meta.get(id)});
-  model=next;projection=clone(v);delete projection.drafts;inlineView=v.inlineView===true;media.reconcile(v.media);
+  model=next;projection=clone(v);delete projection.drafts;inlineView=v.inlineView===true;deltaView=inlineView&&v.deltaView===true;media.reconcile(v.media);
  }
  const expired=z=>["UNAUTHENTICATED","SESSION_EXPIRED","FORBIDDEN"].includes(z.code);
  async function auxiliary(fn){
@@ -41,14 +41,42 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
  function acceptInline(v){
   try{if(!plain(v)||v.drafts?.generation!==v.generation||!Array.isArray(v.drafts?.items))throw Error("INVALID_VIEW");install(v);draftRows=clone(v.drafts.items);status(pending?"unknown":"ready");return {ok:true,code:"OK",data:v}}catch(err){media.clear();model=null;projection=null;draftRows=[];status("stale",err.message);return no(err.message)}
  }
+ function acceptDelta(p){
+  try{
+   if(!plain(p)||!projection||!deltaView||p.actor!==projection.actor||p.baseGeneration!==projection.generation||!Number.isSafeInteger(p.generation)||p.generation<p.baseGeneration||!plain(p.shared))throw Error("INVALID_DELTA");
+   if(Object.keys(p).some(k=>!["baseGeneration","generation","actor","shared","settings","notification","drafts","media"].includes(k)))throw Error("INVALID_DELTA");
+   function patchRows(rows,patch){
+    if(!Array.isArray(rows)||!plain(patch)||!Array.isArray(patch.upsert)||!Array.isArray(patch.remove)||Object.keys(patch).some(k=>!["upsert","remove","order"].includes(k)))throw Error("INVALID_DELTA");
+    const map=new Map(rows.map(r=>[r.id,r])),ids=new Set();
+    for(const id of patch.remove){if(typeof id!=="string"||!map.delete(id))throw Error("INVALID_DELTA")}
+    for(const row of patch.upsert){if(!plain(row)||typeof row.id!=="string"||ids.has(row.id))throw Error("INVALID_DELTA");ids.add(row.id);map.set(row.id,row)}
+    const order=Object.hasOwn(patch,"order")?patch.order:rows.map(r=>r.id);
+    if(!Array.isArray(order)||order.length!==map.size||new Set(order).size!==map.size||order.some(id=>!map.has(id)))throw Error("INVALID_DELTA");
+    return order.map(id=>map.get(id));
+   }
+   const v=clone(projection);v.generation=p.generation;v.drafts={generation:p.generation,items:clone(draftRows)};
+   const groups={domain:"shards",medical:"records",notes:"records"};
+   for(const [name,patch] of Object.entries(p.shared)){
+    if(!Object.hasOwn(groups,name)||!plain(patch)||!plain(patch.rows)||!plain(patch.history)||!Number.isSafeInteger(patch.generation)||patch.generation<v.shared[name].generation)throw Error("INVALID_DELTA");
+    const group=v.shared[name],key=groups[name];group.generation=patch.generation;
+    for(const [k,rowPatch] of Object.entries(patch.rows)){if(!Object.hasOwn(group[key],k))throw Error("INVALID_DELTA");group[key][k]=patchRows(group[key][k],rowPatch)}
+    if(Object.hasOwn(patch.history,"replace")){if(!Array.isArray(patch.history.replace))throw Error("INVALID_DELTA");group.history=patch.history.replace}
+    else{if(patch.history.baseLength!==group.history.length||!Array.isArray(patch.history.append))throw Error("INVALID_DELTA");group.history.push(...patch.history.append)}
+   }
+   for(const k of ["settings","notification","drafts"])if(Object.hasOwn(p,k))v[k]=p[k];
+   if(Object.hasOwn(p,"media"))v.media=patchRows(v.media,p.media);
+   return acceptInline(v);
+  }catch{media.clear();model=null;projection=null;draftRows=[];status("stale","INVALID_DELTA");return no("INVALID_DELTA")}
+ }
  async function refreshInner(e){
   // New servers return private drafts and the shared view in one verified generation.
   // Older deployments explicitly reject the option; retain their two-read fallback.
   for(let attempt=0;attempt<3;attempt++){
-   let z=await client.call("view.load",combinedView?{includeDrafts:true}:{});
+   let z=await client.call("view.load",combinedView?{includeDrafts:true,...(deltaView&&projection&&model?{knownGeneration:projection.generation}:{})}:{});
    if(e!==epoch)return no("CANCELLED");
    if(combinedView&&!z.ok&&z.code==="VALIDATION_ERROR"){combinedView=false;z=await client.call("view.load");if(e!==epoch)return no("CANCELLED")}
    if(!z.ok){if(expired(z)){disconnect();return z}status("stale",z.code);return z}
+   if(z.data?.notModified===true){if(!deltaView||!projection||!model||z.data.actor!==projection.actor||z.data.generation!==projection.generation){status("stale","INVALID_VIEW");return no("INVALID_VIEW")}status(pending?"unknown":"ready");return {ok:true,code:"OK",data:{...clone(projection),drafts:{generation:projection.generation,items:clone(draftRows)}}}}
    const dr=combinedView?{ok:true,data:z.data?.drafts}:await client.call("draft.list",{});if(e!==epoch)return no("CANCELLED");
    if(!dr.ok){if(expired(dr)){disconnect();return dr}status("stale",dr.code);return dr}
    if(!Number.isSafeInteger(dr.data?.generation)){status("stale","INVALID_DRAFT_LIST");return no("INVALID_DRAFT_LIST")}
@@ -67,13 +95,13 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
   if(!model||phase!=="ready"||pending)return no("REFRESH_REQUIRED");
   held=true;const e=epoch;status("saving");
   try{
-   const z=await client.call(action,payload,inlineView?{includeView:true}:{});if(e!==epoch)return no("CANCELLED");
+   const z=await client.call(action,payload,inlineView?{includeView:true,...(deltaView?{deltaBase:projection.generation}:{})}:{});if(e!==epoch)return no("CANCELLED");
    if(expired(z)){disconnect();return z}
    if(z.code==="OUTCOME_UNKNOWN"){pending={action,payload:clone(payload)};status("unknown",z.code);return z}
    // Re-read on known success or conflict. A failed refresh never converts a
    // confirmed mutation into a retryable failure.
    if(z.ok||["CONFLICT","STALE_REVISION","STALE_NOTIFICATION_GENERATION","STALE_GENERATION"].includes(z.code)){
-    const r=Object.hasOwn(z,"view")?acceptInline(z.view):await refreshInner(e);if(!r.ok)return {...z,refreshRequired:true,refreshCode:r.code};
+    const r=Object.hasOwn(z,"viewDelta")?acceptDelta(z.viewDelta):Object.hasOwn(z,"view")?acceptInline(z.view):await refreshInner(e);if(!r.ok)return {...z,refreshRequired:true,refreshCode:r.code};
    }else status("ready",z.code);
    return z;
   }finally{held=false}
