@@ -116,6 +116,10 @@ function createConnectedImport(data,{digest=sha}={}){
    for(const row of next)if(row.importSource){
     const prior=knownSources.get(sourceKey(row.importSource));row.resumeCandidate=!!prior;
     if(prior){row.recordType=prior.type;continue}
+    if(["appointment","examinationPlan"].includes(row.recordType)){
+     const name=row.medicalPlan.hospitalName,match=name?data.list("hospital").filter(h=>h.name.normalize("NFKC").trim()===name.normalize("NFKC").trim()):[];
+     if(name&&match.length!==1||row.recordType==="appointment"&&!name){row.recordType="note";row.scheduleReview=true}
+    }
     if(row.recordType==="medicine"){const name=row.medicalPlan.name.normalize("NFKC").trim().toLowerCase();if(drugNames.has(name)){row.recordType="note";row.duplicateMedicine=true}else drugNames.add(name)}
    }
    const requiredPaths=new Set(next.filter(r=>r.state!=="blocked").flatMap(r=>r.attachments.filter(a=>a.attachable).map(a=>a.path)));
@@ -237,15 +241,22 @@ function createConnectedImport(data,{digest=sha}={}){
     // Only identify a hospital from the source title, never a hospital mentioned in clinical prose.
     const hospitals=data.list("hospital").filter(h=>h.name&&row.importSource.originalTitle.includes(h.name));
     fields={date:v.date,hospitalId:hospitals.length===1?hospitals[0].id:null,doctorKind:"none",doctorName:"",cats,commonBody:await buildBody(v.commonRanges,true),importSource:row.importSource};
-   }else if(["examination","concern","medicine"].includes(type)){
+   }else if(["examination","concern","medicine","appointment","examinationPlan"].includes(type)){
     const v=row.medicalPlan;if(!v)return no("OPERATION_MISMATCH");
     if(row.requiresTextOnly)body=await buildBody([{start:0,end:row.raw.length}],true);
-    if(type==="examination"){
+    if(type==="examination"||type==="examinationPlan"){
      const matches=data.list("examinationType").filter(x=>x.name.normalize("NFKC")===v.examName.normalize("NFKC"));if(matches.length>1)return no("IMPORT_EXAM_TYPE_AMBIGUOUS");let exam=matches[0];
      if(!exam){const op="import-examtype-"+await digest(encoder.encode(v.examName.normalize("NFKC")));const z=await data.save("examinationType",{name:v.examName,memo:""},null,op);if(!z.ok)return z;if(z.refreshRequired||!available())return no("REFRESH_REQUIRED");exam=z.item??z.data;if(!exam?.id)return no("INVALID_RESPONSE")}
      const hospitals=data.list("hospital").filter(h=>h.name&&row.importSource.originalTitle.includes(h.name));
      const suffix=v.date;
-     fields={catId:v.catId,date:v.date,hospitalId:hospitals.length===1?hospitals[0].id:null,examinationTypeId:exam.id,title:(v.examName+" "+suffix).slice(0,200),body,importSource:row.importSource,...(v.period?{importPeriod:v.period}:{})};
+     if(type==="examinationPlan"){
+      const hs=v.hospitalName?data.list("hospital").filter(h=>h.name.normalize("NFKC").trim()===v.hospitalName.normalize("NFKC").trim()):[];
+      if(v.hospitalName&&hs.length!==1)return no("IMPORT_HOSPITAL_CHANGED");
+      fields={catId:v.catId,hospitalId:hs[0]?.id??null,examinationTypeId:exam.id,plannedDate:{value:v.date,precision:"day",estimated:false},title:(v.examName+" "+v.date).slice(0,200),body,importSource:row.importSource};
+     }else fields={catId:v.catId,date:v.date,hospitalId:hospitals.length===1?hospitals[0].id:null,examinationTypeId:exam.id,title:(v.examName+" "+suffix).slice(0,200),body,importSource:row.importSource,...(v.period?{importPeriod:v.period}:{})};
+    }else if(type==="appointment"){
+     const hs=data.list("hospital").filter(h=>h.name.normalize("NFKC").trim()===v.hospitalName.normalize("NFKC").trim());if(hs.length!==1)return no("IMPORT_HOSPITAL_CHANGED");
+     fields={scope:{mode:"selected",catIds:v.catIds},hospitalId:hs[0].id,date:v.date,time:v.time,doctor:{kind:"none",name:""},purposeIds:[],purposeText:"",body,importSource:row.importSource};
     }else if(type==="concern")fields={scope:{mode:v.catIds.length?"selected":"none",catIds:v.catIds},title:(v.title||v.name).slice(0,200),body,status:"unconfirmed",statusReason:"",lineSent:false,importSource:row.importSource};
     else fields={name:v.name.slice(0,200),memo:body,importSource:row.importSource};
    }else{

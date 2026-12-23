@@ -218,6 +218,15 @@ try{
    assert.equal(d.list("note").filter(r=>r.importSource?.path==="stage-note.md").length,1);
   }finally{d.mediaLimits=actualLimits}
  });
+ await test("明示予約・検査予定の移行は原文と出典を保持し未確定は自由メモ",async()=>{
+  const cat=d.list("cat")[0],hospital=d.list("hospital")[0],raw="# 通院予約（"+cat.name+"）\n2027/01/05 9:30\n病院："+hospital.name+"\n2027/01/06 10:00\n病院：未登録の架空病院\n2027/01/07\n病院："+hospital.name+"\n# 検査予定（"+cat.name+"）\n2027/02/03\n検査種類：血液検査\n",m=createConnectedImport(d),a=file("schedules.md",enc(raw));
+  assert.equal((await m.load(a)).ok,true);assert.equal(m.list().candidates.filter(r=>r.recordType==="appointment").length,1);assert.equal(m.list().candidates.filter(r=>r.recordType==="examinationPlan").length,1);
+  const z=await m.commitAll({confirmed:true});assert.equal(z.ok,true,z.code);
+  const rows=m.list().candidates,appt=d.get("appointment",rows.find(r=>r.recordType==="appointment").recordId),plan=d.get("examinationPlan",rows.find(r=>r.recordType==="examinationPlan").recordId);
+  assert.equal(appt.scheduled.date,"2027-01-05");assert.equal(appt.scheduled.time,"09:30");assert.equal(appt.hospitalId,hospital.id);assert.equal(plan.plannedDate.value,"2027-02-03");assert.equal(appt.importSource.path,"schedules.md");assert.equal(plan.importSource.path,"schedules.md");assert.equal(rows.map(r=>r.raw).join(""),raw);
+  assert.equal(rows.find(r=>r.raw.includes("未登録の架空病院")).recordType,"note");
+  const before=sent.length;assert.equal((await m.load(a)).ok,true);assert.equal((await m.commitAll({confirmed:true})).ok,true);assert.equal(sent.slice(before).filter(x=>x.action==="record.create").length,0);
+ });
  await test("不正UTF-8・未対応拡張子・切断時の読込拒否",async()=>{assert.equal((await i.load(file("a.md",Buffer.from([0xff])))).ok,false);assert.equal((await i.load(file("a.html",enc("x")))).code,"IMPORT_FILE_TYPE");d.disconnect();assert.equal((await i.load(file("a.md",enc(raw)))).code,"REFRESH_REQUIRED")});
 }finally{await h.close()}
 console.table(tests);if(tests.some(x=>!x.ok))process.exitCode=1;

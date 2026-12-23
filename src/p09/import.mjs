@@ -92,6 +92,8 @@ function sourceCategory(title){
  if(/^血液検査(?:\s*\([^)]+\))?$/.test(name))return {kind:"examination",examName:"血液検査",name};
  if(/^(?:尿検査|腹部エコー|胸部X線|レントゲン|超音波検査)(?:\s*\([^)]+\))?$/.test(name))return {kind:"examination",examName:name.replace(/\s*\([^)]+\)$/,""),name};
  if(/^気になること(?:とか)?(?:\s*\([^)]+\))?$/.test(name))return {kind:"concern",name};
+ if(/^(?:通院予約|予約確定)(?:\s*\([^)]+\))?$/.test(name))return {kind:"appointment",name};
+ if(/^検査予定(?:\s*\([^)]+\))?$/.test(name))return {kind:"examinationPlan",name};
  if(/^お薬の種類$/.test(name))return {kind:"medicineCatalog",name};
  if(/^(?:診察[メめ][モも]|通院記録|診療記録)$/.test(name))return {kind:"visit",name};
  if(/^(?:自由メモ|自由めも|メモ|その他)$/.test(name))return {kind:"note",name};
@@ -129,6 +131,23 @@ function examinationDate(line){
  const day=m[1]+"-"+m[2].padStart(2,"0")+"-"+m[3].padStart(2,"0"),valid=validDate(day);
  return {value:valid?day:null,precision:valid?"day":"unknown",source,review:!valid||/[?？]/.test(source)};
 }
+// Only explicit schedule headings and dates, with no inferred time or facility.
+function scheduleDate(line){
+ const source=line.trim().normalize("NFKC").replace(/^#{1,6}\s+/,"").replace(/^日時\s*[:：]\s*/,"");
+ const m=source.match(/^(\d{4})[\/.-](\d{1,2})[\/.-](\d{1,2})(?:[ \t　]+([01]?\d|2[0-3]):([0-5]\d))?$/);
+ if(m){const value=m[1]+"-"+m[2].padStart(2,"0")+"-"+m[3].padStart(2,"0");return {value:validDate(value)?value:null,precision:validDate(value)?"day":"unknown",source,review:!validDate(value),time:m[4]!==undefined?m[4].padStart(2,"0")+":"+m[5]:null}}
+ if(/^\d{4}[\/.-]\d{1,2}/.test(source))return {value:null,precision:"unknown",source,review:true};
+ return null;
+}
+function schedulePlan(category,chunk,date,catIds){
+ if(!date||date.review||date.precision!=="day"||!catIds.length||/(?:未予約|仮予約|予約予定|未確定|キャンセル|取消|取り消し|延期|変更予定)/.test(chunk))return null;
+ const values=label=>[...new Set(chunk.split(/\r?\n/).map(l=>l.trim().normalize("NFKC").match(new RegExp("^"+label+"\\s*[:：]\\s*(.+)$"))?.[1]?.trim()).filter(Boolean))];
+ const hospital=values("病院"),exam=values("検査種類");
+ if(hospital.length>1)return null;
+ if(category.kind==="appointment"&&date.time&&hospital.length===1)return {kind:"appointment",name:category.name,catIds,date:date.value,time:date.time,hospitalName:hospital[0]};
+ if(category.kind==="examinationPlan"&&catIds.length===1&&exam.length===1&&exam[0].length<=200)return {kind:"examinationPlan",name:category.name,catId:catIds[0],date:date.value,examName:exam[0],hospitalName:hospital[0]??null};
+ return null;
+}
 function scanMarkdown({sourcePath,raw,inventory,excludedRanges=[],aliases={},sourceHash,reviewedForSecrets=false,visitSource=false,sourceTitle=""}){
  if(!archivePath(sourcePath)||!sourcePath.toLowerCase().endsWith(".md")||typeof raw!=="string"||raw.length>20*1024**2||!hashOK(sourceHash)||!inventory||!Array.isArray(inventory.items)||!Array.isArray(excludedRanges))return no("VALIDATION_ERROR");
  if(!reviewedForSecrets)return no("SECRET_REVIEW_REQUIRED");
@@ -152,13 +171,14 @@ function scanMarkdown({sourcePath,raw,inventory,excludedRanges=[],aliases={},sou
    // Well-formed external Markdown links do not refer to local archive originals.
    const remainder=chunk.replace(/!?\[[^\]\r\n]*\]\((<[^>\r\n]*>|[^)\r\n]+)\)/g,"").replace(/<(?:img|attachment)\b[^>\r\n]*>/gi,"");
    if(/(?:!\[|\]\(|<img\b|<attachment\b)/i.test(remainder)&&!attachments.length)flags.push("LINK_REVIEW");
-   const scoped=explicitCats(category?.name||sourceTitle,category?.kind==="examination"?chunk:"",aliases);
+   const scoped=explicitCats(category?.name||sourceTitle,["examination","appointment","examinationPlan"].includes(category?.kind)?chunk:"",aliases);
    let medicalPlan=null;
    // Explicit admission/discharge/death events with no test document are notes,
    // not evidence that a blood test took place on that date.
    const eventOnly=!attachments.length&&date?.precision==="day"&&chunk.split(/\r?\n/).slice(1).some(l=>/^(?:(?:[0-2]?\d:[0-5]\d|朝|午前|午後|夕方|夜)(?:[ \t　]*から)?[ \t　]*)?(?:入院|退院|永眠|逝去)(?:[ \t　]*(?:しました|した))?[。.]?[ \t　]*$/.test(l.trim()));
    if(category?.kind==="examination"&&!eventOnly&&scoped.length===1&&date&&!date.review&&["day","range"].includes(date.precision))medicalPlan={kind:"examination",catId:scoped[0],examName:category.examName,date:date.precision==="day"?date.value:date.period.end,period:date.period??null,name:category.name};
    else if(category?.kind==="concern"){const first=chunk.split(/\r?\n/).find(concernLine);if(first)medicalPlan={kind:"concern",name:category.name,title:first.trim().slice(0,100),catIds:scoped}}
+   else if(["appointment","examinationPlan"].includes(category?.kind))medicalPlan=schedulePlan(category,chunk,date,scoped);
    else if(category?.kind==="medicine"&&chunk.trim())medicalPlan={kind:"medicine",name:category.name};
    candidates.push({key:sourceHash+"-"+start+"-"+(start+chunk.length),sourcePath,start,end:start+chunk.length,raw:chunk,date,catIds:[...new Set(catIds)],explicitCatIds:scoped,weights,attachments,flags,kind:"unclassified",status:"review",...(medicalPlan?{medicalPlan}:{}),...(visitSection?{visitPlan:planVisitBlock(chunk,date,aliases)}:{})});
    chunk="";concernBoundary=false;
@@ -168,7 +188,7 @@ function scanMarkdown({sourcePath,raw,inventory,excludedRanges=[],aliases={},sou
     if(concernBoundary&&concernLine(line)){flush();start=offset;date=null}
     if(/^-{3,}$/.test(line.trim())&&chunk.split(/\r?\n/).some(concernLine))concernBoundary=true;
    }
-   const d=(category?.kind==="examination"?examinationDate(line):null)||dateCandidate(line,visitSection||category?.kind==="examination");
+   const schedule=["appointment","examinationPlan"].includes(category?.kind),d=schedule?scheduleDate(line):(category?.kind==="examination"?examinationDate(line):null)||dateCandidate(line,visitSection||category?.kind==="examination");
    const heading=line.match(/^(#{1,6})[ \t　]+([^\r\n]*)/),label=heading?cleanHeading(heading[2]):"",section=heading&&sourceCategory(label);
    // The drug catalog has explicitly marked individual drug headings, not dosage schedule entries.
    const drug=catalog&&heading&&/^#{2,6}$/.test(heading[1])&&/^[\s⚫●\uFE0E\uFE0F]+/u.test(heading[2])&&label?{kind:"medicine",name:label}:null;
