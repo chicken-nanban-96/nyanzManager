@@ -1590,22 +1590,36 @@ function createIndependentBackup({mode,sourceId,archiveId,archivePort,emptyArchi
   if(refs.size!==ids.size||[...refs].some(k=>!ids.has(k)))fail("MEDIA_NOT_CONNECTED");validateSnapshot(s,ids);
   return {snapshotHash:hash(JSON.stringify(s)),mediaHash:hash(JSON.stringify(media.map(mediaMeta).sort((a,b)=>a.id.localeCompare(b.id))))};
  }
- function load(){
+ const largeTotal=2*1024**3,largeCount=10000;
+ const fields=["id","name","mime","ext","size","sha256"];
+ function cleanMeta(a){if(!a||!id(a.id)||!a.id.startsWith("local-")||typeof a.name!=="string"||!a.name.length||a.name.length>180||/[\x00-\x1f\x7f\\/]/.test(a.name)||typeof a.mime!=="string"||typeof a.ext!=="string"||!gen(a.size)||a.size<1||a.size>maxFile||!digest(a.sha256))fail("INTEGRITY_ERROR");return Object.fromEntries(fields.map(k=>[k,a[k]]))}
+ function checkIndex(s,media){
+  if(!Array.isArray(media)||media.length>largeCount)fail("SIZE_LIMIT");
+  const ids=new Set(),refs=new Set();let total=0;
+  for(const m of media){const a=cleanMeta(m);if(ids.has(a.id)||(total+=a.size)>largeTotal)fail("SIZE_LIMIT");ids.add(a.id)}
+  function walk(x){if(!x||typeof x!=="object")return;if(Object.hasOwn(x,"attachmentId")&&!["sample-photo","sample-pdf","sample-video"].includes(x.attachmentId))refs.add(x.attachmentId);for(const v of Object.values(x))walk(v)}walk(s);
+  if(refs.size!==ids.size||[...refs].some(k=>!ids.has(k)))fail("MEDIA_NOT_CONNECTED");validateSnapshot(s,ids);
+  return {snapshotHash:hash(JSON.stringify(s)),mediaHash:hash(JSON.stringify(media.map(cleanMeta).sort((a,b)=>a.id.localeCompare(b.id))))};
+ }
+ function checkEntry(a){cleanMeta(a);if(!exact(a,[...fields,"chunks"])||!Array.isArray(a.chunks)||a.chunks.length!==Math.ceil(a.size/chunk)||a.chunks.some(r=>!exact(r,["key","sha256","bytes"])||!id(r.key)||!digest(r.sha256)||!gen(r.bytes)||r.bytes>maxBlob))fail("INTEGRITY_ERROR")}
+ function readArchiveOriginal(a){
+  checkEntry(a);const bytes=new Uint8Array(a.size);let offset=0;
+  for(const ref of a.chunks){const p=read(ref),n=Math.min(chunk,a.size-offset);if(!exact(p,["id","offset","hex"])||p.id!==a.id||p.offset!==offset||typeof p.hex!=="string"||p.hex.length!==2*n||!/^[0-9a-f]+$/.test(p.hex))fail("INTEGRITY_ERROR");for(let i=0;i<n;i++)bytes[offset+i]=parseInt(p.hex.slice(2*i,2*i+2),16);offset+=n}
+  const x={id:a.id,name:a.name,mime:a.mime,ext:a.ext,bytes};if(JSON.stringify(mediaMeta(x))!==JSON.stringify(cleanMeta(a)))fail("INTEGRITY_ERROR");return x;
+ }
+ function loadIndex(){
   const head=archivePort.readHead();if(!exact(head,["generation","manifest"])||!gen(head.generation))fail("INTEGRITY_ERROR");const m=read(head.manifest);
-  if(!exact(m,["schemaVersion","sourceId","generation","sourceGeneration","createdAt","snapshotHash","mediaHash","parts","media","previous"])||m.schemaVersion!==1||m.sourceId!==sourceId||m.generation!==head.generation||!gen(m.sourceGeneration)||!Number.isFinite(Date.parse(m.createdAt))||!digest(m.snapshotHash)||!digest(m.mediaHash)||!plain(m.parts)||!Array.isArray(m.media)||m.media.length>100)fail("INTEGRITY_ERROR");
+  if(!exact(m,["schemaVersion","sourceId","generation","sourceGeneration","createdAt","snapshotHash","mediaHash","parts","media","previous"])||m.schemaVersion!==1||m.sourceId!==sourceId||m.generation!==head.generation||!gen(m.sourceGeneration)||!Number.isFinite(Date.parse(m.createdAt))||!digest(m.snapshotHash)||!digest(m.mediaHash)||!plain(m.parts)||!Array.isArray(m.media)||m.media.length>largeCount)fail("INTEGRITY_ERROR");
   const kinds=["domain","medical","notes","notifications"],keys=Object.keys(m.parts);
   if(!(exact(m.parts,kinds)||exact(m.parts,[...kinds,"drafts"])))fail("INTEGRITY_ERROR");
   if(head.generation===0?m.previous!==null:!plain(m.previous))fail("INTEGRITY_ERROR");
   if(m.previous){const previous=read(m.previous);if(previous.sourceId!==sourceId||previous.generation!==m.generation-1||previous.sourceGeneration>=m.sourceGeneration)fail("INTEGRITY_ERROR")}
   const s={schemaVersion:2,mode:"SYNTHETIC_ONLY"};for(const k of keys){const p=read(m.parts[k]);if(!exact(p,["kind","state"])||p.kind!==k)fail("INTEGRITY_ERROR");s[k]=p.state}
-  let total=0;const media=m.media.map(a=>{
-   if(!exact(a,["id","name","mime","ext","size","sha256","chunks"])||!id(a.id)||!gen(a.size)||a.size<1||a.size>maxFile||(total+=a.size)>maxTotal||!digest(a.sha256)||!Array.isArray(a.chunks)||a.chunks.length!==Math.ceil(a.size/chunk))fail("INTEGRITY_ERROR");
-   const bytes=new Uint8Array(a.size);let offset=0;for(const ref of a.chunks){const p=read(ref),n=Math.min(chunk,a.size-offset);if(!exact(p,["id","offset","hex"])||p.id!==a.id||p.offset!==offset||typeof p.hex!=="string"||p.hex.length!==2*n||!/^[0-9a-f]+$/.test(p.hex))fail("INTEGRITY_ERROR");for(let i=0;i<n;i++)bytes[offset+i]=parseInt(p.hex.slice(2*i,2*i+2),16);offset+=n}
-   const x={id:a.id,name:a.name,mime:a.mime,ext:a.ext,bytes};if(mediaMeta(x).sha256!==a.sha256)fail("INTEGRITY_ERROR");return x;
-  });
-  const h=validateData(s,media);if(h.snapshotHash!==m.snapshotHash||h.mediaHash!==m.mediaHash)fail("INTEGRITY_ERROR");
-  return {head,manifest:m,snapshot:s,media};
+  for(const a of m.media)checkEntry(a);
+  const h=checkIndex(s,m.media);if(h.snapshotHash!==m.snapshotHash||h.mediaHash!==m.mediaHash)fail("INTEGRITY_ERROR");
+  return {head,manifest:m,snapshot:s,media:m.media};
  }
+ function load(){const x=loadIndex();if(x.media.length>100||x.media.reduce((n,m)=>n+m.size,0)>maxTotal)fail("SIZE_LIMIT");return {...x,media:x.media.map(readArchiveOriginal)}}
  const summary=x=>({backupGeneration:x.manifest.generation,sourceGeneration:x.manifest.sourceGeneration,createdAt:x.manifest.createdAt,snapshotHash:x.manifest.snapshotHash,mediaHash:x.manifest.mediaHash,originals:x.media.length});
  function capture(sourceJournal){
   // Capture before obtaining archive lock, even when both use the same ScriptLock.
@@ -1625,6 +1639,55 @@ function createIndependentBackup({mode,sourceId,archiveId,archivePort,emptyArchi
    try{if(JSON.stringify(archivePort.readHead())!==JSON.stringify(head))return no("OUTCOME_UNKNOWN");return ok(summary(load()))}catch{return no("OUTCOME_UNKNOWN")}
   });
  }
+ // Bounded-memory, resumable backup. Every call handles at most one
+ // original. The old complete backup head remains available until publication.
+ // Source and archive may share a physical ScriptLock: never nest them.
+ function captureStep(sourceJournal){
+  if(typeof archivePort.readStageHead!=="function"||typeof archivePort.writeStageHead!=="function")return no("NOT_IMPLEMENTED");
+  const src=sourceJournal.readCurrent({metadataOnly:true});if(!src.ok)return src;
+  const {snapshot:s,generation}=src.data,expected=src.data.media.map(cleanMeta),h=checkIndex(s,expected);
+  const plan=guard(()=>{
+   const oldHead=archivePort.readHead(),old=oldHead===null?null:loadIndex(),stage=archivePort.readStageHead();
+   if(old&&generation<old.manifest.sourceGeneration)fail("STALE_GENERATION");
+   if(old&&generation===old.manifest.sourceGeneration){if(h.snapshotHash!==old.manifest.snapshotHash||h.mediaHash!==old.manifest.mediaHash)fail("SOURCE_MISMATCH");return ok({complete:true,...summary(old)})}
+   let p=stage===null?null:read(stage.manifest);
+   if(p&&(!exact(p,["schemaVersion","sourceId","sourceGeneration","snapshotHash","mediaHash","previous","parts","expected","completed","createdAt"])||p.schemaVersion!==1||p.sourceId!==sourceId||!gen(p.sourceGeneration)||!digest(p.snapshotHash)||!digest(p.mediaHash)||!plain(p.parts)||!Array.isArray(p.expected)||!Array.isArray(p.completed)||p.completed.length>p.expected.length||!Number.isFinite(Date.parse(p.createdAt))))fail("INTEGRITY_ERROR");
+   if(p&&p.sourceGeneration>generation)fail("STALE_GENERATION");
+   if(!p||p.sourceGeneration!==generation||JSON.stringify(p.previous)!==JSON.stringify(oldHead?.manifest??null)){
+    if(!old&&!stage&&emptyArchive()!==true)fail("ROOT_NOT_EMPTY");
+    const parts={};for(const k of ["domain","medical","notes","notifications",...(s.drafts?["drafts"]:[])])parts[k]=put({kind:k,state:s[k]});
+    p={schemaVersion:1,sourceId,sourceGeneration:generation,...h,previous:oldHead?.manifest??null,parts,expected,completed:[],createdAt:now()};
+    const checkpoint={generation:(stage?.generation??0)+1,manifest:put(p)};archivePort.writeStageHead(checkpoint);
+    if(JSON.stringify(archivePort.readStageHead())!==JSON.stringify(checkpoint))fail("OUTCOME_UNKNOWN");
+    return ok({complete:false,checkpoint,progress:0,total:expected.length,initialized:true});
+   }
+   if(p.snapshotHash!==h.snapshotHash||p.mediaHash!==h.mediaHash||JSON.stringify(p.expected)!==JSON.stringify(expected))fail("SOURCE_MISMATCH");
+   for(const [i,a] of p.completed.entries()){checkEntry(a);if(JSON.stringify(cleanMeta(a))!==JSON.stringify(expected[i]))fail("INTEGRITY_ERROR")}
+   if(p.completed.length===expected.length){
+    const manifest={schemaVersion:1,sourceId,generation:(oldHead?.generation??-1)+1,sourceGeneration:generation,createdAt:p.createdAt,...h,parts:p.parts,media:p.completed,previous:p.previous};
+    const head={generation:manifest.generation,manifest:put(manifest)};
+    try{archivePort.writeHead(head)}catch{if(JSON.stringify(archivePort.readHead())!==JSON.stringify(head))return no("OUTCOME_UNKNOWN")}
+    if(JSON.stringify(archivePort.readHead())!==JSON.stringify(head))return no("OUTCOME_UNKNOWN");
+    return ok({complete:true,...summary(loadIndex())});
+   }
+   const a=expected[p.completed.length],prior=old?.media.find(x=>x.id===a.id);
+   return ok({complete:false,checkpoint:stage,next:a,prior:prior&&JSON.stringify(cleanMeta(prior))===JSON.stringify(a)?prior:null,progress:p.completed.length,total:expected.length});
+  });
+  if(!plan.ok||plan.data.complete||plan.data.initialized)return plan;
+  const q=plan.data;let original=null;
+  if(!q.prior){const r=sourceJournal.readOriginal(q.next.id,generation);if(!r.ok)return r;original=r.data;if(JSON.stringify(mediaMeta(original))!==JSON.stringify(q.next))return no("SOURCE_MISMATCH")}
+  return guard(()=>{
+   if(JSON.stringify(archivePort.readStageHead())!==JSON.stringify(q.checkpoint))return no("STALE_GENERATION");
+   const p=read(q.checkpoint.manifest);if(p.sourceGeneration!==generation||p.completed.length!==q.progress)return no("STALE_GENERATION");
+   let entry=q.prior;
+   if(entry){readArchiveOriginal(entry)}else{const chunks=[];for(let offset=0;offset<original.bytes.length;offset+=chunk)chunks.push(put({id:original.id,offset,hex:hex(original.bytes.subarray(offset,offset+chunk))}));entry={...q.next,chunks};readArchiveOriginal(entry)}
+   p.completed.push(entry);const checkpoint={generation:q.checkpoint.generation+1,manifest:put(p)};archivePort.writeStageHead(checkpoint);
+   if(JSON.stringify(archivePort.readStageHead())!==JSON.stringify(checkpoint))return no("OUTCOME_UNKNOWN");
+   return ok({complete:false,sourceGeneration:generation,progress:p.completed.length,total:p.expected.length});
+  });
+ }
+ function verifyIndex(){return guard(()=>ok(summary(loadIndex())))}
+ function verifyOriginal(id){return guard(()=>{const x=loadIndex(),a=x.media.find(m=>m.id===id);if(!a)return no("NOT_FOUND");readArchiveOriginal(a);return ok({id,size:a.size,sha256:a.sha256})})}
  function verify(){return guard(()=>ok(summary(load())))}
  function restoreIsolated({destinationId,destinationJournal}){
   if(!id(destinationId)||destinationId===sourceId||destinationId===archiveId||!destinationJournal)return no("UNSAFE_ROOT");
@@ -1634,7 +1697,7 @@ function createIndependentBackup({mode,sourceId,archiveId,archivePort,emptyArchi
   const restored=destinationJournal.readCurrent();if(!restored.ok)return no("OUTCOME_UNKNOWN");
   try{const h=validateData(restored.data.snapshot,restored.data.media);return h.snapshotHash===manifest.snapshotHash&&h.mediaHash===manifest.mediaHash?ok({sourceGeneration:manifest.sourceGeneration,originals:media.length,...h}):no("INTEGRITY_ERROR")}catch{return no("INTEGRITY_ERROR")}
  }
- return {capture,verify,restoreIsolated};
+ return {capture,captureStep,verify,verifyIndex,verifyOriginal,restoreIsolated};
 }
 
 return {createIndependentBackup};
