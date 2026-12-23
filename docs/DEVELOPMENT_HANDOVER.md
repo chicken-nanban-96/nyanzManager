@@ -281,3 +281,7 @@ Pages 51010616899 成功、所有者がGETのP03G_SYNTHETIC_ONLY応答確認、G
 
 ## P03g v5実機測定・v6内部高速化とowner計測（2026-12-22 23:58 JST以降）
 所有者は45b2571のCode.gs全置換、同一deployment新version、HTTP_ENABLE=1で再開完了。ログイン本人計測8〜9秒、自由メモ「速度試験4」保存約7秒。23:58実行一覧の23:54:04 doPostは7.549秒、直前23:53:16は4.007秒、23:53:10は2.268秒。23:47:52 disableP03g 2.498秒。詳細ログは行タップ無反応、Cloudのロググレーアウト。dcaab74903c6a899103ae27be032767f71fd7905でv6候補: P03gのみ同一物理lock内の新規作成fileの検証済metadata再利用（実際のbytes readback/hash/長さ確認維持、次要求で再検証）、head読取をlock内キャッシュ、write前に必ず無効化しportの旧generation確認と実readback維持。新規通常保存inlineのfixture試験はfile metadata取得1回、head読取3回、blob読取2回、auth読取1回。書込前後の例外、同一operation再送一意性試験も追加。成功したlogin/create/updateのみ固定数値timingをScriptCacheへ別々に6時間以内のbest effort保存（早期消失可）、owner専用showP03gTiming実行で最新結果をログ表示、HTTP経由不可、認証・記録・ファイルIDは保存しない。測定保存の時間はdurationMsに含まれずconsoleのmeasurementOverheadMsに分離。CI 51089957261 job157757065752 全steps success確認（個別ログ取得は一時404）。未配備、実機性能未計測。画面変更なし。次は現在のdisableP03g（0保持）→dcaab74 Code.gs全置換→同じdeployment新version→HTTP_ENABLEを1→loginと「速度試験5」保存→showP03gTiming実行。初期化不要。実データ禁止。
+
+
+## P09 全件一括移行方針（2026-12-23）
+所有者要望：取り込み対象の選別・個別承認・猫指定は不要。エクスポートされた全件（添付原本も含む）を取り込み、分類は後から行う。接続試験UIを一括操作に変更。現在は架空データ専用、添付不要な原文のみ既存の冪等operation IDで順次保存、全体で一度の秘密情報確認、結果不明/接続失効で停止。添付参照のある候補と安全検査該当候補は未登録件数として明示し、本文だけで完了させない。従来の個別操作APIは既存試験との互換のため内部に残るが接続UIからは外した。実添付の取り込み・元タイトル/作成更新日時/フォルダ保存・全形式/孤立添付照合・大容量・永続再開・iPhoneエクスポートは未完成。実データ禁止。CI/Pages実配備は別途確認。

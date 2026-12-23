@@ -5,12 +5,12 @@ const no=code=>({ok:false,code}),clone=x=>JSON.parse(JSON.stringify(x)),encoder=
 const sha=async b=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",b)),x=>x.toString(16).padStart(2,"0")).join("");
 const secretLike=s=>/(?:password|passwd|api[_ -]?key|secret|token|パスワード|暗証番号|認証情報|秘密鍵)\s*[:：=]|-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:ghp_|github_pat_|sk_live_|AKIA)[A-Za-z0-9_]{12,}/i.test(s);
 function createConnectedImport(data,{digest=sha}={}){
- let items=[],meta=null,epoch=0,busy=false;
+ let items=[],meta=null,epoch=0,busy=false,batching=false;
  function clear(){epoch++;items=[];meta=null}
  function available(){return data.mode==="CONNECTED_SYNTHETIC_ONLY"&&data.state().phase==="ready"}
  function list(){return meta?{...meta,candidates:clone(items)}:null}
  async function load(file){
-  if(!available())return no("REFRESH_REQUIRED");if(busy)return no("BUSY");
+  if(!available())return no("REFRESH_REQUIRED");if(busy||batching)return no("BUSY");
   if(!file||typeof file.name!=="string"||!Number.isSafeInteger(file.size)||file.size<1||file.size>MAX_INPUT||typeof file.arrayBuffer!=="function")return no("IMPORT_SIZE_LIMIT");
   const lower=file.name.toLowerCase();if(!lower.endsWith(".md")&&!lower.endsWith(".zip"))return no("IMPORT_FILE_TYPE");
   busy=true;const e=epoch,actor=data.actor;
@@ -43,14 +43,14 @@ function createConnectedImport(data,{digest=sha}={}){
   finally{busy=false}
  }
  function review(id,{confirmed=false,allowTextOnly=false,skip=false}={}){
-  if(!available()||meta?.actor!==data.actor||busy)return no("REFRESH_REQUIRED");
+  if(!available()||meta?.actor!==data.actor||busy||batching)return no("REFRESH_REQUIRED");
   const row=items.find(x=>x.id===id);if(!row||["imported","blocked"].includes(row.state))return no("NOT_REVIEWABLE");
   if(skip){row.state="skipped";return {ok:true}}
   if(confirmed!==true)return no("SECRET_REVIEW_REQUIRED");
   if(row.requiresTextOnly&&allowTextOnly!==true)return no("ATTACHMENT_REVIEW_REQUIRED");
   row.state="approved";return {ok:true}
  }
- async function commit(id){
+ async function commitOne(id){
   if(!available()||meta?.actor!==data.actor)return no("REFRESH_REQUIRED");if(busy)return no("BUSY");
   const row=items.find(x=>x.id===id);
   if(!row||!["approved","imported"].includes(row.state))return no("REVIEW_REQUIRED");
@@ -66,6 +66,29 @@ function createConnectedImport(data,{digest=sha}={}){
    row.state="imported";row.recordId=recordId;return {...z,data:{id:recordId}};
   }finally{busy=false}
  }
- return {load,list,review,commit,clear};
+ function summary(){
+  return {total:items.length,imported:items.filter(x=>x.state==="imported").length,blocked:items.filter(x=>x.state==="blocked").length,attachmentsPending:items.filter(x=>x.state!=="imported"&&x.state!=="blocked"&&x.requiresTextOnly).length,remaining:items.filter(x=>x.state!=="imported"&&x.state!=="blocked"&&!x.requiresTextOnly).length};
+ }
+ async function commit(id){return batching?no("BUSY"):commitOne(id)}
+ async function commitAll({confirmed=false,onProgress=()=>{}}={}){
+  if(!available()||meta?.actor!==data.actor)return no("REFRESH_REQUIRED");
+  if(busy||batching)return no("BUSY");if(confirmed!==true)return no("SECRET_REVIEW_REQUIRED");
+  const e=epoch,actor=data.actor;batching=true;
+  const result=(code)=>({ok:code==="OK",code,data:summary()});
+  try{
+   for(const row of items){
+    if(e!==epoch||!available()||data.actor!==actor)return result("REFRESH_REQUIRED");
+    if(row.state==="imported"||row.state==="blocked"||row.requiresTextOnly)continue;
+    row.state="approved";
+    const z=await commitOne(row.id);
+    if(e!==epoch)return no("CANCELLED");
+    if(!z.ok)return result(z.code);
+    try{onProgress(summary())}catch{}
+    if(z.refreshRequired||!available())return result("REFRESH_REQUIRED");
+   }
+   const s=summary();return result(s.imported===s.total?"OK":"IMPORT_INCOMPLETE");
+  }finally{batching=false}
+ }
+ return {load,list,review,commit,commitAll,summary,clear};
 }
 export {createConnectedImport};
