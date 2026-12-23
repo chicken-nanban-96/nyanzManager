@@ -14,6 +14,17 @@ try{
  await test("別利用者HTTP認証と実接続データの読み出し",async()=>{assert.equal((await admin.call("session.me")).data.user.userId,"fixture-admin");assert.equal((await member.call("session.me")).data.user.userId,"fixture-member");const d=data();assert.equal((await d.refresh()).ok,true);assert.equal(d.list("cat").length,3)});
  await test("共有記録保存・別HTTP要求再取得・再送一件のみ",async()=>{const p={operationId:randomUUID(),type:"chartNumber",fields:{catId:"cat-a",hospitalId:"hospital-a",number:"0012"}},r=await member.call("record.create",p);assert.equal(r.ok,true,r.code);assert.equal((await admin.call("record.get",{target:{type:"chartNumber",id:r.data.id}})).data.item.number,"0012");assert.equal((await member.call("record.create",p)).data.id,r.data.id);assert.equal((await admin.call("record.list",{type:"chartNumber"})).data.items.length,1)});
  await test("接続アダプタの下書きは再起動後も本人限定",async()=>{const d=data();assert.equal((await d.refresh()).ok,true);assert.equal((await d.drafts.save("http-draft",0,{title:"架空"})).ok,true);const next=data();assert.equal((await next.refresh()).ok,true);assert.equal(next.drafts.items()[0].value.title,"架空");assert.equal((await member.call("draft.get",{id:"http-draft"})).code,"NOT_FOUND")});
+ await test("新規記録とタグを一世代で保存・再送と別利用者共有・不正タグは記録も保存しない",async()=>{
+ const d=data();assert.equal((await d.refresh()).ok,true);
+ const tag=(await d.save("tag",{name:"架空初期タグ",color:"#6b8975"})).item,p={operationId:randomUUID(),type:"concern",fields:{scope:{mode:"selected",catIds:["cat-a"]},title:"架空初期タグ試験",body:"本文",status:"unconfirmed",statusReason:"",lineSent:false},initialTagIds:[tag.id]};
+ const before=(await admin.call("view.load")).data.generation,z=await admin.call("record.create",p);assert.equal(z.ok,true,z.code);
+ assert.equal((await admin.call("view.load")).data.generation,before+1);
+ assert.deepEqual((await member.call("tags.get",{target:{type:"concern",id:z.data.id}})).data.tagIds,[tag.id]);
+ assert.equal((await admin.call("record.create",p)).data.id,z.data.id);assert.equal((await admin.call("record.create",{...p,initialTagIds:["missing"]})).code,"OPERATION_MISMATCH");
+ assert.equal((await admin.call("operation.status",{operationId:p.operationId+"-tags"})).code,"NOT_FOUND");
+ const n=(await admin.call("record.list",{type:"concern"})).data.items.length,bad=await admin.call("record.create",{...p,operationId:randomUUID(),initialTagIds:["missing"]});
+ assert.equal(bad.ok,false);assert.equal((await admin.call("record.list",{type:"concern"})).data.items.length,n);
+ });
  await test("ログアウト後のHTTPアクセス拒否",async()=>{assert.equal((await member.call("session.logout")).ok,true);assert.equal((await member.call("record.list",{type:"cat"})).code,"SESSION_EXPIRED")});
 }finally{await host.close()}
 console.table(rows);if(rows.some(r=>!r.ok))process.exitCode=1;

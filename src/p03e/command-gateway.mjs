@@ -248,27 +248,41 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
      if(!entry||entry.kind!==kind||entry.entry.signature!==signature)return no("INTEGRITY_ERROR");
      consumeDraft(next,result);const write=journal.commit(next,generation,lookup);return write.ok?resultOf(entry.entry):no(write.code||"MAINTENANCE");
     }
-    let req,kind,old=null;
+    let req,kind,old=null,initialTags=null;
     if(r.action==="settings.update"){
      if(!exact(p,["operationId","expectedRevision","patch"])||!id(p.operationId)||!revision(p.expectedRevision)||!plain(p.patch))return no("VALIDATION_ERROR");
      kind="notes";req={operationId:p.operationId,revision:p.expectedRevision,patch:p.patch};
     }else{
      const create=r.action==="record.create";
-     if(create?(!exact(p,["operationId","type","fields"])||!types.includes(p.type)):(!exact(p,["operationId","target","expectedRevision","fields"])||!target(p.target)||!revision(p.expectedRevision)||p.expectedRevision<1))return no("VALIDATION_ERROR");
+     if(create?(!(exact(p,["operationId","type","fields"])||exact(p,["operationId","type","fields","initialTagIds"]))||!types.includes(p.type)):(!exact(p,["operationId","target","expectedRevision","fields"])||!target(p.target)||!revision(p.expectedRevision)||p.expectedRevision<1))return no("VALIDATION_ERROR");
      if(!id(p.operationId)||!plain(p.fields)||own(p.fields,"primaryDoctorSnapshot"))return no("VALIDATION_ERROR");
      const type=create?p.type:p.target.type;
+     if(create&&own(p,"initialTagIds")){
+      if(type==="note"||!api.visible.includes(type)||p.operationId.length>90||!Array.isArray(p.initialTagIds)||!p.initialTagIds.length||p.initialTagIds.length>100||!p.initialTagIds.every(id)||new Set(p.initialTagIds).size!==p.initialTagIds.length)return no("VALIDATION_ERROR");
+      initialTags=p.initialTagIds;
+     }
      req={type,id:create?null:p.target.id,revision:create?0:p.expectedRevision,operationId:p.operationId,payload:p.fields};
      kind=core.includes(type)?"domain":medical.includes(type)?"medical":"notes";
     }
-    const prior=locate(s,p.operationId),signature=JSON.stringify(kind==="domain"?{actor,req}:{actor,request:req});
+    const prior=locate(s,p.operationId),baseSignature=JSON.stringify(kind==="domain"?{actor,req}:{actor,request:req}),signature=initialTags?JSON.stringify({actor,taggedCreate:req,tagIds:initialTags}):baseSignature;
     if(prior){if(prior.kind!==kind||prior.entry.signature!==signature)return no("OPERATION_MISMATCH");return resultOf(prior.entry)}
+    if(initialTags&&(locate(s,p.operationId+"-tags")||initialTags.some(tag=>!api.get("tag",tag))))return no("VALIDATION_ERROR");
     if(r.action==="record.update"){old=api.get(req.type,req.id);if(!old)return no("NOT_FOUND");old={...old,revision:req.revision}}
     const result=r.action==="settings.update"?api.updateSettings(req.patch,req.revision,req.operationId):api.save(req.type,req.payload,old,req.operationId);
+    if(initialTags&&result.ok){
+     const record=result.item??result.data,assigned=api.setRecordTags(record,initialTags,0,p.operationId+"-tags");
+     if(!assigned.ok)return no(assigned.code||"VALIDATION_ERROR");
+    }
     const next=api.snapshot(),changed=JSON.stringify(next)!==JSON.stringify(s);
     if(!changed)return result.ok?no("INTEGRITY_ERROR"):no(result.code||"VALIDATION_ERROR");
     if(!result.ok&&result.code!=="CONFLICT")return no(result.code||"VALIDATION_ERROR");
     const entry=locate(next,p.operationId);
-    if(!entry||entry.kind!==kind||entry.entry.signature!==signature)return no("INTEGRITY_ERROR");
+    if(!entry||entry.kind!==kind||entry.entry.signature!==baseSignature)return no("INTEGRITY_ERROR");
+    if(initialTags){
+     const tag=locate(next,p.operationId+"-tags"),tagged=result.item??result.data;
+     if(!result.ok||tag?.kind!=="notes"||tag.sig.actor!==actor||tag.entry.result.data?.target?.id!==tagged?.id)return no("INTEGRITY_ERROR");
+     entry.entry.signature=signature;tag.entry.signature=JSON.stringify({actor,internalFor:p.operationId});
+    }
     consumeDraft(next,result);
     const write=journal.commit(next,generation,lookup);if(!write.ok)return no(write.code||"MAINTENANCE");
     return resultOf(entry.entry);

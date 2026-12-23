@@ -144,7 +144,7 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
  const idCommand=(action,r,extra={},operationId=op())=>write(action,{operationId,id:r.id,expectedRevision:r.revision,...extra});
  const settingCommand=(action,extra,expectedRevision=settings().revision,operationId=op())=>write(action,{operationId,expectedRevision,...extra});
  const methods={
-  save,updateSettings:(patch,revision=settings().revision,operationId=op())=>settingCommand("settings.update",{patch},revision,operationId),
+  save,createTagged:(type,fields,initialTagIds,operationId=op())=>write("record.create",{operationId,type,fields,initialTagIds}).then(resultItem),updateSettings:(patch,revision=settings().revision,operationId=op())=>settingCommand("settings.update",{patch},revision,operationId),
   trashChange:(r,restore=false,operationId=op())=>targetCommand(restore?"trash.restore":"trash.delete",r,{},operationId),
   setRecordTags:(r,tagIds,expectedRevision,operationId=op())=>write("tags.set",{operationId,target:ref(r),expectedRevision,tagIds}),
   link:(r,other,kind,operationId=op())=>{const pair=requireModel().relationKinds[kind];if(!pair)return Promise.resolve(no("VALIDATION_ERROR"));const [a,b]=r.type===pair[0]?[r,other]:[other,r];return write("relation.link",{operationId,kind,from:revRef(a),to:revRef(b)})},
