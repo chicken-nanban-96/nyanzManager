@@ -11,8 +11,8 @@ function p03gConfig_(p){
 }
 function p03gCapacityProfile_(p){
  const value=p.get("P03G_CAPACITY_PROFILE");
- if(value===null||value==="legacy")return {maxCommittedBytes:24*1024*1024,maxCommittedCount:100};
- if(value==="large_trial")return {maxCommittedBytes:2*1024**3,maxCommittedCount:10000};
+ if(value===null||value==="legacy")return {maxCommittedBytes:24*1024*1024,maxCommittedCount:100,maxOriginalBytes:12*1024*1024};
+ if(value==="large_trial")return {maxCommittedBytes:2*1024**3,maxCommittedCount:10000,maxOriginalBytes:24*1024*1024};
  throw Error("INVALID_CAPACITY_PROFILE");
 }
 function p03gServer_(d,{http=false}={}){
@@ -75,7 +75,7 @@ function p03gBackupStep_(d){
  if(p.get("P03G_ENABLE")!=="SYNTHETIC_ONLY"||p.get("P03G_INIT")!=="COMPLETE"||!p03gHttpEnabled_(p)||p.get("P03G_BACKUP_ENABLE")!=="SYNTHETIC_ONLY")return {ok:false,code:"DISABLED"};
  if(typeof archiveId!=="string"||!/^[A-Za-z0-9_-]{1,100}$/.test(archiveId)||archiveId===d.rootId)return {ok:false,code:"UNSAFE_ROOT"};
  try{
-  const cfg={mode:"SYNTHETIC_ONLY",hash:d.hash,hashBytes:d.hashBytes,byteSize:d.byteSize,detectMedia:p03gDetectMedia_};
+  const cfg={mode:"SYNTHETIC_ONLY",hash:d.hash,hashBytes:d.hashBytes,byteSize:d.byteSize,detectMedia:p03gDetectMedia_,...p03gCapacityProfile_(p)};
   const src=createP03gJournal_({...cfg,...p03gCapacityProfile_(p),backend:createDrivePort(d),compact:true,reuseParts:true,deferMedia:true});
   const archivePort=createDrivePort({...d,rootId:archiveId,keyPrefix:"P03G_BACKUP_",expectedRootName:"NyanzManager-P03g-Backup-SYNTHETIC",filePrefix:"p03g-backup-"});
   const backup=createP03gBackup_({...cfg,sourceId:d.rootId,archiveId,archivePort,emptyArchive:()=>d.drive.empty(archiveId),now:()=>new Date(d.nowMs()).toISOString()});
@@ -90,7 +90,7 @@ function p03gRestoreStep_(d){
  if(p.get("P03G_ENABLE")!=="SYNTHETIC_ONLY"||p.get("P03G_INIT")!=="COMPLETE"||p.get("P03G_HTTP_ENABLE")!=="0"||p.get("P03G_BACKUP_ENABLE")!=="SYNTHETIC_ONLY"||p.get("P03G_RESTORE_ENABLE")!=="SYNTHETIC_ONLY")return {ok:false,code:"DISABLED"};
  if(![d.rootId,archiveId,destinationId].every(x=>typeof x==="string"&&/^[A-Za-z0-9_-]{1,100}$/.test(x))||new Set([d.rootId,archiveId,destinationId]).size!==3)return {ok:false,code:"UNSAFE_ROOT"};
  try{
-  const cfg={mode:"SYNTHETIC_ONLY",hash:d.hash,hashBytes:d.hashBytes,byteSize:d.byteSize,detectMedia:p03gDetectMedia_};
+  const cfg={mode:"SYNTHETIC_ONLY",hash:d.hash,hashBytes:d.hashBytes,byteSize:d.byteSize,detectMedia:p03gDetectMedia_,...p03gCapacityProfile_(p)};
   const archivePort=createDrivePort({...d,rootId:archiveId,keyPrefix:"P03G_BACKUP_",expectedRootName:"NyanzManager-P03g-Backup-SYNTHETIC",filePrefix:"p03g-backup-"});
   const destinationPort=createDrivePort({...d,rootId:destinationId,keyPrefix:"P03G_RESTORE_",expectedRootName:"NyanzManager-P03g-Restore-SYNTHETIC",filePrefix:"p03g-restore-"});
   const dest=createP03gJournal_({...cfg,...p03gCapacityProfile_(p),backend:destinationPort,compact:true,reuseParts:true,deferMedia:true});

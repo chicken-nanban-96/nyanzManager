@@ -10,7 +10,7 @@ function safe(x,depth=0){if(depth>40)return false;if(x===null||typeof x==="boole
 function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSize,detectMedia,staging=null,now=()=>Date.now(),deferMedia=false,storageQuota=null,deltaViews=false}){
  if(mode!=="SYNTHETIC_ONLY"||typeof withRequestLock!=="function")throw Error("DISABLED");
  // Private staging is deliberately volatile until a record commits the original.
- const volatilePending=new Map(),chunkLimit=65536,uploadChunkLimit=131072,fileLimit=12*1024*1024,stageLimit=24*1024*1024,totalLimit=journal.mediaLimits?.maxCommittedBytes??stageLimit,countLimit=journal.mediaLimits?.maxCommittedCount??100;
+ const volatilePending=new Map(),chunkLimit=65536,uploadChunkLimit=131072,fileLimit=journal.mediaLimits?.maxFile??12*1024*1024,stageLimit=24*1024*1024,totalLimit=journal.mediaLimits?.maxCommittedBytes??stageLimit,countLimit=journal.mediaLimits?.maxCommittedCount??100;
  const hex=b=>Array.from(b,x=>x.toString(16).padStart(2,"0")).join("");
  const meta=m=>({id:m.id,name:m.name,mime:m.mime,ext:m.ext,size:m.size??m.bytes.length});
  function locate(s,op){const a=[["domain",s.domain.operations],["medical",s.medical.ops],["notes",s.notes.ops]].filter(([k,m])=>own(m,op));if(a.length>1)throw Error("INTEGRITY_ERROR");if(!a.length)return null;const [kind,m]=a[0],entry=m[op],sig=JSON.parse(entry.signature);return {kind,entry,sig}}
@@ -32,12 +32,13 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
     function refs(x,out){if(!x||typeof x!=="object")return;if(own(x,"attachmentId"))out.add(x.attachmentId);for(const v of Object.values(x))refs(v,out)}
     if(r.action==="view.load"){
      if(!exact(p,[])&&!(exact(p,["includeDrafts"])&&p.includeDrafts===true)&&!(deltaViews&&exact(p,["includeDrafts","knownGeneration"])&&p.includeDrafts===true&&revision(p.knownGeneration)))return no("VALIDATION_ERROR");
-     if(deltaViews&&p.knownGeneration===generation)return ok({generation,actor,notModified:true});
+     const mediaLimits={maxFile:fileLimit,maxCommittedBytes:totalLimit,maxCommittedCount:countLimit,maxStageBytes:stageLimit};
+     if(deltaViews&&p.knownGeneration===generation)return ok({generation,actor,notModified:true,mediaLimits});
      const part=(x,key)=>({generation:x.generation,[key]:x[key],history:x.history});
      const notification=s.notifications;
      const visibleMedia=new Set(),shared={domain:part(s.domain,"shards"),medical:part(s.medical,"records"),notes:part(s.notes,"records")};
      refs(shared,visibleMedia);refs(draftState.owners[actor],visibleMedia);
-     return ok(clone({generation,actor,shared,settings:s.notes.settings[actor],notification:{generation:notification.generation,sequence:notification.sequence,settings:notification.settings[actor],inbox:notification.inbox[actor]},media:media.filter(m=>visibleMedia.has(m.id)).map(meta),...(p.includeDrafts===true?{drafts:{generation,items:Object.values(draftState.owners[actor])},inlineView:true,...(deltaViews?{deltaView:true}:{})}:{})}));
+     return ok(clone({generation,actor,shared,settings:s.notes.settings[actor],notification:{generation:notification.generation,sequence:notification.sequence,settings:notification.settings[actor],inbox:notification.inbox[actor]},media:media.filter(m=>visibleMedia.has(m.id)).map(meta),...(p.includeDrafts===true?{drafts:{generation,items:Object.values(draftState.owners[actor])},inlineView:true,...(deltaViews?{deltaView:true,mediaLimits}:{})}:{})}));
     }
     if(r.action==="storage.usage"){
      if(!exact(p,[]))return no("VALIDATION_ERROR");

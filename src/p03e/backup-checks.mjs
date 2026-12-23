@@ -1,7 +1,7 @@
 function backupChecks({createDemoData,createSnapshotJournal,createIndependentBackup,createDrivePort,detectMedia,hash,hashBytes,byteSize}){
  const rows=[],test=(name,fn)=>{try{rows.push({name,ok:!!fn()})}catch(e){rows.push({name,ok:false,error:e.message})}};
  let seq=0;const uuid=()=>"fixture-"+ ++seq,now=()=>"2026-12-21T12:00:00Z",owner="fixture@example.invalid";
- function setup(heic=false){
+ function setup(heic=false,maxOriginalBytes=12*1024*1024){
   let held=false;
   function port(rootId,keyPrefix,expectedRootName,filePrefix){
    const props=new Map([[keyPrefix+"ENABLE","SYNTHETIC_ONLY"],[keyPrefix+"ROOT_ID",rootId]]),files=new Map();let failure=null;
@@ -26,7 +26,7 @@ function backupChecks({createDemoData,createSnapshotJournal,createIndependentBac
   const snapshot=a.snapshot();snapshot.drafts={generation:1,owners:{"fixture-admin":{},"fixture-member":{draft:{id:"draft",revision:1,value:{attachmentId:original.id,text:"架空下書き"},updatedAt:now()}}}};
   const z=src.journal.initialize(snapshot,id=>id===original.id?original:null);if(!z.ok)throw Error(z.code);
   src.props.set("P03E_AUTH","DO-NOT-BACK-UP-AUTH");
-  const archive=createIndependentBackup({mode:"SYNTHETIC_ONLY",sourceId:"source",archiveId:"archive",archivePort:arc.p,emptyArchive:arc.empty,hash,hashBytes,byteSize,detectMedia,now});
+  const archive=createIndependentBackup({mode:"SYNTHETIC_ONLY",sourceId:"source",archiveId:"archive",archivePort:arc.p,emptyArchive:arc.empty,hash,hashBytes,byteSize,detectMedia,now,maxOriginalBytes});
   const update=()=>{const x=src.journal.readCurrent(),d=createDemoData({uuid,now,initialState:x.data.snapshot});const r=d.save("chartNumber",{catId:"cat-a",hospitalId:"hospital-a",number:"0042"},null,"backup-next");if(!r.ok)throw Error(r.code);const z=src.journal.commit(d.snapshot(),x.data.generation);if(!z.ok)throw Error(z.code);return z};
   return {src,arc,dst,archive,original,update,held:()=>held};
  }
@@ -50,9 +50,9 @@ function backupChecks({createDemoData,createSnapshotJournal,createIndependentBac
  for(let i=0;i<4;i++){const r=x.archive.captureStep(x.src.journal);if(!r.ok)throw Error(r.code);if(r.data.complete)break}
  const a=x.archive.verify();if(!a.ok)throw Error(a.code);const r=x.archive.restoreIsolated({destinationId:"restore",destinationJournal:x.dst.journal});if(!r.ok)throw Error(r.code);return JSON.stringify(x.src.journal.readCurrent().data.snapshot)===JSON.stringify(x.dst.journal.readCurrent().data.snapshot);
  });
- test("27MiB超の原本を個別に保全・別領域へ段階復元",()=>{
-  const x=setup(),cfg={mode:"SYNTHETIC_ONLY",hash,hashBytes,byteSize,detectMedia,compact:true,deferMedia:true,maxCommittedBytes:64*1024*1024,maxCommittedCount:200};
-  const source=createSnapshotJournal({...cfg,backend:x.src.p}),dest=createSnapshotJournal({...cfg,backend:x.dst.p}),cur=source.readCurrent({metadataOnly:true}),s=cur.data.snapshot,size=9*1024*1024,bytes=new Uint8Array(size);
+ test("13MiB×3超の原本を個別に保全・別領域へ段階復元",()=>{
+  const x=setup(false,24*1024*1024),cfg={mode:"SYNTHETIC_ONLY",hash,hashBytes,byteSize,detectMedia,compact:true,deferMedia:true,maxCommittedBytes:64*1024*1024,maxCommittedCount:200,maxOriginalBytes:24*1024*1024};
+  const source=createSnapshotJournal({...cfg,backend:x.src.p}),dest=createSnapshotJournal({...cfg,backend:x.dst.p}),cur=source.readCurrent({metadataOnly:true}),s=cur.data.snapshot,size=13*1024*1024,bytes=new Uint8Array(size);
   bytes.set([255,216,255]);bytes.set([255,217],size-2);
   const ids=["local-large-backup-a","local-large-backup-b","local-large-backup-c"],cat=s.domain.shards.cat[0];cat.photos=ids.map((id,i)=>({id:"large-use-"+i,attachmentId:id,placement:"standalone",displayMode:"preview",previewSize:"medium",rank:i}));cat.representativeUseId="large-use-0";
   const z=source.commit(s,cur.data.generation,id=>({id,name:id+".jpg",mime:"image/jpeg",ext:"jpg",bytes}));if(!z.ok)throw Error(z.code);

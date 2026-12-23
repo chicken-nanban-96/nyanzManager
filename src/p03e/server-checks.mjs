@@ -1,6 +1,6 @@
 async function serverChecks({createSyntheticServer,createCommandClient,createConnectedData,createDrivePort,makeBrowserFactory,source,rich,hash,hashBytes,byteSize}){
  const rows=[],test=async(name,fn)=>{try{rows.push({name,ok:!!(await fn())})}catch(e){rows.push({name,ok:false,error:e.message})}};
- function setup(persistent=true,deltaViews=false){
+ function setup(persistent=true,deltaViews=false,profile={}){
   let held=false,lockCount=0,readCount=0,seq=0,fault="",time=Date.parse("2026-12-21T12:00:00Z");const owner="fixture@example.invalid",rootId="synthetic-root",props=new Map([["P03E_ENABLE","SYNTHETIC_ONLY"],["P03E_ROOT_ID",rootId]]),files=new Map(),admin="a".repeat(43),member="b".repeat(43);
   const assert=()=>{if(!held)throw Error("LOCK_REQUIRED")};
   const auth={seq:0,challenges:[],members:[{userId:"fixture-admin",role:"admin",state:"active",displayName:"架空管理者"},{userId:"fixture-member",role:"member",state:"active",displayName:"架空利用者"}],sessions:[{tokenHash:hash(admin),userId:"fixture-admin",last:time/1000,expires:time/1000+28800},{tokenHash:hash(member),userId:"fixture-member",last:time/1000,expires:time/1000+28800}]};
@@ -11,7 +11,7 @@ async function serverChecks({createSyntheticServer,createCommandClient,createCon
    lock:{tryLock(){if(held)return false;held=true;lockCount++;return true},releaseLock(){assert();held=false}},
    drive:{folder(id){assert();return {...meta,id,name:"NyanzManager-P03e-SYNTHETIC"}},file(id){assert();return files.get(id)?.meta},createJson(parent,name,text){assert();if(fault==="blob"){fault="";throw Error("WRITE_FAILED")}const id="file-"+ ++seq,m={...meta,id,name,parents:[parent],mimeType:"application/json",bytes:byteSize(text)};files.set(id,{meta:m,text});return m},readText(id){assert();readCount++;return files.get(id)?.text}}
   });
-  const make=()=>{const port=makePort();if(!persistent){delete port.readStageHead;delete port.writeStageHead}return createSyntheticServer({mode:"SYNTHETIC_ONLY",port,hash,hashBytes,byteSize,deltaViews,uuid:()=>"fixture-"+ ++seq,now:()=>time,authEnv:{config:{clientId:"fixture-client",redirectUri:"https://example.invalid"},hash,equal:(a,b)=>a===b,derive:()=>("q"+String(++seq).padStart(42,"0")),exchange:()=>{throw Error("TEST_ONLY")}}})};
+  const make=()=>{const port=makePort();if(!persistent){delete port.readStageHead;delete port.writeStageHead}return createSyntheticServer({mode:"SYNTHETIC_ONLY",port,hash,hashBytes,byteSize,deltaViews,...profile,uuid:()=>"fixture-"+ ++seq,now:()=>time,authEnv:{config:{clientId:"fixture-client",redirectUri:"https://example.invalid"},hash,equal:(a,b)=>a===b,derive:()=>("q"+String(++seq).padStart(42,"0")),exchange:()=>{throw Error("TEST_ONLY")}}})};
   let server=make();const init=server.initializeFixtures();if(!init.ok)throw Error(init.code);
   const send=(action,payload={},token=admin)=>JSON.parse(server.handle(JSON.stringify({apiVersion:1,requestId:"req-"+ ++seq,action,auth:token,payload})));
   const client=(token=admin,transport=body=>server.handle(body))=>createCommandClient({send:transport,getToken:()=>token,requestId:()=>"req-"+ ++seq,byteSize});
@@ -57,6 +57,16 @@ async function serverChecks({createSyntheticServer,createCommandClient,createCon
   if(!x.send("draft.save",{id:"member-only",expectedRevision:0,value:{title:"PRIVATE-DELTA"}},x.member).ok)return false;
   const z2=await a.save("note",{title:"架空差分",scope:{mode:"none",catIds:[]},hospitalId:null,folderId:null,tagIds:[],body:"差分確認"});
   return z2.ok&&!!z2.view&&!z2.viewDelta&&!JSON.stringify(z2).includes("PRIVATE-DELTA")&&a.get("note",z2.item.id).title==="架空差分";
+ });
+ await test("12MiB超原本の新profile・分割送信・別利用者取得",()=>{
+  const x=setup(true,true,{deferMedia:true,maxOriginalBytes:24*1024*1024,maxCommittedBytes:64*1024*1024,maxCommittedCount:200}),size=12*1024*1024+6;
+  if(x.send("view.load",{includeDrafts:true}).data.mediaLimits.maxFile!==24*1024*1024)return false;
+  const a=x.send("media.begin",{uploadId:"large-upload-fixture",name:"large.jpg",mime:"image/jpeg",size});if(!a.ok)throw Error(a.code);const id=a.data.id;
+  const bytes=new Uint8Array(size);bytes.set([255,216,255]);bytes.set([255,217],size-2);
+  for(let p=0;p<size;p+=131072){const hex=Array.from(bytes.subarray(p,p+131072),v=>v.toString(16).padStart(2,"0")).join("");const r=x.send("media.chunk",{id,offset:p,hex});if(!r.ok)throw Error(r.code)}
+  const z=x.send("media.finish",{id});if(!z.ok)throw Error(z.code);
+  const p=note(id,"large-upload-note"),saved=x.send("record.create",p);if(!saved.ok)throw Error(saved.code);
+  return x.send("media.info",{id},x.member).data.size===size&&x.send("media.read",{id,offset:size-2,length:2},x.member).data.hex==="ffd9";
  });
  await test("破損inline viewでは成功を失敗に変えず再保存禁止",async()=>{const x=setup(),d=createConnectedData({client:x.client(x.admin,body=>{const r=JSON.parse(body),z=x.raw(body);if(r.includeView&&z.view)z.view.drafts.generation++;return JSON.stringify(z)}),uuid:()=> "invalid-inline"});await d.refresh();const z=await d.save("chartNumber",card.fields);return z.ok&&z.refreshRequired&&d.state().phase==="stale"&&(await d.save("chartNumber",card.fields)).code==="REFRESH_REQUIRED"&&(await d.refresh()).ok&&!!d.get("chartNumber",z.item.id)});
  await test("匿名・不正actionでinline要求拒否、認証情報漏洩なし",()=>{const x=setup();const req={apiVersion:1,requestId:"fast",action:"session.logout",auth:x.admin,payload:{},includeView:true};return x.raw(JSON.stringify(req)).code==="VALIDATION_ERROR"&&x.raw(JSON.stringify({...req,action:"record.create",auth:"x".repeat(43),payload:card})).code==="SESSION_EXPIRED"&&x.send("session.me").ok});

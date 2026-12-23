@@ -35,11 +35,11 @@ function validateSnapshot(s,mediaIds=new Set()){
  function walk(x){if(!x||typeof x!=="object")return;if(Object.hasOwn(x,"attachmentId")&&!["sample-photo","sample-pdf","sample-video"].includes(x.attachmentId)&&!mediaIds.has(x.attachmentId))throw Error("MEDIA_NOT_CONNECTED");for(const v of Object.values(x))walk(v)}
  walk(s);return true;
 }
-function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedia=()=>null,detectMedia=()=>null,maxBytes=2*1024*1024,chunkBytes=256*1024,reuseParts=false,compact=false,deferMedia=false,maxCommittedBytes=24*1024*1024,maxCommittedCount=100}){
+function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedia=()=>null,detectMedia=()=>null,maxBytes=2*1024*1024,chunkBytes=256*1024,reuseParts=false,compact=false,deferMedia=false,maxCommittedBytes=24*1024*1024,maxCommittedCount=100,maxOriginalBytes=12*1024*1024}){
  if(mode!=="SYNTHETIC_ONLY")throw Error("DISABLED");
  const ok=data=>({ok:true,data}),no=code=>({ok:false,code}),kinds=[...Object.keys(groups),"notifications"],emptyDrafts=()=>({generation:0,owners:{"fixture-admin":{},"fixture-member":{}}});
- const maxFile=12*1024*1024,fullReadLimit=24*1024*1024,maxTotal=maxCommittedBytes,maxCount=maxCommittedCount;
- if(!gen(maxTotal)||maxTotal<1||maxTotal>2*1024**3||!gen(maxCount)||maxCount<1||maxCount>10000||!deferMedia&&(maxTotal>fullReadLimit||maxCount>100))throw Error("SIZE_LIMIT");
+ const maxFile=maxOriginalBytes,fullReadLimit=24*1024*1024,maxTotal=maxCommittedBytes,maxCount=maxCommittedCount;
+ if(!gen(maxFile)||maxFile<1||maxFile>24*1024*1024||!gen(maxTotal)||maxTotal<1||maxTotal>2*1024**3||!gen(maxCount)||maxCount<1||maxCount>10000||!deferMedia&&(maxTotal>fullReadLimit||maxCount>100))throw Error("SIZE_LIMIT");
  if(!Number.isSafeInteger(chunkBytes)||chunkBytes<1||chunkBytes>256*1024)throw Error("SIZE_LIMIT");
  function mediaRefs(s){const ids=new Set();function visit(x){if(!x||typeof x!=="object")return;if(Object.hasOwn(x,"attachmentId")&&!["sample-photo","sample-pdf","sample-video"].includes(x.attachmentId)){if(!id(x.attachmentId)||!x.attachmentId.startsWith("local-"))throw Error("INVALID_REFERENCE");ids.add(x.attachmentId)}for(const v of Object.values(x))visit(v)}visit(s);if(ids.size>maxCount)throw Error("SIZE_LIMIT");return ids}
  const hex=b=>Array.from(b,x=>x.toString(16).padStart(2,"0")).join("");

@@ -1,9 +1,10 @@
 // Private staged originals, independent of the shared-record manifest.
 const plain=x=>!!x&&typeof x==="object"&&!Array.isArray(x),exact=(x,keys)=>plain(x)&&Object.keys(x).length===keys.length&&keys.every(k=>Object.hasOwn(x,k));
 const id=x=>typeof x==="string"&&/^[A-Za-z0-9_-]{1,100}$/.test(x),gen=x=>Number.isSafeInteger(x)&&x>=0,digest=x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
-const actors=["fixture-admin","fixture-member"],types=["image/png","image/jpeg","image/gif","image/heic","image/heif","image/avif","application/pdf","video/mp4","video/quicktime","audio/mp4"],chunkBytes=65536,maxFile=12*1024*1024,maxTotal=24*1024*1024;
+const actors=["fixture-admin","fixture-member"],types=["image/png","image/jpeg","image/gif","image/heic","image/heif","image/avif","application/pdf","video/mp4","video/quicktime","audio/mp4"],chunkBytes=65536,maxTotal=24*1024*1024;
 const fail=code=>{throw Error(code)};
-function createStagingStore({port,mode,hash,byteSize,detectMedia}){
+function createStagingStore({port,mode,hash,byteSize,detectMedia,maxOriginalBytes=12*1024*1024}){
+ const maxFile=maxOriginalBytes;if(!gen(maxFile)||maxFile<1||maxFile>maxTotal)fail("SIZE_LIMIT");
  if(mode!=="SYNTHETIC_ONLY"||!port||[hash,byteSize,detectMedia,port.readStageHead,port.writeStageHead].some(f=>typeof f!=="function"))fail("DISABLED");
  const hex=b=>Array.from(b,v=>v.toString(16).padStart(2,"0")).join("");
  function read(ref){
