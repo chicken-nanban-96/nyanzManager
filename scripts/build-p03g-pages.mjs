@@ -9,12 +9,12 @@ import {SourceTextModule} from "node:vm";
 import assert from "node:assert/strict";
 const source=realpathSync(fileURLToPath(new URL("../src/",import.meta.url)));
 const hash=s=>createHash("sha256").update(s).digest("hex");
-const safe=p=>typeof p==="string"&&/^[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_.-]+)*\.(?:mjs|css|html)$/.test(p)&&p.split("/").every(x=>x!=="."&&x!=="..");
+const safe=p=>typeof p==="string"&&/^[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_.-]+)*\.(?:mjs|css|html|js|webmanifest|png)$/.test(p)&&p.split("/").every(x=>x!=="."&&x!=="..");
 function read(p){
  if(!safe(p))throw Error("UNSAFE_SOURCE_PATH: "+p);
  const f=join(source,p);
  if(realpathSync(f)!==f||!lstatSync(f).isFile())throw Error("INVALID_SOURCE_FILE: "+p);
- return readFileSync(f,"utf8");
+ return p.endsWith(".png")?readFileSync(f):readFileSync(f,"utf8");
 }
 function dependency(from,s){
  if(typeof s!=="string"||!/^\.{1,2}\/[a-zA-Z0-9_./-]+\.mjs(?:\?v=[0-9.]+)?$/.test(s))throw Error("UNSUPPORTED_BROWSER_IMPORT: "+from+" -> "+s);
@@ -53,10 +53,11 @@ function build(reader=read){
  const cssLink="../app/app.css",jsLink="../app/connected-google.mjs";
  for(const needle of [cssLink,jsLink])if(html.split(needle).length!==2)throw Error("LANDING_REFERENCE_CHANGED");
  if(!html.includes("id=\"google-login\" disabled")||!html.includes("実データ入力禁止"))throw Error("LANDING_GUARD_MISSING");
- const inputs=[...modules.entries(),["connected/index.html",html]].sort(([a],[b])=>a<b?-1:a>b?1:0);
+ const stable=new Map(["connected/sw.js","connected/manifest.webmanifest","connected/icon-192.png","connected/icon-512.png"].map(p=>[p,reader(p)]));
+ const inputs=[...modules.entries(),...stable.entries(),["connected/index.html",html]].sort(([a],[b])=>a<b?-1:a>b?1:0);
  const release=hash(JSON.stringify(inputs.map(([p,b])=>[p,hash(b)])));
  const prefix="connected/releases/"+release+"/";
- const files=new Map([...modules].map(([p,b])=>[prefix+p,b]));
+ const files=new Map([...modules].map(([p,b])=>[prefix+p,b]));for(const [p,b] of stable)files.set(p,b);
  files.set("connected/index.html",html.replace(cssLink,"./releases/"+release+"/app/app.css").replace(jsLink,"./releases/"+release+"/app/connected-google.mjs"));
  const manifest={schema:1,mode:"DISABLED_SYNTHETIC_ONLY",release,files:[...files].sort(([a],[b])=>a<b?-1:a>b?1:0).map(([path,body])=>({path,sha256:hash(body),bytes:Buffer.byteLength(body)}))};
  files.set("connected/release.json",JSON.stringify(manifest,null,2)+"\n");
@@ -68,7 +69,7 @@ function verify(b){
  assert.ok(b.files.has(base+"app/app.mjs"));
  assert.ok(b.files.has(base+"app/connected-google-config.mjs"));
  for(const [p,body] of b.files){
-  assert.ok(p==="connected/index.html"||p==="connected/release.json"||p.startsWith(base));
+  assert.ok(["connected/index.html","connected/release.json","connected/sw.js","connected/manifest.webmanifest","connected/icon-192.png","connected/icon-512.png"].includes(p)||p.startsWith(base));
   if(p.endsWith(".mjs"))for(const d of dependencies(p.slice(base.length),body))assert.ok(b.files.has(base+d),"missing: "+d);
  }
  for(const f of b.manifest.files){const body=b.files.get(f.path);assert.equal(hash(body),f.sha256);assert.equal(Buffer.byteLength(body),f.bytes)}
@@ -76,6 +77,7 @@ function verify(b){
  assert.ok(html.includes("./releases/"+b.release+"/app/app.css"));
  assert.ok(html.includes("./releases/"+b.release+"/app/connected-google.mjs"));
  assert.ok(!html.includes("../app/"));
+ const manifest=JSON.parse(b.files.get("connected/manifest.webmanifest"));assert.equal(manifest.start_url,"./");assert.equal(manifest.scope,"./");assert.ok(b.files.has("connected/sw.js"));for(const i of manifest.icons)assert.ok(b.files.has("connected/"+i.src));
 }
 function checks(b){
  verify(b);
