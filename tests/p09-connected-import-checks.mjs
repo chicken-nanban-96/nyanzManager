@@ -139,6 +139,23 @@ try{
  const z=await m.commitAll({confirmed:true});assert.equal(z.code,"IMPORT_INCOMPLETE");const row=m.list().candidates.find(x=>x.visitPlan),v=d.get("visit",row.recordId);assert.ok(v);assert.equal(v.hospitalId,null);assert.equal(v.date.value,"2026-12-20");assert.equal(v.cats[0].weightGrams,4890);assert.equal(v.cats[0].regularCheck,"肛門腺絞り");assert.equal(v.cats[1].regularCheck,"耳掃除");assert.ok(d.text(v.cats[0].body).includes("元のメモに添付あり"));assert.equal(v.cats[1].attachments.length,1);assert.ok(d.text(v.commonBody).includes("共通の架空メモ"));assert.equal(v.importSource.path,"診察めも.md");
  assert.equal((await m.load(file("visit.zip",a))).ok,true);const before=sent.length;assert.equal((await m.commitAll({confirmed:true})).code,"IMPORT_INCOMPLETE");assert.equal(m.list().candidates.find(x=>x.visitPlan).recordId,v.id);assert.equal(sent.slice(before).filter(r=>r.action==="record.create").length,0);
  });
+ await test("混在メモを診察・検査・気になること・自由メモへ分類し原文・期間を保持",async()=>{
+ const cat=d.list("cat")[0],name=cat.name,raw="## ▼診察めも\n2026/12/20\n"+name+"\n　レギュラー＝歯磨き\n## 血液検査（"+name+"）\n2026/11/01-2026/11/30\n![資料](range.pdf)\n2026/12/20\n架空結果\n## 気になること\n架空の観察\n## 自由メモ\n自由な内容\n";
+ const a=zip([{path:"混在病院めも.md",raw},{path:"range.pdf",raw:"%PDF-range",method:0}]),m=createConnectedImport(d);
+ assert.equal((await m.load(file("mixed-medical.zip",a))).ok,true);const rows=m.list().candidates;assert.equal(rows.map(r=>r.raw).join(""),raw);assert.equal(rows.filter(r=>r.recordType==="examination").length,2);assert.equal(rows.filter(r=>r.recordType==="visit").length,1);assert.equal(rows.filter(r=>r.recordType==="concern").length,1);
+ const z=await m.commitAll({confirmed:true});assert.equal(z.ok,true,z.code);const result=m.list().candidates;
+ const range=d.get("examination",result.find(r=>r.medicalPlan?.period).recordId),exact=d.get("examination",result.find(r=>r.medicalPlan?.kind==="examination"&&r.medicalPlan.date).recordId),concern=d.get("concern",result.find(r=>r.recordType==="concern").recordId);
+ assert.deepEqual(range.importPeriod,{start:"2026-11-01",end:"2026-11-30"});assert.equal(range.date.value,null);assert.equal(range.hospitalId,null);assert.equal(d.date(range),"");assert.equal(d.calendar("2026-11").some(x=>x.id===range.id),false);assert.ok(d.medicalList("examination",[],"",{from:"2026-11-15",to:"2026-11-20"}).some(x=>x.id===range.id));assert.equal(range.attachments.length,1);assert.equal(exact.date.value,"2026-12-20");assert.deepEqual(concern.scope,{mode:"none",catIds:[]});assert.equal(concern.status,"unconfirmed");
+ const changed=await d.save("examination",{catId:range.catId,date:null,hospitalId:null,examinationTypeId:range.examinationTypeId,title:"編集後",body:"編集後"},range);assert.equal(changed.ok,true,changed.code);assert.deepEqual(changed.item.importPeriod,range.importPeriod);assert.deepEqual(changed.item.importSource,range.importSource);
+ const before=sent.length;assert.equal((await m.load(file("mixed-medical.zip",a))).ok,true);assert.equal((await m.commitAll({confirmed:true})).ok,true);assert.equal(sent.slice(before).filter(r=>r.action==="record.create").length,0);
+ });
+ await test("薬の種類は明示された薬だけ登録・既存の薬や投薬メモを上書きしない",async()=>{
+ const raw="# お薬の種類\n### ⚫︎架空新薬\n説明A\n### ⚫︎サンプル薬\n説明B\n",cat=d.list("cat")[0],schedule=cat.name+"お薬.md",a=zip([{path:"お薬の種類.md",raw},{path:schedule,raw:"架空の在庫と投薬メモ"}]),m=createConnectedImport(d);
+ assert.equal((await m.load(file("medicine.zip",a))).ok,true);assert.equal(m.list().candidates.map(r=>r.recordType).filter(x=>x==="medicine").length,1);
+ const z=await m.commitAll({confirmed:true});assert.equal(z.ok,true,z.code);const rows=m.list().candidates,drug=d.get("medicine",rows.find(r=>r.recordType==="medicine").recordId),dupe=d.get("note",rows.find(r=>r.duplicateMedicine).recordId),memo=d.get("note",rows.find(r=>r.sourcePath===schedule).recordId);
+ assert.equal(drug.name,"架空新薬");assert.ok(d.body(drug).includes("説明A"));assert.ok(d.body(dupe).includes("説明B"));assert.equal(d.list("medicine").filter(x=>x.name==="サンプル薬").length,1);assert.deepEqual(memo.scope,{mode:"selected",catIds:[cat.id]});
+ const before=sent.length;assert.equal((await m.load(file("medicine.zip",a))).ok,true);assert.equal((await m.commitAll({confirmed:true})).ok,true);assert.equal(sent.slice(before).filter(r=>r.action==="record.create").length,0);
+ });
  await test("不正UTF-8・未対応拡張子・切断時の読込拒否",async()=>{assert.equal((await i.load(file("a.md",Buffer.from([0xff])))).ok,false);assert.equal((await i.load(file("a.html",enc("x")))).code,"IMPORT_FILE_TYPE");d.disconnect();assert.equal((await i.load(file("a.md",enc(raw)))).code,"REFRESH_REQUIRED")});
 }finally{await h.close()}
 console.table(tests);if(tests.some(x=>!x.ok))process.exitCode=1;

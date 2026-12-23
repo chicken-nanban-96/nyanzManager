@@ -70,7 +70,38 @@ function planVisitBlock(raw,date,aliases){
  if(!rows.size)return null;
  return {date:date.value,cats:[...rows.values()].map(r=>({catId:r.catId,ranges:r.ranges,weightGrams:r.weights.size===1?[...r.weights][0]:null,regularCheck:r.regular.size===1?[...r.regular][0]:null})),commonRanges};
 }
-function scanMarkdown({sourcePath,raw,inventory,excludedRanges=[],aliases={},sourceHash,reviewedForSecrets=false,visitSource=false}){
+// Classify explicit section labels, not arbitrary medical keywords inside prose.
+const cleanHeading=s=>s.normalize("NFKC").replace(/^[\s#◾■★⚫●▼・\uFE0E\uFE0F]+/u,"").trim();
+function sourceCategory(title){
+ const name=cleanHeading(title);
+ if(/^血液検査(?:\s*\([^)]+\))?$/.test(name))return {kind:"examination",examName:"血液検査",name};
+ if(/^(?:尿検査|腹部エコー|胸部X線|レントゲン|超音波検査)(?:\s*\([^)]+\))?$/.test(name))return {kind:"examination",examName:name.replace(/\s*\([^)]+\)$/,""),name};
+ if(/^気になること(?:とか)?(?:\s*\([^)]+\))?$/.test(name))return {kind:"concern",name};
+ if(/^お薬の種類$/.test(name))return {kind:"medicineCatalog",name};
+ if(/^(?:診察[メめ][モも]|通院記録|診療記録)$/.test(name))return {kind:"visit",name};
+ if(/^(?:自由メモ|自由めも|メモ|その他)$/.test(name))return {kind:"note",name};
+ return null;
+}
+function explicitCats(label,raw,aliases){
+ const names=new Map();
+ for(const [name,id] of Object.entries(aliases))if(ident(id)&&name)for(const alias of [name,name.replace(/(?:ちゃん|さん|くん|君)$/,"")]){
+  if(!alias)continue;const key=alias.normalize("NFKC");if(!names.has(key))names.set(key,new Set());names.get(key).add(id);
+ }
+ const ids=new Set(),add=value=>{const set=names.get(value);if(set?.size===1)ids.add([...set][0])};
+ const heading=cleanHeading(label);
+ for(const match of heading.matchAll(/\(([^)]+)\)/g))add(match[1].trim());
+ for(const [name] of names)if(heading===name||heading===name+"お薬"||heading===name+"点滴")add(name);
+ // Only a standalone cat label in a dated/explicit examination section is evidence.
+ for(const line of raw.split(/\r?\n/))if(!/^[ \t　]/.test(line))add(line.trim().normalize("NFKC").replace(/[:：]$/,""));
+ return [...ids];
+}
+function examPeriod(line){
+ const m=line.trim().normalize("NFKC").match(/^(\d{4})[\/.-](\d{1,2})[\/.-](\d{1,2})\s*[-~〜～–]\s*(\d{4})[\/.-](\d{1,2})[\/.-](\d{1,2})(?:\s*\([^)]*\))?$/);
+ if(!m)return null;
+ const day=(a,b,c)=>a+"-"+b.padStart(2,"0")+"-"+c.padStart(2,"0"),start=day(m[1],m[2],m[3]),end=day(m[4],m[5],m[6]);
+ return validDate(start)&&validDate(end)&&start<=end?{value:null,precision:"range",period:{start,end},source:line.trim(),review:false}:{value:null,precision:"unknown",source:line.trim(),review:true};
+}
+function scanMarkdown({sourcePath,raw,inventory,excludedRanges=[],aliases={},sourceHash,reviewedForSecrets=false,visitSource=false,sourceTitle=""}){
  if(!archivePath(sourcePath)||!sourcePath.toLowerCase().endsWith(".md")||typeof raw!=="string"||raw.length>20*1024**2||!hashOK(sourceHash)||!inventory||!Array.isArray(inventory.items)||!Array.isArray(excludedRanges))return no("VALIDATION_ERROR");
  if(!reviewedForSecrets)return no("SECRET_REVIEW_REQUIRED");
  // Exclusions are user-reviewed offsets; removed content is never returned,
@@ -83,17 +114,37 @@ function scanMarkdown({sourcePath,raw,inventory,excludedRanges=[],aliases={},sou
   const segment=raw.slice(span.start,span.end);
   // Preserve every character, including CRLF, spaces, blank lines and trailing text.
   const lines=segment.match(/[^\n]*\n|[^\n]+$/g)||[];
-  const hasVisitHeading=visitSource&&visitHeading.test(raw);let visitSection=visitSource&&!hasVisitHeading,offset=span.start,start=offset,date=null,chunk="";
+  const rootCategory=sourceCategory(sourceTitle),catalog=rootCategory?.kind==="medicineCatalog",hasVisitHeading=visitSource&&visitHeading.test(raw);
+  let category=visitSource&&!hasVisitHeading?{kind:"visit",name:sourceTitle}:rootCategory,visitSection=category?.kind==="visit",offset=span.start,start=offset,date=null,chunk="";
   function flush(){if(!chunk.length)return;
    const catIds=Object.entries(aliases).filter(([name,id])=>name&&ident(id)&&chunk.includes(name)).map(([,id])=>id);
    const weights=[...chunk.matchAll(/(\d+(?:\.\d{1,3})?)\s*(?:kg|㎏)/gi)].map(m=>({grams:Math.round(Number(m[1])*1000),offset:start+m.index,original:m[0]})).filter(x=>Number.isSafeInteger(x.grams)&&x.grams>0);
    const attachments=locateAttachments(chunk,sourcePath,inventory,start);
    const flags=[];if(!date||date.review)flags.push("DATE_REVIEW");if(!catIds.length)flags.push("CAT_REVIEW");if(catIds.length>1&&weights.length)flags.push("WEIGHT_MAPPING_REVIEW");if(attachments.some(a=>a.status!=="found"))flags.push("ATTACHMENT_REVIEW");
    if(/(?:!\[|\]\(|<img\b|<attachment\b)/i.test(chunk)&&!attachments.length)flags.push("LINK_REVIEW");
-   candidates.push({key:sourceHash+"-"+start+"-"+(start+chunk.length),sourcePath,start,end:start+chunk.length,raw:chunk,date,catIds:[...new Set(catIds)],weights,attachments,flags,kind:"unclassified",status:"review",...(visitSection?{visitPlan:planVisitBlock(chunk,date,aliases)}:{})});
+   const scoped=explicitCats(category?.name||sourceTitle,category?.kind==="examination"?chunk:"",aliases);
+   let medicalPlan=null;
+   if(category?.kind==="examination"&&scoped.length===1&&date&&!date.review&&["day","range"].includes(date.precision))medicalPlan={kind:"examination",catId:scoped[0],examName:category.examName,date:date.precision==="day"?date.value:null,period:date.period??null,name:category.name};
+   else if(category?.kind==="concern"&&chunk.split(/\r?\n/).some(l=>l.trim()&&!/^#{1,6}\s|^-{3,}$/.test(l.trim())))medicalPlan={kind:"concern",name:category.name,catIds:scoped};
+   else if(category?.kind==="medicine"&&chunk.trim())medicalPlan={kind:"medicine",name:category.name};
+   candidates.push({key:sourceHash+"-"+start+"-"+(start+chunk.length),sourcePath,start,end:start+chunk.length,raw:chunk,date,catIds:[...new Set(catIds)],explicitCatIds:scoped,weights,attachments,flags,kind:"unclassified",status:"review",...(medicalPlan?{medicalPlan}:{}),...(visitSection?{visitPlan:planVisitBlock(chunk,date,aliases)}:{})});
    chunk="";
   }
-  for(const line of lines){const d=dateCandidate(line,visitSection);if(d){flush();start=offset;date=d}else if(visitSource&&/^#{1,6}[ \t　]+/.test(line)){flush();start=offset;date=null;if(hasVisitHeading)visitSection=visitHeading.test(line)}chunk+=line;offset+=line.length}flush();
+  for(const line of lines){
+   const d=(category?.kind==="examination"?examPeriod(line):null)||dateCandidate(line,visitSection||category?.kind==="examination");
+   const heading=line.match(/^(#{1,6})[ \t　]+([^\r\n]*)/),label=heading?cleanHeading(heading[2]):"",section=heading&&sourceCategory(label);
+   // The drug catalog has explicitly marked individual drug headings, not dosage schedule entries.
+   const drug=catalog&&heading&&/^#{2,6}$/.test(heading[1])&&/^[\s⚫●\uFE0E\uFE0F]+/u.test(heading[2])&&label?{kind:"medicine",name:label}:null;
+   if(d){flush();start=offset;date=d}
+   else if(heading&&(drug||section||visitSource&&heading[1].length<=2||catalog&&label)){
+    flush();start=offset;date=null;
+    if(drug)category=drug;
+    else if(section)category=section;
+    else if(visitSource||catalog)category=null;
+    visitSection=category?.kind==="visit";
+   }
+   chunk+=line;offset+=line.length
+  }flush();
  }
  return ok({candidates,excludedCount:ranges.length,sourceLength:raw.length});
 }
@@ -124,4 +175,4 @@ function createImportJob({uuid=()=>crypto.randomUUID()}={}){
  }
  return {mode:"SYNTHETIC_ONLY",start,read,review,prepare,acknowledge}
 }
-export {archivePath,inspectInventory,scanMarkdown,createImportJob,planVisitBlock};
+export {archivePath,inspectInventory,scanMarkdown,createImportJob,planVisitBlock,sourceCategory};

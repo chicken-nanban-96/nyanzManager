@@ -59,7 +59,7 @@ function createConnectedImport(data,{digest=sha}={}){
     if(provided&&provided.sha256!==sourceHash)return no("IMPORT_MANIFEST_MISMATCH");
     const originalTitle=provided?.title??(sourcePath.split("/").at(-1).replace(/\.md$/i,"")||"移行・未整理（架空）");
     const visitSource=/(?:病院[メめ][モも]|診察[メめ][モも]|通院記録|診療記録)/.test(originalTitle)||/^#{1,6}[ \t　]+[▼●・]?[ \t　]*診察[メめ][モも][ \t　]*\r?$/m.test(raw);
-    const parsed=scanMarkdown({sourcePath,raw,inventory,aliases,sourceHash,reviewedForSecrets:true,visitSource});
+    const parsed=scanMarkdown({sourcePath,raw,inventory,aliases,sourceHash,reviewedForSecrets:true,visitSource,sourceTitle:originalTitle});
     if(!parsed.ok)return no(parsed.code);
     for(const c of raw===""?[{start:0,end:0,raw:"",date:null,catIds:[],weights:[],attachments:[],flags:[]}]:parsed.data.candidates){
      if(next.length>=(lazy?MAX_ARCHIVE_ENTRIES:MAX_ENTRIES))return no("IMPORT_CANDIDATE_LIMIT");
@@ -70,7 +70,7 @@ function createConnectedImport(data,{digest=sha}={}){
      const id="migration-"+await digest(encoder.encode(JSON.stringify([sourcePath,c.start,c.end,c.raw])));
      for(const a of c.attachments)a.attachable=a.status==="found"&&await supported(a.path);
      const canAttach=c.attachments.length>0&&c.attachments.every(a=>a.attachable)&&!c.flags.includes("LINK_REVIEW");
-     next.push({id,sourcePath,importSource:{path:sourcePath,sourceHash,start:c.start,end:c.end,originalTitle,createdAt:provided?.createdAt??null,updatedAt:provided?.updatedAt??null,fileModifiedAt:entry.fileModifiedAt??null},fileModifiedAt:entry.fileModifiedAt??null,start:c.start,raw:c.raw,date:c.date,catIds:c.catIds,weights:c.weights,visitPlan:c.visitPlan??null,recordType:c.visitPlan?"visit":"note",attachments:c.attachments,flags:c.flags,requiresTextOnly:c.attachments.length>0||c.flags.includes("LINK_REVIEW"),canAttach:!!canAttach,state:"unreviewed",recordId:null});
+     next.push({id,sourcePath,importSource:{path:sourcePath,sourceHash,start:c.start,end:c.end,originalTitle,createdAt:provided?.createdAt??null,updatedAt:provided?.updatedAt??null,fileModifiedAt:entry.fileModifiedAt??null},fileModifiedAt:entry.fileModifiedAt??null,start:c.start,raw:c.raw,date:c.date,catIds:c.catIds,explicitCatIds:c.explicitCatIds??[],weights:c.weights,visitPlan:c.visitPlan??null,medicalPlan:c.medicalPlan??null,recordType:c.visitPlan?"visit":c.medicalPlan?.kind??"note",attachments:c.attachments,flags:c.flags,requiresTextOnly:c.attachments.length>0||c.flags.includes("LINK_REVIEW"),canAttach:!!canAttach,state:"unreviewed",recordId:null});
     }
     readNotes++;try{onProgress({readNotes,noteFileCount})}catch{}
    }
@@ -87,8 +87,14 @@ function createConnectedImport(data,{digest=sha}={}){
     next.push({id,sourcePath,orphanOriginal:true,importSource:{path:sourcePath,sourceHash,start:0,end:0,originalTitle,createdAt:null,updatedAt:null,fileModifiedAt:entry.fileModifiedAt??null},fileModifiedAt:entry.fileModifiedAt??null,start:0,raw:"",date:null,catIds:[],weights:[],attachments:[{path:sourcePath,status:"found",attachable:true,offset:0,length:0,token:""}],flags:[],requiresTextOnly:true,canAttach:true,state:"unreviewed",recordId:null});
    }
    if(!next.length&&!unmatched.length)return no("NO_MARKDOWN");
-   const knownSources=new Set((typeof data.allRecords==="function"?data.allRecords():data.list("note")).filter(n=>["note","visit"].includes(n.type)&&n.importSource).map(n=>JSON.stringify([n.importSource.path,n.importSource.sourceHash,n.importSource.start,n.importSource.end])));
-   for(const row of next)if(row.importSource){const s=row.importSource;row.resumeCandidate=knownSources.has(JSON.stringify([s.path,s.sourceHash,s.start,s.end]))}
+   const sourceKey=x=>JSON.stringify([x.path,x.sourceHash,x.start,x.end]);
+   const knownSources=new Map((typeof data.allRecords==="function"?data.allRecords():data.list("note")).filter(n=>n.importSource).map(n=>[sourceKey(n.importSource),n]));
+   const drugNames=new Set(data.list("medicine").map(r=>r.name.normalize("NFKC").trim().toLowerCase()));
+   for(const row of next)if(row.importSource){
+    const prior=knownSources.get(sourceKey(row.importSource));row.resumeCandidate=!!prior;
+    if(prior){row.recordType=prior.type;continue}
+    if(row.recordType==="medicine"){const name=row.medicalPlan.name.normalize("NFKC").trim().toLowerCase();if(drugNames.has(name)){row.recordType="note";row.duplicateMedicine=true}else drugNames.add(name)}
+   }
    const requiredPaths=new Set(next.filter(r=>r.state!=="blocked").flatMap(r=>r.attachments.filter(a=>a.attachable).map(a=>a.path)));
    const sum=paths=>[...paths].reduce((n,p)=>n+entries.get(p).byteSize,0);
    const requiredBytes=sum(requiredPaths),capacity={noteFileCount,originalCount:originalPaths.length,originalBytes:sum(originalPaths),requiredCount:requiredPaths.size,requiredBytes,largestOriginalBytes:originalPaths.reduce((n,p)=>Math.max(n,entries.get(p).byteSize),0),serverOriginalCountLimit:limits.maxCommittedCount,serverOriginalBytesLimit:limits.maxCommittedBytes,serverOriginalFileLimit:limits.maxFile,exceedsCurrentServer:requiredPaths.size>limits.maxCommittedCount||requiredBytes>limits.maxCommittedBytes};
@@ -133,7 +139,7 @@ function createConnectedImport(data,{digest=sha}={}){
   try{
    // Stable source-block operation ID survives page reloads, network ambiguity and
    // retries. Existing gateway rejects reuse for another actor or different payload.
-   const type=bulk&&row.visitPlan?"visit":"note";let body=row.raw;
+   const type=bulk?row.recordType||"note":"note";let body=row.raw;
    // Only the authoritative successful operation result can prove a prior import.
    // Do not overwrite edits or resurrect deleted notes on resume.
    if(bulk&&row.resumeCandidate&&typeof data.operationStatus==="function"){
@@ -178,11 +184,22 @@ function createConnectedImport(data,{digest=sha}={}){
     // Only identify a hospital from the source title, never a hospital mentioned in clinical prose.
     const hospitals=data.list("hospital").filter(h=>h.name&&row.importSource.originalTitle.includes(h.name));
     fields={date:v.date,hospitalId:hospitals.length===1?hospitals[0].id:null,doctorKind:"none",doctorName:"",cats,commonBody:await buildBody(v.commonRanges,true),importSource:row.importSource};
+   }else if(["examination","concern","medicine"].includes(type)){
+    const v=row.medicalPlan;if(!v)return no("OPERATION_MISMATCH");
+    if(row.requiresTextOnly)body=await buildBody([{start:0,end:row.raw.length}],true);
+    if(type==="examination"){
+     const matches=data.list("examinationType").filter(x=>x.name.normalize("NFKC")===v.examName.normalize("NFKC"));if(matches.length>1)return no("IMPORT_EXAM_TYPE_AMBIGUOUS");let exam=matches[0];
+     if(!exam){const op="import-examtype-"+await digest(encoder.encode(v.examName.normalize("NFKC")));const z=await data.save("examinationType",{name:v.examName,memo:""},null,op);if(!z.ok)return z;if(z.refreshRequired||!available())return no("REFRESH_REQUIRED");exam=z.item??z.data;if(!exam?.id)return no("INVALID_RESPONSE")}
+     const hospitals=data.list("hospital").filter(h=>h.name&&row.importSource.originalTitle.includes(h.name));
+     const suffix=v.period?v.period.start+"〜"+v.period.end:v.date;
+     fields={catId:v.catId,date:v.date,hospitalId:hospitals.length===1?hospitals[0].id:null,examinationTypeId:exam.id,title:(v.examName+" "+suffix).slice(0,200),body,importSource:row.importSource,...(v.period?{importPeriod:v.period}:{})};
+    }else if(type==="concern")fields={scope:{mode:v.catIds.length?"selected":"none",catIds:v.catIds},title:v.name.slice(0,200),body,status:"unconfirmed",statusReason:"",lineSent:false,importSource:row.importSource};
+    else fields={name:v.name.slice(0,200),memo:body,importSource:row.importSource};
    }else{
     if(bulk&&row.requiresTextOnly)body=await buildBody([{start:0,end:row.raw.length}],true);
-    const title=bulk?((row.orphanOriginal?"未関連資料："+row.importSource.originalTitle:row.importSource.originalTitle).slice(0,200)||"移行・未整理（架空）"):"移行・未整理（架空）";
+    const title=bulk?((row.orphanOriginal?"未関連資料："+row.importSource.originalTitle:row.duplicateMedicine?"お薬資料："+row.medicalPlan.name:row.importSource.originalTitle).slice(0,200)||"移行・未整理（架空）"):"移行・未整理（架空）";
     let folderId=null;if(bulk){const f=await ensureFolder(row.sourcePath,e);if(!f.ok)return f;folderId=f.data}
-    fields={title,scope:{mode:"none",catIds:[]},hospitalId:null,folderId,tagIds:[],body,...(bulk?{importSource:row.importSource}:{})};
+    const ids=bulk?row.explicitCatIds??[]:[];fields={title,scope:{mode:ids.length?"selected":"none",catIds:ids},hospitalId:null,folderId,tagIds:[],body,...(bulk?{importSource:row.importSource}:{})};
    }
    if(e!==epoch||!available())return no("REFRESH_REQUIRED");
    const z=await data.save(type,fields,null,row.id);
