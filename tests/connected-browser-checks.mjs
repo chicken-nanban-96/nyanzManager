@@ -163,6 +163,21 @@ try{
   await h.ready("document.querySelector('#view').textContent.includes('受付の資料')&&document.querySelector('#view').textContent.includes('hospital-fixture.pdf')");
   await h.click('[data-action="edit"]');await h.ready("!!document.querySelector('[data-rich=memo] .plain-file')");await h.set('[data-rich="memo"] textarea',"受付の資料・追記");await h.click('#edit-form button[type=submit]');await h.ready("!document.querySelector('#edit-form')&&document.querySelector('#view').textContent.includes('受付の資料・追記')&&document.querySelector('#view').textContent.includes('hospital-fixture.pdf')");assert.deepEqual([...g.errors,...h.errors],[]);
  });
+
+ await test("利用者プロフィールの保存と個人設定の分離",async()=>{
+  const g=await tab(debug);await g.role("admin");await g.click('[data-action="go"][data-value="menu"]');await g.click('[data-action="go"][data-value="settings"]');
+  await g.set('#user-profile-form [name=displayName]',"架空の別名");await g.set('#user-profile-form [name=avatarKind]',"emoji");await g.set('#user-profile-form [name=avatarEmoji]',"🐾");await g.click('#user-profile-form button[type=submit]');
+  await g.ready("document.querySelector('#notice').textContent.includes('プロフィールを保存しました')");await g.click('[data-action="go"][data-value="menu"]');await g.ready("document.querySelector('.user-profile-preview').textContent.includes('架空の別名')");
+  const h=await tab(debug);await h.role("member");await h.click('[data-action="go"][data-value="menu"]');await h.click('[data-action="go"][data-value="settings"]');assert.notEqual(await h.evaluate("document.querySelector('#user-profile-form [name=displayName]').value"),"架空の別名");assert.deepEqual([...g.errors,...h.errors],[]);
+ });
+ await test("競合した入力を比較・明示採用し履歴を保持",async()=>{
+  const g=await tab(debug);await g.role("admin");await g.click('[data-action="go"][data-value="add"]');await g.click('[data-action="new"][data-value="note"]');await g.set('#edit-form [name=title]',"架空競合確認");await g.set('[data-rich="body"] textarea',"最初の本文");await g.click('#edit-form button[type=submit]');await g.ready("!document.querySelector('#edit-form')&&document.querySelector('#view').textContent.includes('架空競合確認')");
+  const target=await g.evaluate("document.querySelector('[data-action=edit]').dataset.value");const h=await tab(debug);await h.role("member");await h.click('[data-action="go"][data-value="menu"]');await h.click('[data-action="go"][data-value="notes"]');await h.click('[data-action="detail"][data-value="'+target+'"]');await h.click('[data-action="edit"]');await h.set('[data-rich="body"] textarea',"共有者の入力");
+  await g.click('[data-action="edit"]');await g.set('[data-rich="body"] textarea',"管理者の更新");await g.click('#edit-form button[type=submit]');await g.ready("!document.querySelector('#edit-form')&&document.querySelector('#view').textContent.includes('管理者の更新')");
+  await h.click('#edit-form button[type=submit]');await h.ready("document.querySelector('#form-error')?.textContent.includes('CONFLICT')&&!document.querySelector('#view').inert");await h.evaluate("window.confirm=()=>true");await h.click('[data-action="go"][data-value="menu"]');await h.click('[data-action="go"][data-value="conflicts"]');await h.click('[data-action="loadConflicts"]');await h.click('[data-action="showConflict"]');
+  await h.ready("document.querySelector('#view').textContent.includes('管理者の更新')&&document.querySelector('textarea[aria-label=保存できなかった入力]').value.includes('共有者の入力')");await h.click('[data-action="adoptConflict"][data-value="mine"]');await h.ready("document.querySelector('#notice').textContent.includes('自分の入力を採用しました')&&document.querySelector('#view').textContent.includes('共有者の入力')");
+  await h.click('[data-action="openHistory"]');await h.ready("document.querySelector('#view').textContent.includes('管理者の更新')");assert.deepEqual([...g.errors,...h.errors],[]);
+ });
  console.table(rows);console.log("Connected browser checks: "+rows.length+" checks passed");
 }catch(e){console.error(e.message);process.exitCode=1}
 finally{for(const s of sockets)s.close();await stopChrome();await host.close()}
