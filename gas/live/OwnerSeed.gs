@@ -1,0 +1,66 @@
+// Owner-only production bootstrap. Not reachable through the HTTP command router.
+// Source data remains in an independent, private owner folder.
+function liveExact_(v,keys){return !!v&&typeof v==="object"&&!Array.isArray(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k))}
+function livePrivate_(m,owner){return m&&m.owner===owner&&m.private===true&&!m.trashed&&Array.isArray(m.editors)&&!m.editors.length&&Array.isArray(m.viewers)&&!m.viewers.length}
+function liveSeedStep_(d,seed,readOriginal){
+ const p=d.properties,no=code=>({ok:false,code}),root=d.rootId;
+ try{
+  if(d.mode!=="LIVE_PRIVATE"||p.get("P03L_ENABLE")!=="LIVE_PRIVATE"||p.get("P03L_CAPACITY_PROFILE")!=="large_trial"||!root||!liveExact_(seed,["schema","sourceSHA256","snapshot","expected","sources"])||seed.schema!=="nyanz-prepared-seed-v1"||!/^[a-f0-9]{64}$/.test(seed.sourceSHA256)||!Array.isArray(seed.expected)||!Array.isArray(seed.sources)||seed.sources.length!==seed.expected.length||seed.expected.length>10000) return no("INVALID_SEED");
+  if(seed.expected.some((m,i)=>!liveExact_(m,["id","name","mime","ext","size","sha256"])||!liveExact_(seed.sources[i],["id","part","entry","partSha256"])||m.id!==seed.sources[i].id||!/^nyanz_media_[0-9]{2,4}\.zip$/.test(seed.sources[i].part)||!/^media\/[A-Za-z0-9_-]+\.bin$/.test(seed.sources[i].entry)||!/^[a-f0-9]{64}$/.test(seed.sources[i].partSha256)))return no("INVALID_SEED");
+  p03gConfig_(p);
+  const snapshot=JSON.parse(JSON.stringify(seed.snapshot));if(snapshot.schemaVersion!==2||snapshot.mode!=="SYNTHETIC_ONLY"&&snapshot.mode!=="LIVE_PRIVATE")return no("INVALID_SEED");snapshot.mode="LIVE_PRIVATE";
+  // Explicitly reject test-only attachment IDs, even though the legacy engine can read them.
+  function check(x){if(!x||typeof x!=="object")return;if(typeof x.attachmentId==="string"&&x.attachmentId.startsWith("sample-"))throw Error("FIXTURE_REFERENCE");for(const v of Object.values(x))check(v)}
+  check(snapshot);
+  const port=createDrivePort(d),seedHash=d.hash(JSON.stringify(seed)),journal=createP03gJournal_({mode:"LIVE_PRIVATE",backend:port,hash:d.hash,hashBytes:d.hashBytes,byteSize:d.byteSize,detectMedia:p03gDetectMedia_,compact:true,reuseParts:true,deferMedia:true,...p03gCapacityProfile_(p)});
+  const init=port.withLock(()=>{
+   const phase=p.get("P03L_INIT"),http=p.get("P03L_HTTP_ENABLE");
+   if(phase==="COMPLETE")return p.get("P03L_SEED_DIGEST")===seedHash?{done:true}:no("ALREADY_INITIALIZED");
+   if(http!==null&&http!=="0")return no("HTTP_MUST_BE_DISABLED");
+   if(phase===null){
+    if(P03L_KEYS_.some(k=>p.get("P03L_"+k)!==null)||p.get("P03L_SEED_DIGEST")!==null||!d.drive.empty(root))return no("UNSAFE_INITIALIZATION");
+    const a=(p.get("P03L_ADMIN_EMAIL")||"").trim().toLowerCase(),b=(p.get("P03L_MEMBER_EMAIL")||"").trim().toLowerCase(),gmail=x=>x.length<=254&&/^[a-z0-9._+%-]+@gmail\.com$/.test(x);
+    if(!gmail(a)||!gmail(b)||a===b)return no("INVALID_INVITATIONS");
+    p.set("P03L_HTTP_ENABLE","0");p.set("P03L_SEED_DIGEST",seedHash);p.set("P03L_INIT","STARTED");
+    port.writeAuth({seq:0,challenges:[],sessions:[],members:[{userId:"fixture-admin",role:"admin",state:"invited",displayName:"みかん",email:a,inviteExpires:Math.floor(d.nowMs()/1000)+30*86400},{userId:"fixture-member",role:"member",state:"invited",displayName:"おいちゃん",email:b,inviteExpires:Math.floor(d.nowMs()/1000)+30*86400}]});
+    p.remove("P03L_ADMIN_EMAIL");p.remove("P03L_MEMBER_EMAIL");
+   }else if(phase!=="STARTED"||p.get("P03L_SEED_DIGEST")!==seedHash||!port.readAuth())return no("INITIALIZATION_MISMATCH");
+   return {ok:true};
+  });
+  if(init.done)return {ok:true,code:"INITIALIZED_HTTP_DISABLED",data:{complete:true,progress:seed.expected.length,total:seed.expected.length}};
+  if(!init.ok)return init;
+  let r=journal.initializeStep(snapshot,seed.expected,null,{emptyDestination:()=>d.drive.empty(root)});
+  if(!r.ok)return r;
+  // First call sets the durable checkpoint; each subsequent step may ingest one original.
+  if(!r.data.complete&&r.data.next!==null){
+   const i=r.data.progress,m=seed.expected[i],s=seed.sources[i];
+   const bytes=readOriginal(s,m);if(!(bytes instanceof Uint8Array)||bytes.length!==m.size||d.hashBytes(bytes)!==m.sha256)return no("ORIGINAL_MISMATCH");
+   r=journal.initializeStep(snapshot,seed.expected,{id:m.id,name:m.name,mime:m.mime,ext:m.ext,bytes},{emptyDestination:()=>false});
+   if(!r.ok)return r;
+  }
+  if(r.data.complete){
+   const z=journal.readCurrent({metadataOnly:true});if(!z.ok||z.data.generation!==0||d.hash(JSON.stringify(z.data.snapshot))!==d.hash(JSON.stringify(snapshot))||JSON.stringify(z.data.media)!==JSON.stringify(seed.expected))return no("READBACK_MISMATCH");
+   port.withLock(()=>{if(p.get("P03L_INIT")!=="STARTED"||p.get("P03L_HTTP_ENABLE")!=="0"||p.get("P03L_SEED_DIGEST")!==seedHash)throw Error("UNSAFE_INITIALIZATION");p.set("P03L_INIT","COMPLETE")});
+   return {ok:true,code:"INITIALIZED_HTTP_DISABLED",data:{complete:true,progress:seed.expected.length,total:seed.expected.length}};
+  }
+  return {ok:true,code:"IMPORT_PROGRESS",data:{complete:false,progress:r.data.progress,total:r.data.total}};
+ }catch{return no("INITIALIZATION_STOPPED")}
+}
+function liveReadSeedSource_(d){
+ const id=d.properties.get("P03L_SOURCE_ROOT_ID"),folder=DriveApp.getFolderById(id);
+ if(id===d.rootId||!livePrivate_(d.drive.folder(id),d.ownerEmail))throw Error("UNSAFE_SOURCE");
+ function uniqueFile(f,name){
+  const it=f.getFilesByName(name);if(!it.hasNext())throw Error("SOURCE_MISSING");const item=it.next();if(it.hasNext()||!livePrivate_(d.drive.file(item.getId()),d.ownerEmail))throw Error("UNSAFE_SOURCE");return item;
+ }
+ const seedFile=uniqueFile(folder,"nyanz_prepared_seed.json");if(seedFile.getSize()>8*1024*1024)throw Error("SIZE_LIMIT");
+ const seed=JSON.parse(seedFile.getBlob().getDataAsString("UTF-8"));
+ return {seed,readOriginal:(s,m)=>{
+  const folders=folder.getFoldersByName("verified-media");if(!folders.hasNext())throw Error("SOURCE_MISSING");const parts=folders.next();if(folders.hasNext()||!livePrivate_(d.drive.folder(parts.getId()),d.ownerEmail))throw Error("UNSAFE_SOURCE");
+  const part=uniqueFile(parts,s.part);if(part.getSize()>24*1024*1024)throw Error("SIZE_LIMIT");
+  const blob=part.getBlob(),bytes=new Uint8Array(blob.getBytes().map(x=>x&255));if(d.hashBytes(bytes)!==s.partSha256)throw Error("SOURCE_MISMATCH");
+  const entries=Utilities.unzip(blob).filter(x=>x.getName()===s.entry);if(entries.length!==1)throw Error("SOURCE_MISSING");return new Uint8Array(entries[0].getBytes().map(x=>x&255));
+ }};
+}
+function runNyanzLiveImportStep(){let r;try{const d=p03gLiveDeps_();if(d.mode!=="LIVE_PRIVATE")throw Error("DISABLED");const source=liveReadSeedSource_(d);r=liveSeedStep_(d,source.seed,source.readOriginal)}catch{r={ok:false,code:"SOURCE_OR_CONFIG_ERROR"}}console.log(JSON.stringify(r));return r}
+function enableNyanzLive(){const d=p03gLiveDeps_(),p=d.properties;try{p03gConfig_(p);return createDrivePort(d).withLock(()=>{if(p.get("P03L_INIT")!=="COMPLETE"||!p.get("P03L_SEED_DIGEST")||!["0","LIVE_PRIVATE"].includes(p.get("P03L_HTTP_ENABLE")))return {ok:false,code:"NOT_READY"};p.set("P03L_HTTP_ENABLE","LIVE_PRIVATE");return {ok:true,code:"HTTP_ENABLED"}})}catch{return {ok:false,code:"DISABLED"}}}
+function disableNyanzLive(){return disableP03g()}

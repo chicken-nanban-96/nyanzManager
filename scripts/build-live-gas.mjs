@@ -1,0 +1,19 @@
+import {readFileSync,writeFileSync,mkdirSync} from "node:fs";
+import {fileURLToPath} from "node:url";
+import {join} from "node:path";
+const root=fileURLToPath(new URL("../",import.meta.url)),read=p=>readFileSync(join(root,p),"utf8");
+function buildLiveGas(base,owner,verify){
+ const must=(s,a,b)=>{if(s.split(a).length!==2)throw Error("LIVE_ADAPTER_SOURCE_CHANGED: "+a.slice(0,70));return s.replace(a,b)};
+ let s=base.replaceAll("P03G_","P03L_").replaceAll("NyanzManager-P03g-SYNTHETIC","NyanzManager-P03l-LIVE").replaceAll("NyanzManager-P03g-Backup-SYNTHETIC","NyanzManager-P03l-Backup-LIVE").replaceAll("NyanzManager-P03g-Restore-SYNTHETIC","NyanzManager-P03l-Restore-LIVE").replaceAll("p03g-","p03l-").replaceAll("-SYNTHETIC$/","-LIVE$/").replaceAll('"SYNTHETIC_ONLY"','"LIVE_PRIVATE"');
+ s=must(s,'["1","LIVE_PRIVATE"].includes(p.get("P03L_HTTP_ENABLE"))','p.get("P03L_HTTP_ENABLE")==="LIVE_PRIVATE"');
+ s=must(s,'https://chicken-nanban-96.github.io/nyanzManager-test/connected/','https://chicken-nanban-96.github.io/nyanzManager-test/connected/live/');
+ s=must(s,'p03gDirectExchange_({fetch:d.fetch,decode:d.decode},config,code,verifier)','liveVerifiedExchange_(d,config,code,verifier)');
+ const a=s.indexOf("function p03gInitialize_(d){"),b=s.indexOf("function p03gRequest_(d,e){",a);if(a<0||b<0)throw Error("LIVE_ADAPTER_SOURCE_CHANGED: initializer");
+ s=s.slice(0,a)+'function p03gInitialize_(d){return {ok:false,code:"FIXTURE_INITIALIZATION_DISABLED"}}\n'+s.slice(b);
+ s=must(s,'function initializeP03g(){','function initializeFixtureDisabled_(){');
+ s=s.replace("Generated P03g HTTP candidate. Synthetic only; do not deploy before review.","Generated isolated live candidate. Owner review and private-root initialization required.");
+ return s+"\n"+verify+"\n"+owner+"\n";
+}
+const body=buildLiveGas(read("gas/p03g/Code.gs"),read("gas/live/OwnerSeed.gs"),read("gas/live/VerifyToken.gs"));new Function(body);
+if(process.argv.includes("--out")){const out=process.argv[process.argv.indexOf("--out")+1];mkdirSync(out,{recursive:true});writeFileSync(join(out,"Code.gs"),body);writeFileSync(join(out,"appsscript.json"),read("gas/p03g/appsscript.json"))}
+export {buildLiveGas};
