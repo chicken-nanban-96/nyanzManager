@@ -104,6 +104,10 @@ function p03gBackupControl_(d,action,payload){
   if(!v||!num(v.at)||!num(v.generation)||!num(v.stageGeneration)||typeof v.complete!=="boolean"||!(v.missingReferenced===null||num(v.missingReferenced))||!categories.every(k=>num(v.categories?.[k]?.count)&&num(v.categories[k].bytes)))return {ok:true,code:"OK",data:null};
   return {ok:true,code:"OK",data:{at:v.at,generation:v.generation,stageGeneration:v.stageGeneration,complete:v.complete,missingReferenced:v.missingReferenced,categories:Object.fromEntries(categories.map(k=>[k,{count:v.categories[k].count,bytes:v.categories[k].bytes}]))}};
  }
+ if(["exportManifest","exportSnapshot","exportOriginal"].includes(action)){
+  if(!configured)return {ok:false,code:"BACKUP_NOT_CONFIGURED"};
+  try{const b=p03gRestoreRead_(d);return action==="exportManifest"?b.exportManifest():action==="exportSnapshot"?b.exportSnapshot(payload.generation,payload.offset):b.exportOriginal(payload.generation,payload.id,payload.offset)}catch{return {ok:false,code:"MAINTENANCE"}}
+ }
  if(["restoreList","restorePreview","restorePlan"].includes(action)){
   if(!configured)return {ok:false,code:"BACKUP_NOT_CONFIGURED"};
   try{

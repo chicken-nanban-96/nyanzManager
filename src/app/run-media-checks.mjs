@@ -24,3 +24,14 @@ n.observe("fixture-admin",[{id:"new",unread:true,enabled:true},{id:"muted",unrea
 n.clear();n.observe("fixture-admin",[{id:"later",unread:true,enabled:true}]);await new Promise(r=>setTimeout(r,0));assert.equal(shown.length,2);
 const unsupported=createLocalNotifications({location:{href:"https://example.invalid/"},navigator:{serviceWorker:{}},Notification:{}});assert.equal(unsupported.supported(),false);assert.equal((await unsupported.test()).code,"UNSUPPORTED");
 console.log("Local notification: permission, scope, new-only delivery and logout checks passed.");
+
+import {prepareBackupZip,readZip} from "./zip.mjs";
+{
+ const raw=JSON.stringify({schemaVersion:2,mode:"SYNTHETIC_ONLY",memo:"架空メモ"}),enc=new TextEncoder(),snapshot=enc.encode(raw),bytes=Uint8Array.of(255,216,255,0,255,217),id="local-export-fixture",hash=b=>createHash("sha256").update(b).digest("hex");
+ const meta={id,name:"fixture.jpg",mime:"image/jpeg",ext:"jpg",size:bytes.length,sha256:hash(bytes)},manifest={backupGeneration:0,sourceGeneration:3,createdAt:"2026-12-23T00:00:00Z",snapshotHash:hash(snapshot),mediaHash:hash(JSON.stringify([meta])),snapshotUnits:raw.length,snapshotBytes:snapshot.length,originals:1,media:[meta]};
+ const makeCall=(bad=false,stale=false)=>{let count=0;return async(action,p)=>{if(action==="backup.exportManifest")return {ok:true,data:{...manifest,backupGeneration:stale&&count++?1:0}};if(action==="backup.exportSnapshot")return {ok:true,data:{generation:p.generation,offset:p.offset,text:raw,eof:true}};if(action==="backup.exportOriginal")return {ok:true,data:{generation:p.generation,id:p.id,offset:p.offset,hex:bad?"000000000000":Buffer.from(bytes).toString("hex"),eof:true}};throw Error(action)}};
+ const z=await prepareBackupZip(makeCall());assert.equal(z.ok,true,z.code);const entries=readZip(new Uint8Array(await z.data.blob.arrayBuffer())),index=JSON.parse(new TextDecoder().decode(entries.get("manifest.json")));
+ assert.equal(index.schema,"nyanz-backup-zip-v1");assert.equal(index.snapshot.sha256,hash(snapshot));assert.equal(hash(entries.get("media/"+id+".bin")),meta.sha256);assert.equal(hash(entries.get("data/snapshot.json")),index.snapshot.sha256);
+ assert.equal((await prepareBackupZip(makeCall(true))).code,"INTEGRITY_ERROR");assert.equal((await prepareBackupZip(makeCall(false,true))).code,"STALE_GENERATION");
+ console.log("Backup ZIP: verified snapshot and original, archive format, corruption and generation change checks passed.");
+}

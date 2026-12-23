@@ -1,6 +1,7 @@
 // Connected read model and explicit async writes. Never falls back to demo data.
 import {createDemoData} from "./data.mjs";
 import {createConnectedMedia} from "./connected-media.mjs";
+import {prepareBackupZip} from "./zip.mjs";
 const clone=x=>JSON.parse(JSON.stringify(x)),plain=x=>!!x&&typeof x==="object"&&!Array.isArray(x),no=code=>({ok:false,code}),actorIds=["fixture-admin","fixture-member"];
 const readMethods=["list","get","ids","title","date","text","body","matches","filterRecords","medicalList","search","folderName","noteQuery","calendar","calendarPartial","catMaterials","allRecords","trash","partialPlans","exportCalendar","relations","compatible","planStatus","concernParts","concernExcerpt","historyFor","folderImpact","tagImpact","recordTags","tagAssignment","latest","remaining","benefitUses"];
 const ref=r=>({type:r.type,id:r.id}),revRef=r=>({...ref(r),revision:r.revision});
@@ -188,7 +189,7 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
   search:(catIds,keywords,filters,offset=0,generation=null)=>auxiliary(call=>call("record.searchPage",{catIds,keywords,filters,offset,limit:30,generation})),
   history:(type,id,offset=0,generation=null)=>auxiliary(call=>call("record.historyPage",{target:{type,id},offset,limit:30,generation}))
  };
- const backups={status:()=>auxiliary(call=>call("backup.status",{})),request:()=>auxiliary(call=>call("backup.request",{})),schedule:schedule=>auxiliary(call=>call("backup.schedule",{schedule})),restoreList:(offset=0,generation=null)=>auxiliary(call=>call("backup.restoreList",{offset,limit:30,generation})),restorePreview:(selection,generation)=>auxiliary(call=>call("backup.restorePreview",{selection,generation})),restorePlan:(selection,generation)=>auxiliary(call=>call("backup.restorePlan",{selection,generation}))};
+ const backups={prepareZip:progress=>auxiliary(call=>prepareBackupZip(call,progress)),status:()=>auxiliary(call=>call("backup.status",{})),request:()=>auxiliary(call=>call("backup.request",{})),schedule:schedule=>auxiliary(call=>call("backup.schedule",{schedule})),restoreList:(offset=0,generation=null)=>auxiliary(call=>call("backup.restoreList",{offset,limit:30,generation})),restorePreview:(selection,generation)=>auxiliary(call=>call("backup.restorePreview",{selection,generation})),restorePlan:(selection,generation)=>auxiliary(call=>call("backup.restorePlan",{selection,generation}))};
  const conflicts={list:(offset=0,limit=30)=>auxiliary(call=>call("conflict.list",{offset,limit})),get:id=>auxiliary(call=>call("conflict.get",{id}))};
  const mediaLimits=()=>clone(projection?.mediaLimits??{maxFile:12*1024*1024,maxCommittedBytes:24*1024*1024,maxCommittedCount:100,maxStageBytes:24*1024*1024});
  const api={mode:"CONNECTED_SYNTHETIC_ONLY",publicProfile:id=>clone(projection?.publicProfiles?.[id]??(id===projection?.actor?projection?.settings?.userProfile??null:null)),operationStatus,deviceNotifications,storageUsage,storageAudit,recordPages,backups,conflicts,mediaLimits,refresh,disconnect,state,write,resolveUnknown,retryUnknown,acknowledgeUnknown,settings,notifications,media,drafts,submitDraft,...methods};

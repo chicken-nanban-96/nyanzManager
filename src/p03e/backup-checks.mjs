@@ -31,6 +31,13 @@ function backupChecks({createDemoData,createSnapshotJournal,createIndependentBac
   return {src,arc,dst,archive,original,update,held:()=>held};
  }
  test("別領域バックアップ・履歴/下書き/原本/個人設定/操作台帳保持、認証除外",()=>{const x=setup(),r=x.archive.capture(x.src.journal);if(!r.ok)throw Error(r.code);const v=x.archive.verify(),z=x.archive.restoreIsolated({destinationId:"restore",destinationJournal:x.dst.journal});if(!z.ok)throw Error(z.code);const a=x.src.journal.readCurrent().data,b=x.dst.journal.readCurrent().data;return v.ok&&r.data.originals===1&&z.data.snapshotHash===r.data.snapshotHash&&JSON.stringify(a.snapshot)===JSON.stringify(b.snapshot)&&String(b.media[0].bytes)===String(x.original.bytes)&&b.snapshot.notes.history.length>0&&b.snapshot.notes.ops["backup-note"]&&b.snapshot.drafts.owners["fixture-member"].draft.value.text==="架空下書き"&&![...x.arc.files.values(),...x.dst.files.values()].some(v=>v.text.includes("DO-NOT-BACK-UP-AUTH"))&&!x.held()});
+ test("完了バックアップのZIP取得用データは世代固定・原本照合・読取専用",()=>{
+  const x=setup(),r=x.archive.capture(x.src.journal);if(!r.ok)return false;const n=x.arc.files.size,m=x.archive.exportManifest();if(!m.ok||m.data.backupGeneration!==0||m.data.originals!==1||m.data.media[0].id!==x.original.id)return false;
+  const s=x.archive.exportSnapshot(0,0),a=x.archive.exportOriginal(0,x.original.id,0);
+  if(!s.ok||!s.data.eof||hash(s.data.text)!==m.data.snapshotHash||s.data.text.includes("DO-NOT-BACK-UP-AUTH")||!a.ok||!a.data.eof||a.data.hex!==Array.from(x.original.bytes,b=>b.toString(16).padStart(2,"0")).join("")||x.arc.files.size!==n)return false;
+  if(x.archive.exportSnapshot(0,1).ok||x.archive.exportOriginal(0,x.original.id,1).ok||x.archive.exportOriginal(1,x.original.id,0).code!=="STALE_GENERATION")return false;
+  x.update();return x.archive.capture(x.src.journal).ok&&x.archive.exportSnapshot(0,0).code==="STALE_GENERATION";
+ });
  test("HEIC原本を変換せず独立バックアップ・復元",()=>{const x=setup(true),r=x.archive.capture(x.src.journal);if(!r.ok)throw Error(r.code);const z=x.archive.restoreIsolated({destinationId:"restore",destinationJournal:x.dst.journal});if(!z.ok)throw Error(z.code);const m=x.dst.journal.readCurrent().data.media[0];return m.mime==="image/heic"&&m.ext==="heic"&&String(m.bytes)===String(x.original.bytes)});
  test("同世代再実行で重複なし・次世代バックアップ・元データ変更なし",()=>{const x=setup(),a=x.archive.capture(x.src.journal),n=x.arc.files.size;if(!a.ok||!x.archive.capture(x.src.journal).ok||x.arc.files.size!==n)return false;x.update();const before=x.src.head(),b=x.archive.capture(x.src.journal);return b.ok&&b.data.sourceGeneration===1&&b.data.backupGeneration===1&&x.arc.files.size>n&&JSON.stringify(before)===JSON.stringify(x.src.head())&&x.archive.verify().ok});
  test("分割バックアップは原本単位・中断再開・確定後のみ公開",()=>{const x=setup(true),source=x.src.journal;

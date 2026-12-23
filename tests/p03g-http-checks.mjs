@@ -52,6 +52,14 @@ test("復元計画は検証済みバックアップ世代に固定・管理者�
  assert.equal(x.call("backup.restorePlan",p,b).code,"FORBIDDEN");assert.equal(x.call("backup.restorePlan",p,a).ok,true);assert.equal(x.call("backup.restorePlan",p,a).ok,true);assert.equal(x.call("backup.restorePlan",{...p,selection:null},a).code,"RESTORE_PLAN_EXISTS");assert.equal(x.files.size,before);
  assert.equal(x.props.get("P03G_HTTP_ENABLE"),"1");assert.equal(x.props.has("P03G_RESTORE_ENABLE"),false);assert.equal(restoreStep(x.d).code,"DISABLED");
 });
+test("バックアップZIP取得用APIは管理者限定・世代固定・書込なし",()=>{
+ const x=setup();assert.equal(initialize(x.d).ok,true);x.enable();const a=x.login().data.session,b=x.login("fixture.member@gmail.com","subject-b").data.session;
+ x.props.set("P03G_BACKUP_ENABLE","SYNTHETIC_ONLY");x.props.set("P03G_BACKUP_ROOT_ID","p03g-backup-root");
+ assert.equal(backupStep(x.d).ok,true);assert.equal(backupStep(x.d).data.complete,true);
+ const n=x.files.size,m=x.call("backup.exportManifest",{},a);assert.equal(m.ok,true,m.code);assert.equal(m.data.backupGeneration,0);assert.equal(x.call("backup.exportManifest",{},b).code,"FORBIDDEN");
+ const q={generation:0,offset:0},s=x.call("backup.exportSnapshot",q,a);assert.equal(s.ok,true,s.code);assert.equal(hash(s.data.text),m.data.snapshotHash);
+ assert.equal(x.call("backup.exportSnapshot",q,b).code,"FORBIDDEN");assert.equal(x.call("backup.exportOriginal",{...q,id:"local-missing"},b).code,"FORBIDDEN");assert.equal(x.call("backup.exportOriginal",{...q,id:"local-missing"},a).code,"NOT_FOUND");assert.equal(x.call("backup.exportSnapshot",{...q,generation:1},a).code,"STALE_GENERATION");assert.equal(x.call("backup.exportManifest",{root:"bad"},a).code,"VALIDATION_ERROR");assert.equal(x.files.size,n);
+});
 test("所有者の定期通知は記録から生成・再実行で重複なし・HTTPから実行不可",()=>{const x=setup();assert.equal(initialize(x.d).ok,true);assert.equal(tick(x.d).code,"DISABLED");x.enable();const token=x.login().data.session;
  const z=tick(x.d);assert.equal(z.ok,true,z.code);assert.ok(Number.isInteger(z.data.created));assert.equal(tick(x.d).data.created,0);
  assert.equal(x.call("runP03gNotifications",{},token).code,"NOT_IMPLEMENTED");assert.equal(x.call("notification.run",{},token).code,"NOT_IMPLEMENTED");

@@ -161,6 +161,28 @@ function createIndependentBackup({mode,sourceId,archiveId,archivePort,emptyArchi
  }
  function previewSelection(selection){return guard(()=>{const x=loadIndex(),p=selectSnapshot(x,selection);return ok({selected:p.selected,dependencies:p.dependencies,originals:p.media.length,originalBytes:p.media.reduce((n,m)=>n+m.size,0),sourceGeneration:x.manifest.sourceGeneration})})}
  // Read-only catalogue of a verified backup, excluding private inputs and internal rows.
+ // Download only the verified completed backup generation; no archive or live writes.
+ function exportIndex(expectedGeneration=null){
+  const x=loadIndex();if(expectedGeneration!==null&&expectedGeneration!==x.manifest.generation)fail("STALE_GENERATION");
+  const raw=JSON.stringify(x.snapshot),bytes=byteSize(raw),media=x.media.map(cleanMeta).sort((a,b)=>a.id.localeCompare(b.id));
+  if(raw.length>64*1024*1024||bytes+media.reduce((n,m)=>n+m.size,0)>256*1024*1024)fail("SIZE_LIMIT");
+  return {x,raw,bytes,media};
+ }
+ function exportManifest(){return guard(()=>{const {x,raw,bytes,media}=exportIndex();return ok({...summary(x),snapshotUnits:raw.length,snapshotBytes:bytes,media})})}
+ function exportSnapshot(generation,offset){return guard(()=>{
+  const {x,raw}=exportIndex(generation);if(!gen(offset)||offset>=raw.length||offset%(512*1024)!==0)return no("INVALID_REFERENCE");
+  const text=raw.slice(offset,offset+512*1024);return ok({generation:x.manifest.generation,offset,text,eof:offset+text.length===raw.length});
+ })}
+ function exportOriginal(generation,originalId,offset){return guard(()=>{
+  const {x}=exportIndex(generation),a=x.media.find(m=>m.id===originalId);
+  if(!a)return no("NOT_FOUND");if(!gen(offset)||offset>=a.size||offset%(8*chunk)!==0)return no("INVALID_REFERENCE");
+  const parts=[];let at=offset;for(const ref of a.chunks.slice(offset/chunk,offset/chunk+8)){
+   const p=read(ref),n=Math.min(chunk,a.size-at);
+   if(!exact(p,["id","offset","hex"])||p.id!==a.id||p.offset!==at||typeof p.hex!=="string"||p.hex.length!==2*n||!/^[0-9a-f]+$/.test(p.hex))fail("INTEGRITY_ERROR");
+   parts.push(p.hex);at+=n;
+  }
+  return ok({generation:x.manifest.generation,id:a.id,offset,hex:parts.join(""),eof:at===a.size});
+ })}
  function restoreCatalogue({offset=0,limit=30,expectedGeneration=null}={}){
   return guard(()=>{const x=loadIndex();if(expectedGeneration!==null&&expectedGeneration!==x.manifest.generation)return no("STALE_GENERATION");
    if(!gen(offset)||!gen(limit)||limit<1||limit>30)return no("INVALID_REFERENCE");
@@ -191,6 +213,6 @@ function createIndependentBackup({mode,sourceId,archiveId,archivePort,emptyArchi
   const restored=destinationJournal.readCurrent();if(!restored.ok)return no("OUTCOME_UNKNOWN");
   try{const h=validateData(restored.data.snapshot,restored.data.media);return h.snapshotHash===manifest.snapshotHash&&h.mediaHash===manifest.mediaHash?ok({sourceGeneration:manifest.sourceGeneration,originals:media.length,...h}):no("INTEGRITY_ERROR")}catch{return no("INTEGRITY_ERROR")}
  }
- return {capture,captureStep,captureInProgress,verify,verifyIndex,verifyOriginal,restoreIsolated,restoreStep,previewSelection,restoreCatalogue,restorePreview};
+ return {capture,captureStep,captureInProgress,verify,verifyIndex,verifyOriginal,restoreIsolated,restoreStep,previewSelection,restoreCatalogue,restorePreview,exportManifest,exportSnapshot,exportOriginal};
 }
 export {createIndependentBackup};
