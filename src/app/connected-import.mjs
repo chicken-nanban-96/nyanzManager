@@ -20,6 +20,22 @@ const sha=async b=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256
 const secretLike=s=>/(?:^|\n)[ \t]*(?:ID|PW|ログインID|ユーザーID|パスワード)[ \t]*[:=]/i.test(s.normalize("NFKC"))||/(?:password|passwd|api[_ -]?key|secret|token|パスワード|暗証番号|認証情報|秘密鍵)\s*[:：=]|-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:ghp_|github_pat_|sk_live_|AKIA)[A-Za-z0-9_]{12,}/i.test(s);
 // Explicit credential-note titles require review even when the body lacks labels.
 const credentialTitle=s=>typeof s==="string"&&s.normalize("NFKC").split("/").some(p=>/(?:アカウント(?:情報)?|ログイン(?:情報|設定)|認証情報|パスワード(?:一覧|管理)?)(?:\.[a-z0-9]+)?$/i.test(p.trim()));
+// AppleDouble companion data is not a medical original. Only classify an
+// unreferenced, paired v2 sidecar with Finder metadata and an empty resource fork.
+// Unknown entries, nonempty resource forks and unpaired files remain unmatched.
+async function pairedMetadata(path,entries,referenced){
+ const parts=path.split("/"),name=parts.at(-1);
+ if(!name.startsWith("._")||name.length<=2||referenced.has(path))return false;
+ const target=[...(parts[0]==="__MACOSX"?parts.slice(1,-1):parts.slice(0,-1)),name.slice(2)].join("/");
+ const entry=entries.get(path);
+ if(!entries.has(target)||entry.byteSize<82||entry.byteSize>1024*1024)return false;
+ const b=await entry.read(),v=new DataView(b.buffer,b.byteOffset,b.byteLength);
+ if(v.getUint32(0)!==0x00051607||v.getUint32(4)!==0x00020000||v.getUint16(24)!==2)return false;
+ const fields=new Map();
+ for(let i=0;i<2;i++){const p=26+i*12,id=v.getUint32(p),offset=v.getUint32(p+4),length=v.getUint32(p+8);if(fields.has(id)||offset<50||offset+length>b.length)return false;fields.set(id,{offset,length})}
+ const finder=fields.get(9),resource=fields.get(2);
+ return !!finder&&!!resource&&finder.offset===50&&finder.length>=32&&finder.offset+finder.length===b.length&&resource.offset===b.length&&resource.length===0;
+}
 function createConnectedImport(data,{digest=sha}={}){
  let items=[],meta=null,originals=new Map(),epoch=0,busy=false,batching=false,queue=null,queueRunning=false;
  function clearCurrent(){items=[];meta=null;originals.clear()}
@@ -78,7 +94,11 @@ function createConnectedImport(data,{digest=sha}={}){
     readNotes++;try{onProgress({readNotes,noteFileCount})}catch{}
    }
    if(e!==epoch||!available()||data.actor!==actor)return no("CANCELLED");
-   const originalPaths=[...entries.keys()].filter(p=>p!==manifestPath&&!p.toLowerCase().endsWith(".md")),unmatched=[];
+   const allOriginalPaths=[...entries.keys()].filter(p=>p!==manifestPath&&!p.toLowerCase().endsWith(".md")),originalPaths=[],archiveMetadata=[],unmatched=[];
+   for(const p of allOriginalPaths){
+    if(e!==epoch||!available()||data.actor!==actor)return no("CANCELLED");
+    if(await pairedMetadata(p,entries,referenced))archiveMetadata.push(p);else originalPaths.push(p);
+   }
    // Preserve an unlinked original as its own note, never guess its parent
    // note. A reference from a blocked or incomplete note is not an orphan.
    for(const sourcePath of originalPaths.filter(p=>!referenced.has(p))){
@@ -100,7 +120,7 @@ function createConnectedImport(data,{digest=sha}={}){
    }
    const requiredPaths=new Set(next.filter(r=>r.state!=="blocked").flatMap(r=>r.attachments.filter(a=>a.attachable).map(a=>a.path)));
    const sum=paths=>[...paths].reduce((n,p)=>n+entries.get(p).byteSize,0);
-   const requiredBytes=sum(requiredPaths),capacity={noteFileCount,originalCount:originalPaths.length,originalBytes:sum(originalPaths),requiredCount:requiredPaths.size,requiredBytes,largestOriginalBytes:originalPaths.reduce((n,p)=>Math.max(n,entries.get(p).byteSize),0),serverOriginalCountLimit:limits.maxCommittedCount,serverOriginalBytesLimit:limits.maxCommittedBytes,serverOriginalFileLimit:limits.maxFile,exceedsCurrentServer:requiredPaths.size>limits.maxCommittedCount||requiredBytes>limits.maxCommittedBytes};
+   const requiredBytes=sum(requiredPaths),capacity={noteFileCount,archiveMetadataCount:archiveMetadata.length,archiveMetadataBytes:sum(archiveMetadata),originalCount:originalPaths.length,originalBytes:sum(originalPaths),requiredCount:requiredPaths.size,requiredBytes,largestOriginalBytes:originalPaths.reduce((n,p)=>Math.max(n,entries.get(p).byteSize),0),serverOriginalCountLimit:limits.maxCommittedCount,serverOriginalBytesLimit:limits.maxCommittedBytes,serverOriginalFileLimit:limits.maxFile,exceedsCurrentServer:requiredPaths.size>limits.maxCommittedCount||requiredBytes>limits.maxCommittedBytes};
    items=next;originals=entries;meta={entryCount:entries.size,sourceBytes:file.size,actor,capacity,unmatched};return {ok:true,data:list({limit:30,unmatchedLimit:50})};
   }catch(err){return no(["ZIP_SIZE_LIMIT","INVALID_ZIP","UNSAFE_ENTRY","ZIP_NAME_ENCODING","AMBIGUOUS_PATH","ZIP_CRC_MISMATCH","ZIP_SIZE_MISMATCH","ENTRY_SIZE_LIMIT","IMPORT_MANIFEST_INVALID"].includes(err.message)?err.message:"IMPORT_READ_FAILED")}
   finally{busy=false}

@@ -187,6 +187,13 @@ try{
  assert.equal((await m.load(file("credentials.zip",a))).ok,true);assert.equal(m.summary().blocked,1);assert.equal(m.summary().total,2);assert.equal(JSON.stringify(m.list()).includes(privateText),false);assert.equal(JSON.stringify(m.list()).includes(title),false);
  const before=sent.length,z=await m.commitAll({confirmed:true});assert.equal(z.code,"IMPORT_INCOMPLETE");assert.equal(z.data.imported,1);assert.equal(sent.slice(before).some(x=>JSON.stringify(x).includes(privateText)),false);assert.equal(sent.slice(before).filter(r=>r.action==="media.begin").length,0);
  });
+ await test("AppleDouble補助メタデータを原本と区別・非空resource forkや未対応は残す",async()=>{
+ const sidecar=(resource=0)=>{const b=Buffer.alloc(82+resource);b.writeUInt32BE(0x00051607,0);b.writeUInt32BE(0x00020000,4);b.writeUInt16BE(2,24);b.writeUInt32BE(9,26);b.writeUInt32BE(50,30);b.writeUInt32BE(32,34);b.writeUInt32BE(2,38);b.writeUInt32BE(82,42);b.writeUInt32BE(resource,46);return b};
+ const a=zip([{path:"資料/メモ.md",raw:"![資料](a.pdf)"},{path:"資料/a.pdf",raw:"%PDF-paired",method:0},{path:"__MACOSX/資料/._a.pdf",raw:sidecar()},{path:"資料/._unpaired.pdf",raw:sidecar()},{path:"資料/b.pdf",raw:"%PDF-resource",method:0},{path:"資料/._b.pdf",raw:sidecar(1)}]),m=createConnectedImport(d);
+ assert.equal((await m.load(file("sidecars.zip",a))).ok,true);const j=m.list();assert.equal(j.capacity.archiveMetadataCount,1);assert.equal(j.capacity.archiveMetadataBytes,82);assert.equal(j.capacity.originalCount,4);assert.deepEqual(j.unmatched,["資料/._unpaired.pdf","資料/._b.pdf"]);
+ const z=await m.commitAll({confirmed:true});assert.equal(z.code,"IMPORT_INCOMPLETE");assert.equal(z.data.imported,2);assert.equal(z.data.unmatched,2);
+ const only=zip([{path:"note.md",raw:"![資料](a.pdf)"},{path:"a.pdf",raw:"%PDF-only",method:0},{path:"__MACOSX/._a.pdf",raw:sidecar()}]);assert.equal((await m.load(file("paired-only.zip",only))).ok,true);assert.equal((await m.commitAll({confirmed:true})).ok,true);
+ });
  await test("薬の種類は明示された薬だけ登録・既存の薬や投薬メモを上書きしない",async()=>{
  const raw="# お薬の種類\n### ⚫︎架空新薬\n説明A\n### ⚫︎サンプル薬\n説明B\n",cat=d.list("cat")[0],schedule=cat.name+"ちゃんお薬.md",a=zip([{path:"お薬の種類.md",raw},{path:schedule,raw:"架空の在庫と投薬メモ"}]),m=createConnectedImport(d);
  assert.equal((await m.load(file("medicine.zip",a))).ok,true);assert.equal(m.list().candidates.map(r=>r.recordType).filter(x=>x==="medicine").length,1);
