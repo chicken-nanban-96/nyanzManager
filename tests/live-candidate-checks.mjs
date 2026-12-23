@@ -11,6 +11,16 @@ assert.equal(verify(jwt,[key],hash,decode),true);
 assert.throws(()=>verify(jwt.replace(input,enc({alg:"RS256",kid:"test"})+"."+enc({sub:"tampered"})),[key],hash,decode),/TOKEN_SIGNATURE/);
 assert.throws(()=>verify(jwt,[{...key,kid:"other"}],hash,decode),/TOKEN_KEY/);
 assert.throws(()=>verify(jwt,[key,key],hash,decode),/TOKEN_KEY/);
+
+// GAS-compatible arithmetic: compare against Node's independent RSA implementation at all supported key sizes.
+for(const bits of [2048,3072,4096]){
+ const pair=generateKeyPairSync("rsa",{modulusLength:bits,publicExponent:65537}),jwk={...pair.publicKey.export({format:"jwk"}),kid:"gas-"+bits,alg:"RS256",use:"sig"};
+ const msg=enc({alg:"RS256",kid:jwk.kid})+"."+enc({sub:"gas-compat"}),signature=sign("RSA-SHA256",Buffer.from(msg),pair.privateKey),token=msg+"."+signature.toString("base64url");
+ assert.equal(verify(token,[jwk],hash,decode),true);
+ const altered=Buffer.from(signature);altered[altered.length-1]^=1;assert.throws(()=>verify(msg+"."+altered.toString("base64url"),[jwk],hash,decode),/TOKEN_SIGNATURE/);
+ assert.throws(()=>verify(msg+"."+jwk.n,[jwk],hash,decode),/TOKEN_SIGNATURE/);
+}
+assert.ok(!/\\b\\d+n\\b|\\bBigInt\\s*\\(/.test(body),"GAS bundle must not use BigInt syntax");
 assert.equal(fixtures({}).ok,false);
 const props=new Map([["P03L_ENABLE","LIVE_PRIVATE"],["P03L_ROOT_ID","live-root"],["P03L_CAPACITY_PROFILE","large_trial"],["P03L_CLIENT_ID","123-test.apps.googleusercontent.com"],["P03L_CLIENT_SECRET","test-only-secret-123"],["P03L_SEED",randomBytes(32).toString("base64url")],["P03L_ADMIN_EMAIL","a.fixture@gmail.com"],["P03L_MEMBER_EMAIL",""]]),files=new Map();
 let held=false,headFault=false;const owner="owner@example.invalid",rootId="live-root",meta=(id,name)=>({id,name,owner,private:true,editors:[],viewers:[],trashed:false});
