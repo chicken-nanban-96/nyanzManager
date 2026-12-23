@@ -89,11 +89,15 @@ function p03gReadBackupStatus_(p){
 // reuses that lock, verifies its own private root, and exposes read methods only.
 function p03gRestoreRead_(d){
  const p=d.properties,archiveId=p.get("P03G_BACKUP_ROOT_ID"),port=createDrivePort({...d,rootId:archiveId,keyPrefix:"P03G_BACKUP_",expectedRootName:"NyanzManager-P03g-Backup-SYNTHETIC",filePrefix:"p03g-backup-",lock:{tryLock:()=>true,releaseLock:()=>{}}});
- const archivePort={withLock:port.withLock,readHead:port.readHead,getBlob:port.getBlob};
+ const archivePort={withLock:port.withLock,readHead:port.readHead,readStageHead:port.readStageHead,getBlob:port.getBlob};
  return createP03gBackup_({mode:"SYNTHETIC_ONLY",sourceId:d.rootId,archiveId,archivePort,emptyArchive:()=>false,hash:d.hash,hashBytes:d.hashBytes,byteSize:d.byteSize,detectMedia:p03gDetectMedia_,...p03gCapacityProfile_(p)});
 }
 function p03gBackupControl_(d,action,payload){
  const p=d.properties,configured=p03gBackupConfigured_(d);
+ if(action==="purgeGuard"){
+  if(!configured)return {ok:false,code:"BACKUP_NOT_CONFIGURED"};
+  try{const b=p03gRestoreRead_(d),pending=b.captureInProgress();if(!pending.ok)return pending;if(pending.data)return {ok:false,code:"BACKUP_IN_PROGRESS"};const verified=b.verifyIndex();return verified.ok?{ok:true,code:"OK"}:{ok:false,code:"BACKUP_REQUIRED"}}catch{return {ok:false,code:"BACKUP_REQUIRED"}}
+ }
  if(action==="auditStatus"){
   let v=null;try{v=JSON.parse(p.get("P03G_STORAGE_AUDIT")||"null")}catch{}
   const num=x=>Number.isSafeInteger(x)&&x>=0,categories=["current","staging","thumbnails","olderCandidates","other"];

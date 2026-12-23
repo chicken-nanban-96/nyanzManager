@@ -126,6 +126,7 @@ function createIndependentBackup({mode,sourceId,archiveId,archivePort,emptyArchi
    return ok({complete:false,sourceGeneration:p.sourceGeneration,progress:p.completed.length,total:p.expected.length});
   });
  }
+ function captureInProgress(){return guard(()=>{if(typeof archivePort.readStageHead!=="function")return no("NOT_IMPLEMENTED");const stage=archivePort.readStageHead();if(stage===null)return ok(false);const head=archivePort.readHead(),p=readLarge(stage.manifest);if(p?.schemaVersion!==1||p.sourceId!==sourceId||!Array.isArray(p.completed)||!Array.isArray(p.expected)||p.completed.length>p.expected.length)fail("INTEGRITY_ERROR");return ok(JSON.stringify(p.previous)===JSON.stringify(head?.manifest??null))})}
  function verifyIndex(){return guard(()=>ok(summary(loadIndex())))}
  function verifyOriginal(id){return guard(()=>{const x=loadIndex(),a=x.media.find(m=>m.id===id);if(!a)return no("NOT_FOUND");readArchiveOriginal(a);return ok({id,size:a.size,sha256:a.sha256})})}
  function verify(){return guard(()=>ok(summary(load())))}
@@ -190,6 +191,6 @@ function createIndependentBackup({mode,sourceId,archiveId,archivePort,emptyArchi
   const restored=destinationJournal.readCurrent();if(!restored.ok)return no("OUTCOME_UNKNOWN");
   try{const h=validateData(restored.data.snapshot,restored.data.media);return h.snapshotHash===manifest.snapshotHash&&h.mediaHash===manifest.mediaHash?ok({sourceGeneration:manifest.sourceGeneration,originals:media.length,...h}):no("INTEGRITY_ERROR")}catch{return no("INTEGRITY_ERROR")}
  }
- return {capture,captureStep,verify,verifyIndex,verifyOriginal,restoreIsolated,restoreStep,previewSelection,restoreCatalogue,restorePreview};
+ return {capture,captureStep,captureInProgress,verify,verifyIndex,verifyOriginal,restoreIsolated,restoreStep,previewSelection,restoreCatalogue,restorePreview};
 }
 export {createIndependentBackup};

@@ -148,6 +148,7 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
  const methods={
   save,createTagged:(type,fields,initialTagIds,operationId=op())=>write("record.create",{operationId,type,fields,initialTagIds}).then(resultItem),updateSettings:(patch,revision=settings().revision,operationId=op())=>settingCommand("settings.update",{patch},revision,operationId),
   trashChange:(r,restore=false,operationId=op())=>targetCommand(restore?"trash.restore":"trash.delete",r,{},operationId),
+  purgePreview:targets=>auxiliary(call=>call("trash.purgePreview",{targets})),purgeTrash:(targets,expectedGeneration,operationId=op())=>write("trash.purge",{operationId,targets,expectedGeneration}),
   setRecordTags:(r,tagIds,expectedRevision,operationId=op())=>write("tags.set",{operationId,target:ref(r),expectedRevision,tagIds}),
   link:(r,other,kind,operationId=op())=>{const pair=requireModel().relationKinds[kind];if(!pair)return Promise.resolve(no("VALIDATION_ERROR"));const [a,b]=r.type===pair[0]?[r,other]:[other,r];return write("relation.link",{operationId,kind,from:revRef(a),to:revRef(b)})},
   unlink:(r,operationId=op())=>idCommand("relation.unlink",r,{},operationId),

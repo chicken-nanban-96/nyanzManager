@@ -3,7 +3,7 @@
 // (login/revocation/logout) in any future server adapter; journal lock is separate.
 const plain=x=>!!x&&typeof x==="object"&&!Array.isArray(x),own=(x,k)=>Object.hasOwn(x,k),exact=(x,keys)=>plain(x)&&Object.keys(x).length===keys.length&&keys.every(k=>own(x,k));
 const id=x=>typeof x==="string"&&/^[A-Za-z0-9_-]{1,100}$/.test(x),revision=x=>Number.isSafeInteger(x)&&x>=0;
-const core=["cat","hospital","visit","chartNumber"],medical=["medicine","examinationType","appointmentPurpose","examination","concern","appointment","membership","examinationPlan","calendarEvent"],notes=["folder","tag","template","note"],types=[...core,...medical,...notes],actions=["record.list","record.get","record.page","record.searchPage","record.historyPage","record.create","record.update","settings.get","settings.update","operation.status","trash.list","trash.delete","trash.restore","relation.list","relation.link","relation.unlink","tags.get","tags.set","tags.merge","tags.remove","settings.mark","folder.remove","template.remove","concern.append","concern.editEntry","benefit.list","benefit.use","plan.createRecord","appointment.createVisit","notification.list","notification.settings.get","notification.settings.update","notification.settings.reset","notification.mark","notification.markAll","media.begin","media.chunk","media.finish","media.discard","media.info","media.read","media.thumbnail.get","media.thumbnail.put","storage.usage","storage.auditStatus","backup.status","backup.request","backup.schedule","backup.restoreList","backup.restorePreview","backup.restorePlan","conflict.list","conflict.get","draft.list","draft.get","draft.save","draft.remove","draft.submit","note.duplicate","record.move","settings.moveFavorite","settings.rememberSearch","cat.appearance","view.load"];
+const core=["cat","hospital","visit","chartNumber"],medical=["medicine","examinationType","appointmentPurpose","examination","concern","appointment","membership","examinationPlan","calendarEvent"],notes=["folder","tag","template","note"],types=[...core,...medical,...notes],actions=["record.list","record.get","record.page","record.searchPage","record.historyPage","record.create","record.update","settings.get","settings.update","operation.status","trash.list","trash.delete","trash.restore","trash.purgePreview","trash.purge","relation.list","relation.link","relation.unlink","tags.get","tags.set","tags.merge","tags.remove","settings.mark","folder.remove","template.remove","concern.append","concern.editEntry","benefit.list","benefit.use","plan.createRecord","appointment.createVisit","notification.list","notification.settings.get","notification.settings.update","notification.settings.reset","notification.mark","notification.markAll","media.begin","media.chunk","media.finish","media.discard","media.info","media.read","media.thumbnail.get","media.thumbnail.put","storage.usage","storage.auditStatus","backup.status","backup.request","backup.schedule","backup.restoreList","backup.restorePreview","backup.restorePlan","conflict.list","conflict.get","draft.list","draft.get","draft.save","draft.remove","draft.submit","note.duplicate","record.move","settings.moveFavorite","settings.rememberSearch","cat.appearance","view.load"];
 const ok=data=>({ok:true,code:"OK",data}),no=code=>({ok:false,code});
 const clone=x=>JSON.parse(JSON.stringify(x));
 function safe(x,depth=0){if(depth>40)return false;if(x===null||typeof x==="boolean")return true;if(typeof x==="number")return Number.isFinite(x);if(typeof x==="string")return x.length<=262144;if(Array.isArray(x))return x.length<=10000&&x.every(v=>safe(v,depth+1));return plain(x)&&Object.keys(x).length<=1000&&Object.keys(x).every(k=>!["__proto__","prototype","constructor"].includes(k)&&safe(x[k],depth+1))}
@@ -231,6 +231,44 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
     if(r.action==="settings.get"){if(!exact(p,[]))return no("VALIDATION_ERROR");return ok({generation,settings:api.settings()})}
     if(r.action==="operation.status"){if(!exact(p,["operationId"])||!id(p.operationId))return no("VALIDATION_ERROR");const prior=locate(s,p.operationId);return prior?.sig.actor===actor&&!prior.sig.internalFor?ok({operationId:p.operationId,result:resultOf(prior.entry),generation}):no("NOT_FOUND")}
     if(r.action==="trash.list"){if(!exact(p,[]))return no("VALIDATION_ERROR");return ok({generation,items:api.trash()})}
+    if(r.action==="trash.purgePreview"||r.action==="trash.purge"){
+     if(u.role!=="admin")return no("FORBIDDEN");
+     const apply=r.action==="trash.purge";
+     if(!exact(p,apply?["operationId","targets","expectedGeneration"]:["targets"])||!Array.isArray(p.targets)||p.targets.length<1||p.targets.length>50||p.targets.some(x=>!exact(x,["type","id","revision"])||!api.trashTypes.includes(x.type)||!id(x.id)||!revision(x.revision)||x.revision<1)||new Set(p.targets.map(x=>x.id)).size!==p.targets.length||apply&&(!id(p.operationId)||!revision(p.expectedGeneration)))return no("VALIDATION_ERROR");
+     const signature=apply?JSON.stringify({actor,request:{purge:p.targets,generation:p.expectedGeneration}}):null;
+     if(apply){const prior=locate(s,p.operationId);if(prior)return prior.kind==="notes"&&prior.entry.signature===signature?resultOf(prior.entry):no("OPERATION_MISMATCH");if(p.expectedGeneration!==generation)return no("STALE_GENERATION")}
+     // Production requires a completed independent backup and no incomplete
+     // backup capture. Never delete any Drive file or historical generation.
+     if(typeof backupControl==="function"){const gate=backupControl("purgeGuard");if(!gate.ok)return gate}
+     const trash=api.trash(),chosen=new Set(p.targets.map(x=>x.id));
+     if(p.targets.some(x=>!trash.some(y=>x.id===y.id&&x.type===y.type&&x.revision===y.revision)))return no("STALE_REVISION");
+     const groups=[["domain","shards","operations"],["medical","records","ops"],["notes","records","ops"]],next=clone(s);
+     const contains=(x,ids)=>typeof x==="string"?ids.has(x):!!x&&typeof x==="object"&&Object.values(x).some(v=>contains(v,ids));
+     // Inactive relations and tag assignments owned by selected records are
+     // removed together. Unrelated active records, histories and drafts block.
+     for(const x of next.medical.records.relation){if(chosen.has(x.from?.id)||chosen.has(x.to?.id)){if(!x.deletedAt)return no("DEPENDENCY_EXISTS");chosen.add(x.id)}}
+     for(const x of next.notes.records.tagAssignment||[])if(chosen.has(x.target?.id))chosen.add(x.id);
+     let histories=0,conflicts=0,ledger=0;
+     for(const [k,rows,ops] of groups){const group=next[k];
+      for(const key of Object.keys(group[rows])){if(group[rows][key].some(x=>!chosen.has(x.id)&&contains(x,chosen)))return no("DEPENDENCY_EXISTS");group[rows][key]=group[rows][key].filter(x=>!chosen.has(x.id))}
+      if(group.history.some(x=>!chosen.has(x.recordId)&&contains(x,chosen)))return no("DEPENDENCY_EXISTS");
+      histories+=group.history.filter(x=>chosen.has(x.recordId)).length;group.history=group.history.filter(x=>!chosen.has(x.recordId));
+      if(group.conflicts.some(x=>!chosen.has(x.recordId??x.current?.id)&&contains(x,chosen)))return no("DEPENDENCY_EXISTS");
+      conflicts+=group.conflicts.filter(x=>chosen.has(x.recordId??x.current?.id)).length;group.conflicts=group.conflicts.filter(x=>!chosen.has(x.recordId??x.current?.id));
+      // Preserve replay protection without retaining the removed record body.
+      for(const [op,entry] of Object.entries(group[ops])){const old=JSON.parse(entry.signature);if(contains(old,chosen)||contains(entry.result,chosen)){group[ops][op]={signature:JSON.stringify({actor:old.actor,purged:true}),result:{ok:false,code:"PURGED"}};ledger++}}
+      group.generation++;
+     }
+     if(next.drafts&&contains(next.drafts,chosen))return no("DRAFT_DEPENDENCY_EXISTS");
+     for(const setting of Object.values(next.notes.settings)){const f=setting.favorites.filter(x=>!chosen.has(x.target?.id)),n=setting.notePins.filter(x=>!chosen.has(x.noteId));if(f.length!==setting.favorites.length||n.length!==setting.notePins.length){setting.favorites=f.map((x,rank)=>({...x,rank}));setting.notePins=n.map((x,rank)=>({...x,rank}));setting.revision++}}
+     for(const actorId of Object.keys(next.notifications.inbox))next.notifications.inbox[actorId]=next.notifications.inbox[actorId].filter(x=>!contains(x.target,chosen));
+     next.notifications.generation++;
+     const retained=new Set();refs(next,retained);const released=media.filter(x=>!retained.has(x.id));
+     const result={generation,count:p.targets.length,relatedRows:chosen.size-p.targets.length,histories,conflicts,ledger,unreferencedOriginals:released.length,unreferencedBytes:released.reduce((n,m)=>n+(m.size??m.bytes.length),0),physicalDeletion:false};
+     if(!apply)return ok(result);
+     next.notes.ops[p.operationId]={signature,result:ok(result)};
+     const write=journal.commit(next,generation,lookup);return write.ok?ok(result):no(write.code||"MAINTENANCE");
+    }
     const ref=x=>exact(x,["type","id"])&&[...types,"benefitUse"].includes(x.type)&&id(x.id);
     if(r.action==="relation.list"){if(!exact(p,["target"])||!ref(p.target))return no("VALIDATION_ERROR");const record=api.get(p.target.type,p.target.id);return record?ok({generation,items:api.relations(record)}):no("NOT_FOUND")}
     if(r.action==="tags.get"){if(!exact(p,["target"])||!target(p.target)||!api.visible.includes(p.target.type))return no("VALIDATION_ERROR");const record=api.get(p.target.type,p.target.id);if(!record)return no("NOT_FOUND");return ok({generation,tagIds:api.recordTags(record),revision:record.type==="note"?record.revision:api.tagAssignment(record)?.revision??0})}
