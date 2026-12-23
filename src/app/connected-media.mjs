@@ -16,7 +16,7 @@ function createConnectedMedia({run,uuid,makeURL=(b,mime)=>URL.createObjectURL(ne
   if(!file||!Number.isSafeInteger(file.size)||file.size<1||file.size>max||typeof file.arrayBuffer!=="function")return no("FILE_SIZE");
   let b;try{b=new Uint8Array(await file.arrayBuffer())}catch{return no("READ_FAILED")}
   if(e!==epoch)return no("CANCELLED");
-  const t=detectMedia(b);if(b.length!==file.size||!t||imageOnly&&!t.mime.startsWith("image/")||file.type&&file.type!=="application/octet-stream"&&file.type!==t.mime)return no("MEDIA_TYPE");
+  const t=detectMedia(b);if(b.length!==file.size||!t||imageOnly&&!t.mime.startsWith("image/")||file.type&&file.type!=="application/octet-stream"&&file.type!==t.mime&&!(t.mime==="image/heic"&&file.type==="image/heif")&&!(t.mime==="audio/mp4"&&file.type==="audio/x-m4a"))return no("MEDIA_TYPE");
   const name=String(file.name||"sample."+t.ext).replace(/[\x00-\x1f\x7f\\/]/g,"_").slice(0,180)||"sample."+t.ext,uploadId=stableUploadId??uuid();
   if(stableUploadId!==null&&!/^imp-[a-f0-9]{64}$/.test(stableUploadId))return no("INVALID_ID");
   const result=await run(async call=>{
@@ -43,7 +43,7 @@ function createConnectedMedia({run,uuid,makeURL=(b,mime)=>URL.createObjectURL(ne
    const m=info.data;if(m.id!==id||!Number.isSafeInteger(m.size)||m.size<1||m.size>max)return no("INVALID_MEDIA");
    const b=new Uint8Array(m.size);
    for(let offset=0;offset<b.length;offset+=chunk){const n=Math.min(chunk,b.length-offset),z=await call("media.read",{id,offset,length:n});if(!z.ok)return z;const p=z.data;if(p.id!==id||p.offset!==offset||typeof p.hex!=="string"||p.hex.length!==2*n||!/^[0-9a-f]+$/.test(p.hex)||p.eof!==(offset+n===b.length))return no("INVALID_MEDIA");for(let i=0;i<n;i++)b[offset+i]=parseInt(p.hex.slice(2*i,2*i+2),16)}
-   const t=detectMedia(b);if(!t||t.mime!==m.mime||t.ext!==m.ext||e!==epoch)return no("INVALID_MEDIA");remember(m,b);published.add(id);return info;
+   const t=detectMedia(b,m.mime);if(!t||t.mime!==m.mime||t.ext!==m.ext||e!==epoch)return no("INVALID_MEDIA");remember(m,b);published.add(id);return info;
   });
  }
  async function info(id){return run(async call=>{const r=await call("media.info",{id});if(r.ok)install([r.data]);return r})}

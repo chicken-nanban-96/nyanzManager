@@ -103,6 +103,14 @@ try{
   const row=m.list().candidates[0],note=d.get("note",row.recordId);assert.equal(row.orphanOriginal,true);assert.equal(note.title,"未関連資料：孤立.pdf");assert.equal(note.importSource.path,"資料/孤立.pdf");assert.equal(note.attachments.length,1);assert.equal(Buffer.from(d.media.bytes(note.attachments[0].attachmentId)).toString(),"%PDF-standalone");assert.equal(d.get("folder",note.folderId).name,"資料");assert.deepEqual(m.list().unmatched,["unsupported.bin"]);
   assert.equal((await m.load(file("orphans-again.zip",a))).ok,true);assert.equal((await m.commitAll({confirmed:true})).data.imported,1);assert.equal(m.list().candidates[0].recordId,note.id);
  });
+ await test("HEICとMOVとM4Aを一括移行・別利用者の原本読戻し",async()=>{
+ const ftyp=b=>Buffer.concat([Buffer.from([0,0,0,16,102,116,121,112]),Buffer.from(b),Buffer.alloc(4)]),formats=[["heic","heic","image/heic"],["mov","qt  ","video/quicktime"],["m4a","M4A ","audio/mp4"]];
+ const archive=zip([{path:"formats.md",raw:formats.map(([e])=>"![資料](sample."+e+")").join("\n")},...formats.map(([e,b])=>({path:"sample."+e,raw:ftyp(b),method:0}))]),m=createConnectedImport(d);
+ assert.equal((await m.load(file("formats.zip",archive))).ok,true);const z=await m.commitAll({confirmed:true});assert.equal(z.ok,true,z.code);
+ const note=d.get("note",m.list().candidates[0].recordId);assert.equal(note.attachments.length,3);
+ const member=createConnectedData({client:await client("member"),uuid:randomUUID});assert.equal((await member.refresh()).ok,true);
+ for(const [index,a] of note.attachments.entries()){const [ext,brand,mime]=formats[index],r=await member.media.load(a.attachmentId);assert.equal(r.ok,true,r.code);assert.equal(r.data.mime,mime);assert.equal(r.data.ext,ext);assert.deepEqual(Buffer.from(member.media.bytes(a.attachmentId)),ftyp(brand))}member.disconnect();
+ });
  await test("不正UTF-8・未対応拡張子・切断時の読込拒否",async()=>{assert.equal((await i.load(file("a.md",Buffer.from([0xff])))).ok,false);assert.equal((await i.load(file("a.html",enc("x")))).code,"IMPORT_FILE_TYPE");d.disconnect();assert.equal((await i.load(file("a.md",enc(raw)))).code,"REFRESH_REQUIRED")});
 }finally{await h.close()}
 console.table(tests);if(tests.some(x=>!x.ok))process.exitCode=1;

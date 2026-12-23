@@ -134,10 +134,10 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
  const hex=b=>Array.from(b,x=>x.toString(16).padStart(2,"0")).join("");
  function fromHex(s){if(typeof s!=="string"||s.length%2||s.length>2*chunkBytes||!/^[0-9a-f]*$/.test(s))throw Error("INTEGRITY_ERROR");const b=new Uint8Array(s.length/2);for(let i=0;i<b.length;i++)b[i]=parseInt(s.slice(i*2,i*2+2),16);return b}
  const goodName=x=>typeof x==="string"&&x.length>0&&x.length<=180&&!/[\x00-\x1f\x7f\\/]/.test(x);
- function inspectMedia(m){if(!m||!id(m.id)||!m.id.startsWith("local-")||!goodName(m.name)||!(m.bytes instanceof Uint8Array)||m.bytes.length<1||m.bytes.length>maxFile)throw Error("MEDIA_NOT_CONNECTED");const type=detectMedia(m.bytes);if(!type||type.mime!==m.mime||type.ext!==m.ext)throw Error("INTEGRITY_ERROR");const sha256=hashBytes?.(m.bytes);if(!digest(sha256))throw Error("INTEGRITY_ERROR");return {id:m.id,name:m.name,mime:m.mime,ext:m.ext,size:m.bytes.length,sha256}}
+ function inspectMedia(m){if(!m||!id(m.id)||!m.id.startsWith("local-")||!goodName(m.name)||!(m.bytes instanceof Uint8Array)||m.bytes.length<1||m.bytes.length>maxFile)throw Error("MEDIA_NOT_CONNECTED");const type=detectMedia(m.bytes,m.mime);if(!type||type.mime!==m.mime||type.ext!==m.ext)throw Error("INTEGRITY_ERROR");const sha256=hashBytes?.(m.bytes);if(!digest(sha256))throw Error("INTEGRITY_ERROR");return {id:m.id,name:m.name,mime:m.mime,ext:m.ext,size:m.bytes.length,sha256}}
  function putMedia(m){const meta=inspectMedia(m),chunks=[];for(let offset=0;offset<m.bytes.length;offset+=chunkBytes){const bytes=m.bytes.slice(offset,offset+chunkBytes);chunks.push(put({id:m.id,offset,hex:hex(bytes)}))}return {...meta,chunks}}
  function mediaMetadata(m){
-  if(!exact(m,["id","name","mime","ext","size","sha256","chunks"])||!id(m.id)||!m.id.startsWith("local-")||!goodName(m.name)||!gen(m.size)||m.size<1||m.size>maxFile||!digest(m.sha256)||!Array.isArray(m.chunks)||m.chunks.length!==Math.ceil(m.size/chunkBytes)||!Object.hasOwn({"image/png":"png","image/jpeg":"jpg","application/pdf":"pdf","video/mp4":"mp4"},m.mime)||({"image/png":"png","image/jpeg":"jpg","application/pdf":"pdf","video/mp4":"mp4"})[m.mime]!==m.ext)throw Error("INTEGRITY_ERROR");
+  if(!exact(m,["id","name","mime","ext","size","sha256","chunks"])||!id(m.id)||!m.id.startsWith("local-")||!goodName(m.name)||!gen(m.size)||m.size<1||m.size>maxFile||!digest(m.sha256)||!Array.isArray(m.chunks)||m.chunks.length!==Math.ceil(m.size/chunkBytes)||!Object.hasOwn({"image/png":"png","image/jpeg":"jpg","image/gif":"gif","image/heic":"heic","image/heif":"heif","image/avif":"avif","application/pdf":"pdf","video/mp4":"mp4","video/quicktime":"mov","audio/mp4":"m4a"},m.mime)||({"image/png":"png","image/jpeg":"jpg","image/gif":"gif","image/heic":"heic","image/heif":"heif","image/avif":"avif","application/pdf":"pdf","video/mp4":"mp4","video/quicktime":"mov","audio/mp4":"m4a"})[m.mime]!==m.ext)throw Error("INTEGRITY_ERROR");
   for(const ref of m.chunks)checkRef(ref);
   return {id:m.id,name:m.name,mime:m.mime,ext:m.ext,size:m.size};
  }
@@ -252,7 +252,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
      if(typeof detectMedia!=="function"||!Number.isFinite(t))return no("NOT_IMPLEMENTED");
      if(r.action==="media.begin"){
       openPending();
-      if(!exact(p,["uploadId","name","mime","size"])||!id(p.uploadId)||p.uploadId.length>70||typeof p.name!=="string"||p.name.length<1||p.name.length>180||/[\x00-\x1f\x7f\\/]/.test(p.name)||!["image/png","image/jpeg","application/pdf","video/mp4"].includes(p.mime)||!Number.isSafeInteger(p.size)||p.size<1||p.size>fileLimit)return no("VALIDATION_ERROR");
+      if(!exact(p,["uploadId","name","mime","size"])||!id(p.uploadId)||p.uploadId.length>70||typeof p.name!=="string"||p.name.length<1||p.name.length>180||/[\x00-\x1f\x7f\\/]/.test(p.name)||!["image/png","image/jpeg","image/gif","image/heic","image/heif","image/avif","application/pdf","video/mp4","video/quicktime","audio/mp4"].includes(p.mime)||!Number.isSafeInteger(p.size)||p.size<1||p.size>fileLimit)return no("VALIDATION_ERROR");
       const key="local-"+actor+"-"+p.uploadId,old=ownPending(key);
       if(committed.has(key))return no("ALREADY_COMMITTED");
       if(old){if(old.name!==p.name||old.mime!==p.mime||old.bytes.length!==p.size)return no("OPERATION_MISMATCH");old.touched=t;persist();return ok({id:key,received:old.received,ready:old.ready})}
@@ -472,7 +472,7 @@ const M4=(()=>{
 // Private staged originals, independent of the shared-record manifest.
 const plain=x=>!!x&&typeof x==="object"&&!Array.isArray(x),exact=(x,keys)=>plain(x)&&Object.keys(x).length===keys.length&&keys.every(k=>Object.hasOwn(x,k));
 const id=x=>typeof x==="string"&&/^[A-Za-z0-9_-]{1,100}$/.test(x),gen=x=>Number.isSafeInteger(x)&&x>=0,digest=x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
-const actors=["fixture-admin","fixture-member"],types=["image/png","image/jpeg","application/pdf","video/mp4"],chunkBytes=65536,maxFile=12*1024*1024,maxTotal=24*1024*1024;
+const actors=["fixture-admin","fixture-member"],types=["image/png","image/jpeg","image/gif","image/heic","image/heif","image/avif","application/pdf","video/mp4","video/quicktime","audio/mp4"],chunkBytes=65536,maxFile=12*1024*1024,maxTotal=24*1024*1024;
 const fail=code=>{throw Error(code)};
 function createStagingStore({port,mode,hash,byteSize,detectMedia}){
  if(mode!=="SYNTHETIC_ONLY"||!port||[hash,byteSize,detectMedia,port.readStageHead,port.writeStageHead].some(f=>typeof f!=="function"))fail("DISABLED");
@@ -500,7 +500,7 @@ function createStagingStore({port,mode,hash,byteSize,detectMedia}){
     if(old.has(m.id)||(total+=m.size)>maxTotal||!Array.isArray(m.chunks)||m.chunks.length!==Math.ceil(m.received/chunkBytes))fail("INTEGRITY_ERROR");
     const bytes=new Uint8Array(m.size);let offset=0;
     for(const ref of m.chunks){const c=read(ref),n=Math.min(chunkBytes,m.received-offset);if(!exact(c,["id","offset","hex"])||c.id!==m.id||c.offset!==offset||typeof c.hex!=="string"||c.hex.length!==2*n||!/^[0-9a-f]+$/.test(c.hex))fail("INTEGRITY_ERROR");for(let i=0;i<n;i++)bytes[offset+i]=parseInt(c.hex.slice(2*i,2*i+2),16);offset+=n}
-    if(m.ready){const t=detectMedia(bytes);if(!t||t.mime!==m.mime||t.ext!==m.ext)fail("INTEGRITY_ERROR")}
+    if(m.ready){const t=detectMedia(bytes,m.mime);if(!t||t.mime!==m.mime||t.ext!==m.ext)fail("INTEGRITY_ERROR")}
     old.set(m.id,m);pending.set(m.id,{id:m.id,actor:m.actor,name:m.name,mime:m.mime,bytes,received:m.received,ready:m.ready,touched:m.touched,...(m.ready?{ext:m.ext}:{})});
    }
   }
@@ -512,7 +512,7 @@ function createStagingStore({port,mode,hash,byteSize,detectMedia}){
    for(const [key,x] of pending){
     if(!(x.bytes instanceof Uint8Array)||key!==x.id)fail("INTEGRITY_ERROR");
     const m={id:x.id,actor:x.actor,name:x.name,mime:x.mime,size:x.bytes.length,received:x.received,ready:x.ready,touched:x.touched,ext:x.ext??null};validate(m);
-    if((total+=m.size)>maxTotal)fail("SIZE_LIMIT");if(m.ready){const t=detectMedia(x.bytes);if(!t||t.mime!==m.mime||t.ext!==m.ext)fail("INTEGRITY_ERROR")}
+    if((total+=m.size)>maxTotal)fail("SIZE_LIMIT");if(m.ready){const t=detectMedia(x.bytes,m.mime);if(!t||t.mime!==m.mime||t.ext!==m.ext)fail("INTEGRITY_ERROR")}
     const prior=old.get(key),chunks=[];
     for(let offset=0;offset<m.received;offset+=chunkBytes){const v={id:key,offset,hex:hex(x.bytes.subarray(offset,Math.min(offset+chunkBytes,m.received)))},ref=prior?.chunks[offset/chunkBytes];chunks.push(ref&&hash(JSON.stringify(v))===ref.sha256?ref:put(v))}
     entries.push({...m,chunks});
@@ -533,14 +533,29 @@ return {createStagingStore};
 const M7=(()=>{
 // Development-only, volatile local media. No network, IndexedDB, or real-data use.
 const MiB=1024*1024;
-function detectMedia(b){
+function detectMedia(b,storedMime=null){
  const starts=a=>a.every((v,i)=>b[i]===v),ascii=(at,s)=>[...s].every((c,i)=>b[at+i]===c.charCodeAt(0));
  if(b.length>=33&&starts([137,80,78,71,13,10,26,10])&&ascii(12,"IHDR")){
   const d=new DataView(b.buffer,b.byteOffset,b.byteLength),w=d.getUint32(16),h=d.getUint32(20);if(w&&h&&w<=16000&&h<=16000&&w*h<=40000000)return {mime:"image/png",ext:"png"};
  }
  if(b.length>=4&&starts([255,216,255])&&b[b.length-2]===255&&b[b.length-1]===217)return {mime:"image/jpeg",ext:"jpg"};
  if(b.length>=8&&ascii(0,"%PDF-"))return {mime:"application/pdf",ext:"pdf"};
- if(b.length>=16&&ascii(4,"ftyp")){const n=new DataView(b.buffer,b.byteOffset,b.byteLength).getUint32(0);if(n>=16&&n<=b.length)return {mime:"video/mp4",ext:"mp4"}}
+ if(b.length>=14&&(ascii(0,"GIF87a")||ascii(0,"GIF89a"))){const d=new DataView(b.buffer,b.byteOffset,b.byteLength),w=d.getUint16(6,true),h=d.getUint16(8,true);if(w&&h&&w*h<=40000000&&b.at(-1)===59)return {mime:"image/gif",ext:"gif"}}
+ if(b.length>=16&&ascii(4,"ftyp")){
+  const n=new DataView(b.buffer,b.byteOffset,b.byteLength).getUint32(0);if(n>=16&&n<=b.length){
+   // Existing synthetic manifests may have stored an ISO-BMFF original as
+   // video/mp4. Keep those bytes readable without changing their metadata.
+   if(storedMime==="video/mp4")return {mime:"video/mp4",ext:"mp4"};
+   const major=String.fromCharCode(...b.subarray(8,12)),brands=[major];
+   for(let p=16;p+4<=n&&p<4096;p+=4)brands.push(String.fromCharCode(...b.subarray(p,p+4)));
+   if(major==="qt  ")return {mime:"video/quicktime",ext:"mov"};
+   if(major==="M4A "||major==="M4B ")return {mime:"audio/mp4",ext:"m4a"};
+   if(brands.some(x=>["avif","avis"].includes(x)))return {mime:"image/avif",ext:"avif"};
+   if(brands.some(x=>["heic","heix","heim","heis","hevc","hevx","hevm","hevs"].includes(x)))return {mime:"image/heic",ext:"heic"};
+   if(brands.some(x=>["mif1","msf1"].includes(x)))return {mime:"image/heif",ext:"heif"};
+   return {mime:"video/mp4",ext:"mp4"};
+  }
+ }
  return null;
 }
 function createLocalMedia({uuid=()=>crypto.randomUUID(),makeURL=(b,mime)=>URL.createObjectURL(new Blob([b],{type:mime})),maxFile=12*MiB,maxTotal=24*MiB,maxCount=100}={}){
@@ -555,7 +570,7 @@ function createLocalMedia({uuid=()=>crypto.randomUUID(),makeURL=(b,mime)=>URL.cr
    const raw=await file.arrayBuffer(),bytes=new Uint8Array(raw);
    if(bytes.length!==file.size)return no("FILE_SIZE");
    const type=detectMedia(bytes);if(!type||imageOnly&&!type.mime.startsWith("image/"))return no("MEDIA_TYPE");
-   if(file.type&&file.type!=="application/octet-stream"&&file.type!==type.mime)return no("MEDIA_TYPE");
+   if(file.type&&file.type!=="application/octet-stream"&&file.type!==type.mime&&!(type.mime==="image/heic"&&file.type==="image/heif")&&!(type.mime==="audio/mp4"&&file.type==="audio/x-m4a"))return no("MEDIA_TYPE");
    const id="local-"+uuid();if(!/^[A-Za-z0-9_-]{1,100}$/.test(id)||files.has(id))return no("INVALID_ID");
    const name=String(file.name||"sample."+type.ext).replace(/[\x00-\x1f\x7f\\/]/g,"_").slice(0,180)||"sample."+type.ext;
    const x={id,name,...type,bytes:new Uint8Array(bytes)};files.set(id,x);used+=bytes.length;return {ok:true,data:meta(x)};
@@ -1498,7 +1513,7 @@ function createIndependentBackup({mode,sourceId,archiveId,archivePort,emptyArchi
  const guard=fn=>{try{return archivePort.withLock(fn)}catch(e){return no(["BUSY","INTEGRITY_ERROR","SIZE_LIMIT","WRITE_FAILED","OUTCOME_UNKNOWN","UNSAFE_ROOT","ROOT_NOT_EMPTY","STALE_GENERATION","SOURCE_MISMATCH","INVALID_REFERENCE","MEDIA_NOT_CONNECTED","SCHEMA_MISMATCH"].includes(e.message)?e.message:"MAINTENANCE")}};
  function read(ref){if(!exact(ref,["key","sha256","bytes"])||!id(ref.key)||!digest(ref.sha256)||!gen(ref.bytes)||ref.bytes>maxBlob)fail("INTEGRITY_ERROR");const raw=archivePort.getBlob(ref.key);if(typeof raw!=="string"||byteSize(raw)!==ref.bytes||hash(raw)!==ref.sha256)fail("INTEGRITY_ERROR");try{return JSON.parse(raw)}catch{fail("INTEGRITY_ERROR")}}
  function put(v){const raw=JSON.stringify(v),bytes=byteSize(raw),sha256=hash(raw);if(bytes>maxBlob||!digest(sha256))fail("SIZE_LIMIT");const ref={key:archivePort.putBlob(raw),sha256,bytes};if(JSON.stringify(read(ref))!==raw)fail("INTEGRITY_ERROR");return ref}
- function mediaMeta(m){if(!m||!id(m.id)||!m.id.startsWith("local-")||typeof m.name!=="string"||!m.name.length||m.name.length>180||/[\x00-\x1f\x7f\\/]/.test(m.name)||!(m.bytes instanceof Uint8Array)||m.bytes.length<1||m.bytes.length>maxFile)fail("INTEGRITY_ERROR");const t=detectMedia(m.bytes),sha256=hashBytes(m.bytes);if(!t||t.mime!==m.mime||t.ext!==m.ext||!digest(sha256))fail("INTEGRITY_ERROR");return {id:m.id,name:m.name,mime:m.mime,ext:m.ext,size:m.bytes.length,sha256}}
+ function mediaMeta(m){if(!m||!id(m.id)||!m.id.startsWith("local-")||typeof m.name!=="string"||!m.name.length||m.name.length>180||/[\x00-\x1f\x7f\\/]/.test(m.name)||!(m.bytes instanceof Uint8Array)||m.bytes.length<1||m.bytes.length>maxFile)fail("INTEGRITY_ERROR");const t=detectMedia(m.bytes,m.mime),sha256=hashBytes(m.bytes);if(!t||t.mime!==m.mime||t.ext!==m.ext||!digest(sha256))fail("INTEGRITY_ERROR");return {id:m.id,name:m.name,mime:m.mime,ext:m.ext,size:m.bytes.length,sha256}}
  function validateData(s,media){
   if(!Array.isArray(media)||media.length>100)fail("SIZE_LIMIT");const ids=new Set(),refs=new Set();let total=0;
   for(const m of media){const a=mediaMeta(m);if(ids.has(a.id)||(total+=a.size)>maxTotal)fail("INTEGRITY_ERROR");ids.add(a.id)}
