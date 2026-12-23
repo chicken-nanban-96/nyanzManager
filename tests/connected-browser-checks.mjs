@@ -45,12 +45,9 @@ try{
  const a=await tab(debug);
  await test("実Chrome・モバイル幅で接続起動",async()=>{await a.role("admin");assert.equal(await a.evaluate("document.querySelectorAll('.catcard').length"),3);assert.equal(await a.evaluate("document.documentElement.scrollWidth<=window.innerWidth"),true)});
  const title="架空ブラウザ試験メモ",body="下書きから本文を復元";
- await test("実DOMのメモ入力と明示的な下書き保存",async()=>{await a.click('[data-action="go"][data-value="add"]');await a.click('[data-action="new"][data-value="note"]');await a.set('#edit-form [name="title"]',title);await a.set('[data-rich="body"] textarea',body);await a.click('[data-rich="body"] .rich-mark input');await a.click('[data-action="persistDraft"]');await a.ready("document.querySelector('#notice').textContent.includes('下書きをサーバーに保存しました')&&!document.querySelector('#view').inert")});
- const b=await tab(debug);
- await test("別利用者の実画面で下書き非公開",async()=>{await b.role("member");await b.click('[data-action="go"][data-value="drafts"]');await b.ready("document.querySelector('#view').textContent.includes('下書きなし')");assert.equal(await b.evaluate("document.querySelectorAll('[data-action=resumeDraft]').length"),0)});
- const c=await tab(debug);
- await test("別ブラウザページの本人下書き復元・本文・装飾",async()=>{await c.role("admin");await c.click('[data-action="go"][data-value="drafts"]');await c.click('[data-action="resumeDraft"]');await c.ready("!!document.querySelector('#edit-form')&&!document.querySelector('#edit-form').hidden");assert.equal(await c.evaluate("document.querySelector('#edit-form [name=title]').value"),title);assert.equal(await c.evaluate("document.querySelector('[data-rich=body] textarea').value"),body);assert.equal(await c.evaluate("document.querySelector('[data-rich=body] .rich-mark input').checked"),true)});
- await test("下書きの正式保存・原子的削除・実DOM反映",async()=>{await c.click('#edit-form button[type=submit]');await c.ready("!document.querySelector('#edit-form')&&document.querySelector('#view').textContent.includes("+JSON.stringify(title)+")");await c.click('[data-action="go"][data-value="drafts"]');await c.ready("document.querySelector('#view').textContent.includes('下書きなし')")});
+ await test("実DOMのメモ入力・下書きなし・明示保存",async()=>{await a.click('[data-action="go"][data-value="add"]');await a.click('[data-action="new"][data-value="note"]');await a.set('#edit-form [name="title"]',title);await a.set('[data-rich="body"] textarea',body);assert.equal(await a.evaluate("document.querySelectorAll('[data-action=persistDraft]').length"),0);assert.equal(await a.evaluate("document.querySelector('#nav').hidden"),false);await a.click('#edit-form button[type=submit]');await a.ready("!document.querySelector('#edit-form')&&document.querySelector('#view').textContent.includes("+JSON.stringify(title)+")")});
+ const b=await tab(debug);await b.role("member");
+ const c=await tab(debug);await c.role("admin");
  const d=await tab(debug);
  await test("別利用者が共有メモを閲覧・JavaScript例外なし",async()=>{await d.role("member");await d.click('[data-action="go"][data-value="menu"]');await d.click('[data-action="go"][data-value="notes"]');await d.ready("document.querySelector('#view').textContent.includes("+JSON.stringify(title)+")");assert.deepEqual([...a.errors,...b.errors,...c.errors,...d.errors],[])});
  const migrationRaw="# 2026/12/22 架空移行\nブラウザから原文登録\n\n";
@@ -75,15 +72,17 @@ try{
   await c.click('[data-action="go"][data-value="menu"]');await c.click('[data-action="go"][data-value="notes"]');await c.ready("document.querySelector('#view').textContent.includes('架空の複数試験A')&&document.querySelector('#view').textContent.includes('架空の複数試験B')");
   assert.deepEqual(c.errors,[]);
  });
- await test("中断・戻るで本人の下書きが自動保存され再開できる",async()=>{
+ await test("変更ありの戻るは確認・拒否時保持・承認時破棄",async()=>{
   await c.click('[data-action="go"][data-value="add"]');await c.click('[data-action="new"][data-value="note"]');
-  await c.set('#edit-form [name="title"]',"架空自動下書き");await c.set('[data-rich="body"] textarea',"中断して自動保全");
+  await c.set('#edit-form [name="title"]',"架空破棄試験");await c.set('[data-rich="body"] textarea',"未保存の入力");
+  await c.evaluate("window.__confirmCount=0;window.confirm=()=>{window.__confirmCount++;return false}");
+  await c.click('[data-action="back"]');await c.ready("!!document.querySelector('#edit-form')&&!document.querySelector('#view').inert");
+  assert.equal(await c.evaluate("document.querySelector('#edit-form [name=title]').value"),"架空破棄試験");
+  assert.equal(await c.evaluate("window.__confirmCount"),1);
+  await c.evaluate("window.confirm=()=>{window.__confirmCount++;return true}");
   await c.click('[data-action="back"]');await c.ready("!document.querySelector('#edit-form')&&!document.querySelector('#view').inert");
-  await c.click('[data-action="go"][data-value="drafts"]');await c.click('[data-action="resumeDraft"]');
-  await c.ready("!!document.querySelector('#edit-form')&&!document.querySelector('#edit-form').hidden");
-  assert.equal(await c.evaluate("document.querySelector('#edit-form [name=title]').value"),"架空自動下書き");
-  assert.equal(await c.evaluate("document.querySelector('[data-rich=body] textarea').value"),"中断して自動保全");
-  await c.click('#edit-form button[type=submit]');await c.ready("!document.querySelector('#edit-form')&&document.querySelector('#view').textContent.includes('架空自動下書き')");
+  assert.equal(await c.evaluate("window.__confirmCount"),2);
+  await c.click('[data-action="new"][data-value="note"]');await c.click('[data-action="back"]');await c.ready("!document.querySelector('#edit-form')&&!document.querySelector('#view').inert");assert.equal(await c.evaluate("window.__confirmCount"),2);
  });
  await test("新規気になることにタグを簡易追加・入力を維持し同時保存",async()=>{
   await c.click('[data-action="go"][data-value="add"]');await c.click('[data-action="new"][data-value="concern"]');
