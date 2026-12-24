@@ -548,7 +548,13 @@ function cleanAttachmentText(text,attachments=[],adjacent=null,lookup=id=>active
  const names=new Set();for(const a of attachments||[]){for(const name of [a.displayName,lookup(a.attachmentId)?.name])if(name)names.add(attachmentBasename(name))}
  const re=/(!?)\[([^\]\r\n]*)\]\((<[^>\r\n]*>|[^)\r\n]+)\)([ \t　]*【元のメモに添付あり・原本未取得】)?|(<(?:img|attachment)\b[^>\r\n]*>)([ \t　]*【元のメモに添付あり・原本未取得】)/gi;
  return String(text??"").replace(re,(whole,bang,label,raw,missing,tag,htmlMissing,offset,source)=>{
-  if(tag)return "【添付資料 原本未取得】";
+  if(tag){
+   // Only export-specific tags or explicitly marked missing originals; never
+   // reinterpret ordinary HTML examples or remote image links in a memo.
+   if(!htmlMissing&&!/(?:^<attachment\b|\b(?:src|href)\s*=\s*["'](?:\.\/)?Attachments\/)/i.test(tag))return whole;
+   if(/\b(?:src|href)\s*=\s*["'](?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(tag))return whole;
+   return "【添付資料 原本未取得】";
+  }
   let path=raw.startsWith("<")?raw.slice(1,-1):raw;try{path=decodeURIComponent(path)}catch{}
   // URLs, anchors and ordinary prose links must survive untouched.
   if(/^(?:[a-z][a-z0-9+.-]*:|#|\/\/)/i.test(path))return whole;
