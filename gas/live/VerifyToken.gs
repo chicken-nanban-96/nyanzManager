@@ -43,12 +43,18 @@ function liveVerifyJwt_(jwt,keys,hash,decode){
  let diff=0;for(let i=0;i<expected.length;i++)diff|=expected.charCodeAt(i)^actual.charCodeAt(i);if(diff)throw Error("TOKEN_SIGNATURE");return true;
 }
 function liveVerifiedExchange_(d,config,code,verifier){
- return p03gDirectExchange_({decode:d.decode,fetch:(url,opts)=>{
-  const response=d.fetch(url,opts);if(response.getResponseCode()!==200)return response;
-  const raw=response.getContentText();if(typeof raw!=="string"||raw.length>32000)throw Error("TOKEN_EXCHANGE");
-  const jwt=JSON.parse(raw).id_token;if(typeof jwt!=="string"||jwt.length>12000)throw Error("TOKEN_FORMAT");
-  const k=d.fetch("https://www.googleapis.com/oauth2/v3/certs",{method:"get",followRedirects:false,validateHttpsCertificates:true,muteHttpExceptions:true});
-  if(k.getResponseCode()!==200)throw Error("TOKEN_KEY");const keys=k.getContentText();if(typeof keys!=="string"||keys.length>100000)throw Error("TOKEN_KEY");
-  liveVerifyJwt_(jwt,JSON.parse(keys).keys,d.hash,d.decode);return response;
- }},config,code,verifier)
+ // Diagnostics use only fixed codes. Never print token, code, secret, email, or upstream error descriptions.
+ let response;
+ try{response=d.fetch("https://oauth2.googleapis.com/token",{method:"post",contentType:"application/x-www-form-urlencoded",payload:{code,code_verifier:verifier,client_id:config.clientId,client_secret:config.clientSecret,redirect_uri:config.redirectUri,grant_type:"authorization_code"},followRedirects:false,validateHttpsCertificates:true,muteHttpExceptions:true})}catch{throw Error("AUTH_TOKEN_HTTP")}
+ if(response.getResponseCode()!==200){
+  let reason;try{reason=JSON.parse(response.getContentText()).error}catch{}
+  throw Error(reason==="invalid_client"||reason==="unauthorized_client"?"AUTH_TOKEN_CLIENT":reason==="invalid_grant"?"AUTH_TOKEN_GRANT":"AUTH_TOKEN_HTTP")
+ }
+ let jwt;try{const raw=response.getContentText();if(typeof raw!=="string"||raw.length>32000)throw Error();jwt=JSON.parse(raw).id_token}catch{throw Error("AUTH_TOKEN_RESPONSE")}
+ if(typeof jwt!=="string"||jwt.length>12000||!/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(jwt))throw Error("AUTH_TOKEN_FORMAT");
+ let keys;try{const k=d.fetch("https://www.googleapis.com/oauth2/v3/certs",{method:"get",followRedirects:false,validateHttpsCertificates:true,muteHttpExceptions:true});if(k.getResponseCode()!==200)throw Error();const raw=k.getContentText();if(typeof raw!=="string"||raw.length>100000)throw Error();keys=JSON.parse(raw).keys}catch{throw Error("AUTH_JWKS_HTTP")}
+ // Verify signature against the fixed Google JWKS; ignore noncritical additional header fields.
+ try{liveVerifyJwt_(jwt,keys,d.hash,d.decode)}catch(e){throw Error(e?.message==="TOKEN_SIGNATURE"?"AUTH_SIGNATURE":e?.message==="TOKEN_KEY"?"AUTH_JWKS_KEY":e?.message==="TOKEN_FORMAT"?"AUTH_TOKEN_FORMAT":"AUTH_TOKEN_DECODE")}
+ let claims;try{claims=JSON.parse(d.decode(jwt.split(".")[1]))}catch{throw Error("AUTH_TOKEN_DECODE")}
+ return claims;
 }

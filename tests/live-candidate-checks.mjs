@@ -62,6 +62,8 @@ function login(email,sub){
  return call("session.login",{state:c.data.state,code:"fixture-code",verifier});
 }
 assert.equal(call("view.load").ok,false);
+const realFetch=d.fetch;for(const [upstream,expected] of [["invalid_client","AUTH_TOKEN_CLIENT"],["invalid_grant","AUTH_TOKEN_GRANT"]]){d.fetch=()=>({getResponseCode:()=>400,getContentText:()=>JSON.stringify({error:upstream,error_description:"do not expose this"})});assert.equal(login("a.fixture@gmail.com","test-a").code,expected)}d.fetch=realFetch;
+const badVerifier=randomBytes(32).toString("base64url"),badChallenge=call("session.challenge",{codeChallenge:d.sessionHash(badVerifier)});assert.equal(call("session.login",{state:badChallenge.data.state,code:"fixture-code",verifier:randomBytes(32).toString("base64url")}).code,"AUTH_CHALLENGE");
 const a=login("a.fixture@gmail.com","test-a");assert.equal(a.ok,true,a.code);
 const token=a.data.session;
 assert.equal(login("b.fixture@gmail.com","test-b").ok,false);

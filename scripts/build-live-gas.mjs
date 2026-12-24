@@ -12,6 +12,9 @@ function buildLiveGas(base,owner,verify){
  s=s.slice(0,a)+'function p03gInitialize_(d){return {ok:false,code:"FIXTURE_INITIALIZATION_DISABLED"}}\n'+s.slice(b);
  s=must(s,'function initializeP03g(){','function initializeFixtureDisabled_(){');
  s=must(s,'d.nowMs=()=>Date.now();','d.nowMs=()=>Date.now();d.nativeOriginals=true;d.binaryTransfer={decode:s=>new Uint8Array(Utilities.base64Decode(s)),encode:b=>Utilities.base64Encode(Array.from(new Int8Array(b.buffer,b.byteOffset,b.byteLength)))};');
+ s=must(s,"if(!reserved)return no(\"UNAUTHENTICATED\");","if(!reserved)return no(\"AUTH_CHALLENGE\");");
+ s=must(s,"let c;try{c=env.exchange(p.code,p.verifier)}catch{return no(\"UNAUTHENTICATED\")}","let c;try{c=env.exchange(p.code,p.verifier)}catch(e){const reason=e?.message;return no([\"AUTH_TOKEN_CLIENT\",\"AUTH_TOKEN_GRANT\",\"AUTH_TOKEN_HTTP\",\"AUTH_TOKEN_RESPONSE\",\"AUTH_JWKS_HTTP\",\"AUTH_JWKS_KEY\",\"AUTH_SIGNATURE\",\"AUTH_TOKEN_FORMAT\",\"AUTH_TOKEN_DECODE\"].includes(reason)?reason:\"AUTH_TOKEN_UNKNOWN\")}");
+ s=must(s,"if(reserved.expires<=t||!validate(c,reserved,t))return no(\"UNAUTHENTICATED\");","if(reserved.expires<=t)return no(\"AUTH_CHALLENGE_EXPIRED\");if(!validate(c,reserved,t))return no(\"AUTH_CLAIMS\");");
  s=s.replace("Generated P03g HTTP candidate. Synthetic only; do not deploy before review.","Generated isolated live candidate. Owner review and private-root initialization required.");
  return s+"\n"+verify+"\n"+owner+"\n";
 }
