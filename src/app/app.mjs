@@ -223,7 +223,7 @@ function visitCommonView(r){
    }
   }
  }
- return '<h3>共通メモ</h3>'+richView(shown,attachments);
+ return '<div class="record-body visit-common"><h3>共通メモ</h3>'+richView(shown,attachments)+'</div>';
 }
 function recordFull(r){return r.type==="visit"?r.cats.map(c=>'<div class="record-body"><h3>'+E(catName(c.catId))+(c.weightGrams==null?"":"　"+E(c.weightGrams/1000)+" kg")+'</h3>'+regularDisplay(c)+richView(c.body,c.attachments)+'</div>').join("")+visitCommonView(r):richView(r.body,r.attachments)}
 function medicalRows(type,rs,format){if(!rs.length)return section("記録",empty("検索結果 0件"));if(format==="list")return section("記録 "+rs.length+" 件",rows(rs,r=>[displayDate(data.date(r)),namesFor(data.ids(r)),r.hospitalNameSnapshot,r.doctor?.nameSnapshot].filter(Boolean).join(" · ")));return rs.map(r=>section(displayDate(data.date(r)),item(r,[namesFor(data.ids(r)),r.hospitalNameSnapshot,r.doctor?.nameSnapshot].filter(Boolean).join(" · "))+(format==="material"?(r.attachments?.length?r.attachments.map(mediaCard).join(""):empty("資料なし")):format==="card"?'<p class="record-body">'+E(data.body(r).slice(0,120))+'</p><p class="muted">'+E((r.commonAttachments||[]).length+(r.cats||[]).reduce((n,c)=>n+(c.attachments||[]).length,0))+' 件の資料</p>':recordFull(r)))).join("")}
@@ -574,7 +574,7 @@ function syncDoctorControls(form,reset=false){const box=form.querySelector("[dat
 function hasRemoteOriginal(x){return !!x&&typeof x==="object"&&(typeof x.attachmentId==="string"&&x.attachmentId.startsWith("local-")||Object.values(x).some(hasRemoteOriginal))}
 const settle=(z,fn)=>z&&typeof z.then==="function"?z.then(fn):fn(z);
 let uiBusy=false,deferredSave=null;
-function setUiLocked(locked){if(!connected)return;for(const el of [view,header,nav])el.inert=locked}
+function setUiLocked(locked){if(!connected)return;const phase=data.state().phase;document.body.dataset.appBusy=String(locked&&phase!=="disconnected"&&(uiBusy||phase==="saving"||phase==="loading"));for(const el of [view,header,nav])el.inert=locked}
 function connectionNotice(){
  if(!connected)return;
  const s=data.state();

@@ -18,7 +18,7 @@ if(!allowed||!cleaned||!validGoogleConfig(config)){
  const flow=createGoogleFlow({config,client,storage:sessionStorage,continuityStorage});
  const tab=createTabSession({config,storage:sessionStorage});
  const clear=()=>{tab.clear();model?.disconnect();model=null;token=null;logout.hidden=true};
- async function run(fn){if(busy)return;busy=true;login.disabled=true;logout.disabled=true;try{await fn()}catch{token=null;msg("通信を確認できませんでした。保存済みの認証があれば更新で再接続できます。")}finally{busy=false;login.disabled=!!model;logout.disabled=false}}
+ async function run(fn){if(busy)return;busy=true;document.body.dataset.authBusy="true";login.disabled=true;logout.disabled=true;try{await fn()}catch{token=null;msg("通信を確認できませんでした。保存済みの認証があれば更新で再接続できます。")}finally{busy=false;delete document.body.dataset.authBusy;login.disabled=!!model;logout.disabled=false}}
  async function connect(initialView=null){
   msg("保存サーバーに接続しています。");
   const z=await mountConnectedApp({client,initialView,onChange:s=>{if(s.phase==="disconnected"){if(!leaving)tab.clear();token=null;logout.hidden=true}}});
