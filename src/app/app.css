@@ -88,3 +88,18 @@ body[data-auth-busy=true] #nyanz-activity,body[data-app-busy=true] #nyanz-activi
 @keyframes nyanz-step{0%,100%{opacity:.25;transform:translateY(2px)}35%{opacity:1;transform:translateY(-3px)}65%{opacity:.45;transform:translateY(0)}}
 @keyframes nyanz-show{from{opacity:0}to{opacity:1}}
 @media(prefers-reduced-motion:reduce){#nyanz-activity,.nyanz-paws span{animation:none!important}}
+
+/* Align the quick-tag button with the actual input, not the label center. */
+.tag-quick-add{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:8px;margin:10px 0}
+.tag-quick-add label{margin:0;min-width:0}
+.tag-quick-add input,.tag-quick-add button{height:44px;min-height:44px;margin-bottom:0}
+.tag-quick-add button{white-space:nowrap}
+.plain-editor .plain-hint{display:block;margin:3px 0 0}
+.attachment-transfer{display:flex;align-items:center;gap:8px;margin:6px 0;padding:9px 10px;border:1px solid var(--line);border-radius:9px;background:var(--sel);font-size:.85rem;overflow-wrap:anywhere}
+.attachment-transfer img{width:58px;height:58px;object-fit:contain;border-radius:5px}
+.attachment-transfer img[hidden]{display:none}
+.attachment-transfer[data-pending=true] span::before{content:"🐾";display:inline-block;margin-right:6px;animation:nyanz-step 1.2s infinite}
+.attachment-transfer[data-failed=true]{color:var(--error);background:var(--card)}
+body[data-media-busy=true] #nyanz-activity{display:flex;animation:nyanz-show .18s .12s both}
+body[data-media-busy=true] #edit-form button[type=submit]{opacity:.55;cursor:wait}
+@media(prefers-reduced-motion:reduce){.attachment-transfer[data-pending=true] span::before{animation:none}}
