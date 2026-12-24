@@ -28,7 +28,7 @@ try{
  walk(join(c,"releases",old));
  for(const p of ["sw.js","manifest.webmanifest","icon-192.png","icon-512.png"])stable.set(p,readFileSync(join(c,p)));
  const appManifest=JSON.parse(stable.get("manifest.webmanifest").toString("utf8"));appManifest.name="にゃんまね";appManifest.short_name="にゃんまね";stable.set("manifest.webmanifest",Buffer.from(JSON.stringify(appManifest,null,2)+"\n"));
- let html=readFileSync(join(c,"index.html"),"utf8").replaceAll("P03g 接続試験 / 架空データ専用 / 実データ入力禁止","にゃんまね 仮稼働版・Google Drive保存").replaceAll("Nyanz Manager P03g 接続試験","にゃんまね").replaceAll("にゃんまね 接続試験","にゃんまね").replaceAll("接続試験は未設定です。","実運用版はまだ接続されていません。");
+ let html=readFileSync(join(c,"index.html"),"utf8").replaceAll("P03g 接続試験 / 架空データ専用 / 実データ入力禁止","にゃんまね 仮稼働版・Google Drive保存").replaceAll("Nyanz Manager P03g 接続試験","にゃんまね").replaceAll("にゃんまね 接続試験","にゃんまね").replaceAll("接続試験は未設定です。","実運用版はまだ接続されていません。").replace("<body>",'<body data-live-ui="true">');
  const release=sha(JSON.stringify([...modules,...stable,["index.html",html]].map(([p,b])=>[p,sha(b)]).sort(([a],[b])=>a.localeCompare(b))));
  html=html.replaceAll("./releases/"+old+"/","./releases/"+release+"/");
  const files=new Map([["connected/live/index.html",html],...[...stable].map(([p,b])=>["connected/live/"+p,b]),...[...modules].map(([p,b])=>["connected/live/releases/"+release+"/"+p,b])]);

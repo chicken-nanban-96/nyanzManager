@@ -121,3 +121,10 @@ body[data-live-ui=true] .environment{display:none}
 .login-panel button:disabled{opacity:.55}
 .login-panel p{font-size:.88rem}
 #account-controls button{width:100%}
+
+/* Reuse the adopted three-cat app artwork on every connected screen. */
+#header .shell-title{display:flex;align-items:center;gap:7px;min-width:0;flex:1}
+#header .shell-title span{overflow:hidden;text-overflow:ellipsis}
+.shell-brand{width:32px;height:32px;flex:0 0 32px;border-radius:8px;object-fit:contain}
+.login-panel img{width:128px;height:128px;border-radius:25px}
+@media(max-width:340px){.shell-brand{width:26px;height:26px;flex-basis:26px}#header .shell-title{gap:4px}}
