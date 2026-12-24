@@ -66,7 +66,7 @@ function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,n
   requireRequest();const old=cacheAuth&&requestAuth!==null?requestAuth:port.readAuth();checkAuth(old);const next=clone(old),result=fn(next);checkAuth(next);
   if(JSON.stringify(old)!==JSON.stringify(next))port.writeAuth(next);if(cacheAuth)requestAuth=next;return result;
  }});
- const journal=createSnapshotJournal({backend,mode,hash,hashBytes,byteSize,detectMedia,reuseParts,compact,deferMedia,selectiveReads:deferMedia&&typeof port.getOriginal==='function',maxCommittedBytes,maxCommittedCount,maxOriginalBytes});
+ const journal=createSnapshotJournal({backend,mode,hash,hashBytes,byteSize,detectMedia,reuseParts,compact,deferMedia,maxCommittedBytes,maxCommittedCount,maxOriginalBytes});
  const staging=typeof port.readStageHead==="function"&&typeof port.writeStageHead==="function"?createStagingStore({port,mode,hash,hashBytes,byteSize,detectMedia,maxOriginalBytes}):null;
  const gateway=createCommandGateway({auth,journal,mode,byteSize,detectMedia,staging,now,hashBytes,binaryTransfer,deferMedia,storageQuota,deltaViews,backupControl,thumbnailStore:deferMedia&&typeof port.readDerived==="function"&&typeof port.writeDerived==="function"?{hash,read:port.readDerived,write:port.writeDerived}:null,withRequestLock(fn){requireRequest();return fn()},makeData:(initialState,actor,mediaLookup)=>createDemoData({initialState,actor,mediaLookup,uuid,now:()=>new Date(now()).toISOString()})});
  // Owner-only method. Never exposed through the request router.

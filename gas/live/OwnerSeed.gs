@@ -72,6 +72,21 @@ function liveReadSeedSource_(d){
 function runNyanzLiveImportStep(){let r;try{const d=p03gLiveDeps_();if(d.mode!=="LIVE_PRIVATE")throw Error("DISABLED");const source=liveReadSeedSource_(d);r=liveSeedStep_(d,source.seed,source.readOriginal)}catch{r={ok:false,code:"SOURCE_OR_CONFIG_ERROR"}}console.log(JSON.stringify(r));return r}
 function enableNyanzLive(){const d=p03gLiveDeps_(),p=d.properties;try{p03gConfig_(p);return createDrivePort(d).withLock(()=>{if(p.get("P03L_INIT")!=="COMPLETE"||!p.get("P03L_SEED_DIGEST")||d.nativeOriginals&&p.get("P03L_NATIVE_SEED_COMPLETE")!=="YES"||!["0","LIVE_PRIVATE"].includes(p.get("P03L_HTTP_ENABLE")))return {ok:false,code:"NOT_READY"};p.set("P03L_HTTP_ENABLE","LIVE_PRIVATE");return {ok:true,code:"HTTP_ENABLED"}})}catch{return {ok:false,code:"DISABLED"}}}
 function disableNyanzLive(){return disableP03g()}
+
+ // Owner-only upgrade; never route through doPost or trigger on ordinary record saves.
+ function liveOptimizeStorage_(d){
+  const no=code=>({ok:false,code});try{
+   if(d.mode!=="LIVE_PRIVATE"||d.nativeOriginals!==true)return no("DISABLED");
+   const p=d.properties;if(p.get("P03L_HTTP_ENABLE")!=="0")return no("HTTP_MUST_BE_DISABLED");
+   p03gConfig_(p);
+   const port=createDrivePort({...d,fastGuard:true,reuseCreatedMeta:true}),cache=new Map();let units=0;
+   const backend={...port,withLock(fn){return port.withLock(()=>{if(p.get("P03L_HTTP_ENABLE")!=="0"||p.get("P03L_INIT")!=="COMPLETE"||p.get("P03L_NATIVE_SEED_COMPLETE")!=="YES"||!port.readAuth())throw Error("DISABLED");try{return fn()}finally{cache.clear();units=0}})},getBlob(k){if(cache.has(k))return cache.get(k);const v=port.getBlob(k);if(typeof v==="string"&&units+v.length<=8*1024*1024){cache.set(k,v);units+=v.length}return v}};
+   const j=createP03gJournal_({mode:"LIVE_PRIVATE",backend,hash:d.hash,hashBytes:d.hashBytes,byteSize:d.byteSize,detectMedia:p03gDetectMedia_,compact:true,reuseParts:true,deferMedia:true,selectiveReads:true,...p03gCapacityProfile_(p)});
+   const z=j.repartition();return z.ok?{ok:true,code:z.data.changed?"STORAGE_OPTIMIZED":"ALREADY_OPTIMIZED",data:z.data}:z;
+  }catch(e){return no(e?.message==="BUSY"?"BUSY":"MAINTENANCE")}
+ }
+ function optimizeNyanzLiveStorage(){const z=liveOptimizeStorage_(p03gLiveDeps_());console.log(JSON.stringify(z));return z}
+
 function liveInviteMember_(d){
  const p=d.properties,email=(p.get("P03L_MEMBER_EMAIL")||"").trim().toLowerCase();
  if(email.length>254||!/^[a-z0-9._+%-]+@gmail\.com$/.test(email))return {ok:false,code:"INVALID_INVITATIONS"};

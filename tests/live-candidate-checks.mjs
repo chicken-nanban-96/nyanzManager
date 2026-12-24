@@ -55,6 +55,19 @@ d.nativeOriginals=true;d.binaryTransfer={decode:s=>new Uint8Array(Buffer.from(s,
 d.drive.createBinary=(parent,name,mime,bytes)=>{assert.ok(held);const id=randomUUID(),m={...meta(id,name),parents:[parent],mimeType:mime,bytes:bytes.length};files.set(id,{meta:m,binary:new Uint8Array(bytes)});return m};d.drive.readBinary=id=>new Uint8Array(files.get(id).binary);
 d.drive.renameBinary=(id,name)=>{assert.ok(held);files.get(id).meta.name=name};d.drive.readThumbnail=id=>files.get(id)?.binary?Uint8Array.from([255,216,255,0,255,217]):null;
 d.drive.filesByName=(id,name)=>[...files.values()].filter(x=>x.meta.parents.includes(id)&&x.meta.name===name).map(x=>x.meta);
+
+ // The owner must explicitly upgrade while HTTP is disabled. No migration on a user's first save.
+ const optimize=new Function(body+"\nreturn liveOptimizeStorage_;")();
+ props.set("P03L_NATIVE_SEED_COMPLETE","YES");
+ const beforeOptimize=props.get("P03L_HEAD");
+ props.set("P03L_HTTP_ENABLE","LIVE_PRIVATE");
+ assert.equal(optimize(d).code,"HTTP_MUST_BE_DISABLED");assert.equal(props.get("P03L_HEAD"),beforeOptimize);
+ props.set("P03L_HTTP_ENABLE","0");
+ headFault=true;assert.equal(optimize(d).code,"OUTCOME_UNKNOWN");assert.equal(props.get("P03L_HEAD"),beforeOptimize);
+ const optimized=optimize(d);assert.equal(optimized.code,"STORAGE_OPTIMIZED");assert.equal(optimized.data.generation,JSON.parse(beforeOptimize).generation+1);
+ const optimizedHead=props.get("P03L_HEAD");assert.equal(optimize(d).code,"ALREADY_OPTIMIZED");assert.equal(props.get("P03L_HEAD"),optimizedHead);
+ console.log("Explicit storage optimization: disabled guard, ambiguous failed HEAD, successful conversion, idempotence passed.");
+
 props.set("P03L_HTTP_ENABLE","LIVE_PRIVATE");
 const call=(action,payload={},auth)=>JSON.parse(request(d,{postData:{type:"text/plain",contents:JSON.stringify({apiVersion:1,requestId:randomUUID(),action,payload,...(auth?{auth}:{})})}}));
 function login(email,sub){
