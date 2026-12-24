@@ -122,7 +122,7 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
    if(!await waitPreview(e))return no("CANCELLED");
    const options=inlineView&&!trashWrite?{includeView:true,...(projection.historyMode==="paged"?{historyMode:"paged"}:{}),...(deltaView?{deltaBase:projection.generation}:{})}:{};
    // Only ledger-backed record writes retry a definitive BUSY, with identical payload/revision/operationId.
-   const z=await callBusy(action,payload,options,e,["record.create","record.update"].includes(action)&&typeof payload.operationId==="string");if(e!==epoch)return no("CANCELLED");
+   const z=await callBusy(action,payload,options,e,["record.create","record.update","settings.update"].includes(action)&&typeof payload.operationId==="string");if(e!==epoch)return no("CANCELLED");
    if(expired(z)){disconnect();return z}
    if(z.code==="OUTCOME_UNKNOWN"){pending={action,payload:clone(payload)};status("unknown",z.code);return z}
    // Re-read on known success or conflict. A failed refresh never converts a
