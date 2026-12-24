@@ -162,6 +162,20 @@ try{
   await h.ready("document.querySelector('#view').textContent.includes('架空一括復元A')&&document.querySelector('#view').textContent.includes('架空一括復元B')");assert.deepEqual([...g.errors,...h.errors],[]);
  });
 
+ await test("気になることを連続でごみ箱へ移動・完全削除・病院の画面アイコン",async()=>{
+  const g=await tab(debug);await g.role("admin");await g.evaluate("window.confirm=()=>true");
+  const targets=[];
+  for(const title of ["架空ごみ箱連続A","架空ごみ箱連続B"]){
+   await g.click('[data-action="go"][data-value="add"]');await g.click('[data-action="new"][data-value="concern"]');
+   await g.set('#edit-form [name=title]',title);await g.click('#edit-form input[name=cats]');await g.set('[data-rich=body] textarea',"削除回帰");
+   await g.click('#edit-form button[type=submit]');await g.ready("!!document.querySelector('[data-action=trashRecord]')&&!document.querySelector('#view').inert");
+   const key=await g.evaluate("document.querySelector('[data-action=trashRecord]').dataset.value");targets.push(key);
+   await g.click('[data-action=trashRecord]');await g.ready("!!document.querySelector("+JSON.stringify('input[name=trashSelection][value="'+key+'"]')+")&&!document.querySelector('#view').inert");
+  }
+  for(const key of targets){await g.click('[data-action=trashPurgeOne][data-value="'+key+'"]');await g.ready("!document.querySelector("+JSON.stringify('input[name=trashSelection][value="'+key+'"]')+")&&!document.querySelector('#view').inert");}
+  await g.click('[data-action="go"][data-value="menu"]');await g.click('[data-action="go"][data-value="hospitals"]');await g.click('[data-action="detail"]');
+  await g.ready("!!document.querySelector('h1[data-feature-icon=hospitals]')");await g.click('[data-action=edit]');await g.ready("!!document.querySelector('#edit-form')&&!!document.querySelector('h1[data-feature-icon=hospitals]')");assert.deepEqual(g.errors,[]);
+ });
  await test("病院資料を添付して保存・別利用者で確認・再編集",async()=>{
   const g=await tab(debug);await g.role("admin");await g.click('[data-action="go"][data-value="add"]');await g.click('[data-action="new"][data-value="hospital"]');
   await g.set('#edit-form [name="name"]',"架空病院添付回帰");await g.set('[data-rich="memo"] textarea',"受付の資料");

@@ -75,11 +75,11 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
    return acceptInline(v);
   }catch{media.clear();model=null;projection=null;draftRows=[];status("stale","INVALID_DELTA");return no("INVALID_DELTA")}
  }
- async function refreshInner(e){
+ async function refreshInner(e,forceFull=false){
   // New servers return private drafts and the shared view in one verified generation.
   // Older deployments explicitly reject the option; retain their two-read fallback.
   for(let attempt=0;attempt<3;attempt++){
-   const params=()=>({includeDrafts:true,...(wantPaged?{historyMode:"paged"}:{}),...(deltaView&&projection&&model&&(projection.historyMode==="paged")===wantPaged?{knownGeneration:projection.generation}:{})});
+   const params=()=>({includeDrafts:true,...(wantPaged?{historyMode:"paged"}:{}),...(!forceFull&&deltaView&&projection&&model&&(projection.historyMode==="paged")===wantPaged?{knownGeneration:projection.generation}:{})});
    let z=await client.call("view.load",combinedView?params():{});
    if(e!==epoch)return no("CANCELLED");
    if(combinedView&&wantPaged&&!z.ok&&z.code==="VALIDATION_ERROR"){wantPaged=false;z=await client.call("view.load",params());if(e!==epoch)return no("CANCELLED")}
@@ -110,7 +110,13 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
    // Re-read on known success or conflict. A failed refresh never converts a
    // confirmed mutation into a retryable failure.
    if(z.ok||["CONFLICT","STALE_REVISION","STALE_NOTIFICATION_GENERATION","STALE_GENERATION"].includes(z.code)){
-    const r=Object.hasOwn(z,"viewDelta")?acceptDelta(z.viewDelta):Object.hasOwn(z,"view")?acceptInline(z.view):await refreshInner(e);if(!r.ok)return {...z,refreshRequired:true,refreshCode:r.code};
+    let r=Object.hasOwn(z,"viewDelta")?acceptDelta(z.viewDelta):Object.hasOwn(z,"view")?acceptInline(z.view):await refreshInner(e);
+    if(z.ok&&["trash.delete","trash.restore","trash.purge"].includes(action)){
+     const targets=action==="trash.purge"?payload.targets:[payload.target],matches=()=>!!model&&targets.every(t=>{const inTrash=model.trash().some(x=>x.type===t.type&&x.id===t.id),active=!!model.get(t.type,t.id);return action==="trash.delete"?inTrash&&!active:action==="trash.restore"?!inTrash&&active:!inTrash&&!active});
+     if(!r.ok||!matches())r=await refreshInner(e,true);
+     if(r.ok&&!matches()){status("stale","TRASH_VIEW_MISMATCH");r=no("TRASH_VIEW_MISMATCH")}
+    }
+    if(!r.ok)return {...z,refreshRequired:true,refreshCode:r.code};
    }else status("ready",z.code);
    return z;
   }finally{held=false}
