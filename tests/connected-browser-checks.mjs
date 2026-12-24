@@ -148,7 +148,7 @@ try{
    await g.set('#edit-form [name="title"]',title);await g.set('[data-rich="body"] textarea',"復元対象");
    await g.click('#edit-form button[type=submit]');await g.ready("!document.querySelector('#edit-form')&&document.querySelector('#view').textContent.includes("+JSON.stringify(title)+")");
    targets.push(await g.evaluate("document.querySelector('[data-action=trashRecord]').dataset.value"));
-   await g.click('[data-action="trashRecord"]');await g.ready("document.querySelector('#view').textContent.includes('削除済みの記録')&&!document.querySelector('#view').inert");
+   await g.click('[data-action="trashRecord"]');await g.click('[data-trash-confirm]');await g.ready("document.querySelector('#view').textContent.includes('削除済みの記録')&&!document.querySelector('#view').inert");
   }
   await g.click('[data-action="trashSelectAll"]');
   assert.equal(await g.evaluate("document.querySelectorAll('input[name=trashSelection]:checked').length"),2);
@@ -156,7 +156,7 @@ try{
   assert.equal(await g.evaluate("document.querySelectorAll('input[name=trashSelection]:checked').length"),0);
   assert.equal(await g.evaluate("document.querySelector('[data-action=trashRestoreSelected]').disabled"),true);
   for(const target of targets)await g.click('input[name=trashSelection][value="'+target+'"]');
-  await g.click('[data-action="trashRestoreSelected"]');
+  await g.click('[data-action="trashRestoreSelected"]');await g.click('[data-trash-confirm]');
   await g.ready("document.querySelector('#notice').textContent.includes('2 / 2件を復元しました')&&document.querySelector('#view').textContent.includes('ごみ箱は空です')");
   const h=await tab(debug);await h.role("member");await h.click('[data-action="go"][data-value="menu"]');await h.click('[data-action="go"][data-value="notes"]');
   await h.ready("document.querySelector('#view').textContent.includes('架空一括復元A')&&document.querySelector('#view').textContent.includes('架空一括復元B')");assert.deepEqual([...g.errors,...h.errors],[]);
@@ -170,9 +170,9 @@ try{
    await g.set('#edit-form [name=title]',title);await g.click('#edit-form input[name=cats]');await g.set('[data-rich=body] textarea',"削除回帰");
    await g.click('#edit-form button[type=submit]');await g.ready("!!document.querySelector('[data-action=trashRecord]')&&!document.querySelector('#view').inert");
    const key=await g.evaluate("document.querySelector('[data-action=trashRecord]').dataset.value");targets.push(key);
-   await g.click('[data-action=trashRecord]');await g.ready("!!document.querySelector("+JSON.stringify('input[name=trashSelection][value="'+key+'"]')+")&&!document.querySelector('#view').inert");
+   await g.click('[data-action=trashRecord]');await g.click('[data-trash-confirm]');await g.ready("!!document.querySelector("+JSON.stringify('input[name=trashSelection][value="'+key+'"]')+")&&!document.querySelector('#view').inert");
   }
-  for(const key of targets){await g.click('[data-action=trashPurgeOne][data-value="'+key+'"]');await g.ready("!document.querySelector("+JSON.stringify('input[name=trashSelection][value="'+key+'"]')+")&&!document.querySelector('#view').inert");}
+  for(const key of targets){await g.click('[data-action=trashPurgeOne][data-value="'+key+'"]');await g.click('[data-trash-confirm]');await g.ready("!document.querySelector("+JSON.stringify('input[name=trashSelection][value="'+key+'"]')+")&&!document.querySelector('#view').inert");}
   await g.click('[data-action="go"][data-value="menu"]');await g.click('[data-action="go"][data-value="hospitals"]');await g.click('[data-action="detail"]');
   await g.ready("!!document.querySelector('h1[data-feature-icon=hospitals]')");await g.click('[data-action=edit]');await g.ready("!!document.querySelector('#edit-form')&&!!document.querySelector('h1[data-feature-icon=hospitals]')");assert.deepEqual(g.errors,[]);
  });
@@ -208,6 +208,16 @@ try{
   assert.equal(await g.evaluate("document.querySelectorAll('[data-rich=body] input[capture=environment]').length"),2);
   await g.set('[data-rich=body] textarea',"第一行\n第二行");await g.click('#edit-form button[type=submit]');await g.ready("!document.querySelector('#edit-form')&&document.querySelector('#view').textContent.includes('第二行')");
   const target=await g.evaluate("document.querySelector('[data-action=edit]').dataset.value"),h=await tab(debug);await h.role("member");await h.click('[data-action="go"][data-value="menu"]');await h.click('[data-action="go"][data-value="notes"]');await h.click('[data-action="detail"][data-value="'+target+'"]');await h.click('[data-action=edit]');assert.equal(await h.evaluate("document.querySelector('[data-rich=body] .plain-memo').value"),"第一行\n第二行");assert.deepEqual([...g.errors,...h.errors],[]);
+ });
+ await test("予約目的の簡易追加とプロフィール写真の選択",async()=>{
+  const g=await tab(debug);await g.role("admin");
+  await g.click('[data-action="go"][data-value="add"]');await g.click('[data-action="new"][data-value="appointment"]');
+  await g.set('[data-quick-purpose-name]',"架空予約目的");await g.click('[data-action=quickPurpose]');await g.ready("!!document.querySelector('input[name=purposes]:checked')&&!document.querySelector('#view').inert");
+  assert.ok((await g.evaluate("document.querySelector('[data-purpose-rows]').textContent")).includes("架空予約目的"));
+  await g.evaluate("window.confirm=()=>true");await g.click('[data-action="go"][data-value="menu"]');await g.click('[data-action="go"][data-value="settings"]');
+  await g.evaluate("(()=>{const i=document.querySelector('[data-avatar-source]'),dt=new DataTransfer();dt.items.add(new File([Uint8Array.from([255,216,255,0,255,217])],'avatar-fixture.jpg',{type:'image/jpeg'}));i.files=dt.files;i.dispatchEvent(new Event('change',{bubbles:true}));return true})()");
+  await g.ready("document.querySelector('[name=avatarKind]').value==='photo'&&document.querySelector('[data-avatar-selection]').textContent.includes('avatar-fixture.jpg')");
+  assert.deepEqual(g.errors,[]);
  });
  await test("利用者プロフィールの保存と個人設定の分離",async()=>{
   const g=await tab(debug);await g.role("admin");await g.click('[data-action="go"][data-value="menu"]');await g.click('[data-action="go"][data-value="settings"]');

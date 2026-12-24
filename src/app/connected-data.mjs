@@ -104,13 +104,14 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
   if(!model||phase!=="ready"||pending)return no("REFRESH_REQUIRED");
   held=true;const e=epoch;status("saving");
   try{
-   const z=await client.call(action,payload,inlineView?{includeView:true,...(projection.historyMode==="paged"?{historyMode:"paged"}:{}),...(deltaView?{deltaBase:projection.generation}:{})}:{});if(e!==epoch)return no("CANCELLED");
+   const trashWrite=["trash.delete","trash.restore","trash.purge"].includes(action);
+   const z=await client.call(action,payload,inlineView&&!trashWrite?{includeView:true,...(projection.historyMode==="paged"?{historyMode:"paged"}:{}),...(deltaView?{deltaBase:projection.generation}:{})}:{});if(e!==epoch)return no("CANCELLED");
    if(expired(z)){disconnect();return z}
    if(z.code==="OUTCOME_UNKNOWN"){pending={action,payload:clone(payload)};status("unknown",z.code);return z}
    // Re-read on known success or conflict. A failed refresh never converts a
    // confirmed mutation into a retryable failure.
    if(z.ok||["CONFLICT","STALE_REVISION","STALE_NOTIFICATION_GENERATION","STALE_GENERATION"].includes(z.code)){
-    let r=Object.hasOwn(z,"viewDelta")?acceptDelta(z.viewDelta):Object.hasOwn(z,"view")?acceptInline(z.view):await refreshInner(e);
+    let r=trashWrite?await refreshInner(e,true):Object.hasOwn(z,"viewDelta")?acceptDelta(z.viewDelta):Object.hasOwn(z,"view")?acceptInline(z.view):await refreshInner(e);
     if(z.ok&&["trash.delete","trash.restore","trash.purge"].includes(action)){
      const targets=action==="trash.purge"?payload.targets:[payload.target],matches=()=>!!model&&targets.every(t=>{const inTrash=model.trash().some(x=>x.type===t.type&&x.id===t.id),active=!!model.get(t.type,t.id);return action==="trash.delete"?inTrash&&!active:action==="trash.restore"?!inTrash&&active:!inTrash&&!active});
      if(!r.ok||!matches())r=await refreshInner(e,true);

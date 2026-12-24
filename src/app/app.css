@@ -160,3 +160,24 @@ body[data-live-ui=true] .environment{display:none}
 .medicine-list .medicine-title:last-child{border-bottom:0}
 .medicine-body{padding-top:10px}
 .medicine-snippet{white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0}
+
+/* Consistent spacing for separate actions, including storage and modal controls. */
+.section > button:not(.wide):not(.item):not(.catcard){margin:0 8px 8px 0}
+.section > button:not(.wide):not(.item):not(.catcard):last-child{margin-bottom:0}
+.storage-actions{gap:10px;margin-bottom:10px}
+.toolbar{gap:10px}
+.trash-row-actions{gap:10px}
+.purpose-picker{margin-top:18px}
+.purpose-picker [data-purpose-rows] .check{margin:4px 0}
+.avatar-picker{margin:14px 0}
+.avatar-file-label{display:block;margin:0 0 8px}
+.avatar-file-label input[type=file]{width:100%;height:auto;min-height:46px;padding:8px;font-size:16px}
+.avatar-file-label input::file-selector-button{border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);padding:8px;margin-right:8px;font:inherit}
+.avatar-selection{display:flex;align-items:center;gap:10px;overflow-wrap:anywhere;font-size:.85rem;color:var(--muted)}
+.avatar-selection img{width:64px;height:64px;object-fit:cover;border-radius:12px;border:1px solid var(--line)}
+.avatar-selection img[hidden]{display:none}
+.trash-confirm{max-width:min(92vw,480px);width:calc(100% - 32px);max-height:80dvh;overflow:auto;border:1px solid var(--line);border-radius:18px;padding:20px;color:var(--ink);background:var(--card)}
+.trash-confirm::backdrop{background:#0006}
+.trash-confirm .toolbar{justify-content:flex-end}
+body[data-confirming=true] #nyanz-activity{display:none}
+#notice.trash-feedback-error button{display:block;margin-top:10px}
