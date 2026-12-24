@@ -103,3 +103,21 @@ body[data-auth-busy=true] #nyanz-activity,body[data-app-busy=true] #nyanz-activi
 body[data-media-busy=true] #nyanz-activity{display:flex;animation:nyanz-show .18s .12s both}
 body[data-media-busy=true] #edit-form button[type=submit]{opacity:.55;cursor:wait}
 @media(prefers-reduced-motion:reduce){.attachment-transfer[data-pending=true] span::before{animation:none}}
+
+/* Common feature links and compact home cards. */
+.feature-button{display:flex;align-items:center;justify-content:flex-start;gap:9px;text-align:left;padding:10px 12px;min-width:0}
+.feature-button .shell-icon{flex:0 0 22px;color:var(--accent)}
+.feature-button span{min-width:0;overflow-wrap:anywhere;font-size:.92rem}
+.calendar-add{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:0 0 10px}
+.calendar-add .feature-button{justify-content:center}
+.catcard{padding:12px 4px;gap:8px}
+#account-parking[hidden],#google-logout[hidden],#header:empty,#nav:empty{display:none}
+body[data-live-ui=true] .environment{display:none}
+.login-panel{max-width:380px;margin:clamp(28px,10vh,100px) auto 20px;padding:32px 24px;text-align:center;border:1px solid var(--line);border-radius:24px;background:var(--card)}
+.login-panel img{width:80px;height:80px;border-radius:20px;display:block;margin:0 auto 16px}
+.login-panel h1{margin:8px 0;font-size:1.65rem}
+.login-panel .login-subtitle{font-size:.85rem;color:var(--muted);margin:0 0 26px}
+.login-panel button{width:100%;font-weight:600}
+.login-panel button:disabled{opacity:.55}
+.login-panel p{font-size:.88rem}
+#account-controls button{width:100%}

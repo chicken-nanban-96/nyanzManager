@@ -24,7 +24,7 @@ if(!allowed||!cleaned||!validGoogleConfig(config)){
   const z=await mountConnectedApp({client,initialView,onChange:s=>{if(s.phase==="disconnected"){if(!leaving)tab.clear();token=null;logout.hidden=true}}});
   if(leaving)return;
   if(!z.ok){if(sessionRejected(z))clear();else token=null;msg(sessionRejected(z)?"認証の期限が切れました。再ログインしてください。":"接続できませんでした（"+z.code+"）。認証情報を保持しています。更新で再試行できます。");return}
-  model=z.data;logout.hidden=false;msg("本人確認・架空データ接続に成功しました。");
+  model=z.data;logout.hidden=false;msg("");
  }
  login.addEventListener("click",()=>run(async()=>{msg("認証を開始します。");const prior=tab.read();if(prior){token=prior.session;const retired=await client.call("session.logout",{});if(!retired.ok&&!sessionRejected(retired)){token=null;msg("接続を確認できませんでした。更新で再試行してください。");return}clear()}const r=await flow.begin();if(!r.ok){msg("認証を開始できませんでした。");return}location.assign(r.url)}));
  logout.addEventListener("click",()=>run(async()=>{
