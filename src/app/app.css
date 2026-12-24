@@ -189,3 +189,8 @@ body[data-confirming=true] #nyanz-activity{display:none}
 .record-list-snippet{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
 .record-list-attachment{margin:6px 0 0}
 .record-list-attachment:first-child{margin-top:0}
+
+/* Favorite status is a read-only inline marker, not another tap target. */
+.record-favorite-mark{display:inline-block;color:#a47717;font-size:1em;line-height:1;vertical-align:baseline;margin-inline-start:.4em;white-space:nowrap}
+body[data-theme=dark] .record-favorite-mark{color:#f0c66b}
+@media(prefers-color-scheme:dark){body[data-theme=system] .record-favorite-mark{color:#f0c66b}}
