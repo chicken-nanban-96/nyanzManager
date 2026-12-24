@@ -15,7 +15,15 @@ function snapshotChecks({fresh,restore,makeJournal,hash,hashBytes,byteSize,detec
   const state=large.snapshot();if(byteSize(JSON.stringify(state.notes))<=2*1024*1024)return false;
   const j=makeJournal({backend:port,mode:"SYNTHETIC_ONLY",hash,hashBytes,byteSize,detectMedia,chunkBytes:16,reuseParts:true,compact:true,deferMedia:true});
   const z=j.commit(state,0);if(!z.ok)throw Error(z.code);const h=port.manifest(),r=j.readCurrent({metadataOnly:true});if(!r.ok||h.schemaVersion!==6||h.parts.notes.segments.length<2||JSON.stringify(r.data.snapshot)!==JSON.stringify(state))return false;
-  const x=restore(r.data.snapshot);x.updateSettings({recordFormats:{visit:"card",examination:"full"}});if(!j.commit(x.snapshot(),1).ok)return false;const next=port.manifest();if(JSON.stringify(next.parts.domain)!==JSON.stringify(h.parts.domain))return false;
+  // Simulate a prior deployment that wrote 128 Ki-code-unit fragments.
+  const raw=JSON.stringify(state.notes),mk=v=>{const t=JSON.stringify(v);return {key:port.putBlob(t),sha256:hash(t),bytes:byteSize(t)}},segments=[];
+  for(let at=0;at<raw.length;at+=128*1024)segments.push(mk({offset:at,text:raw.slice(at,at+128*1024)}));
+  const legacy={...h,parts:{...h.parts,notes:{units:raw.length,sha256:hash(raw),segments}}};
+  port.writeHead({generation:1,manifest:mk(legacy)});
+  const legacyRead=j.readCurrent({metadataOnly:true});if(!legacyRead.ok||JSON.stringify(legacyRead.data.snapshot)!==JSON.stringify(state))return false;
+  const x=restore(legacyRead.data.snapshot);x.updateSettings({recordFormats:{visit:"card",examination:"full"}});if(!j.commit(x.snapshot(),1).ok)return false;const next=port.manifest();
+  if(JSON.stringify(next.parts.domain)!==JSON.stringify(h.parts.domain)||JSON.stringify(next.mediaIndex)!==JSON.stringify(h.mediaIndex)||next.parts.notes.segments.length>=segments.length||JSON.stringify(j.readCurrent({metadataOnly:true}).data.snapshot)!==JSON.stringify(x.snapshot()))return false;
+  if(next.parts.notes.segments.some(ref=>ref.bytes>2*1024*1024))return false;
   const old=port.getBlob,bad=next.parts.notes.segments[0].key;port.getBlob=k=>k===bad?"damaged":old(k);return j.readCurrent({metadataOnly:true}).code==="INTEGRITY_ERROR";
  });
  test("snapshot stale generation does not overwrite",()=>{const {d,j}=setup();d.updateSettings({recordFormats:{visit:"card",examination:"full"}});return j.commit(d.snapshot(),0).ok&&j.commit(d.snapshot(),0).code==="STALE_GENERATION"&&j.readCurrent().data.generation===1});

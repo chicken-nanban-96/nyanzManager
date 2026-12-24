@@ -31,7 +31,7 @@ function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,n
   putBlob(v){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return port.putBlob(v)},
   // Immutable JSON blobs: reuse only within the same physical lock. Every request starts cold.
   // New writes still require an actual Drive read-back; never cache an unverified put.
-  getBlob(k){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");if(requestCache.has(k))return requestCache.get(k);const raw=port.getBlob(k);if(typeof raw==="string"&&cachedUnits+raw.length<=4*1024*1024){requestCache.set(k,raw);cachedUnits+=raw.length}return raw},
+  getBlob(k){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");if(requestCache.has(k))return requestCache.get(k);const raw=port.getBlob(k);if(typeof raw==="string"&&cachedUnits+raw.length<=8*1024*1024){requestCache.set(k,raw);cachedUnits+=raw.length}return raw},
   readHead(){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");if(cacheHead&&requestHead!==undefined)return clone(requestHead);const h=port.readHead();if(cacheHead)requestHead=clone(h);return h},
   // Port still checks prior generation. Invalidate BEFORE write, including ambiguous failures;
   // the next read is always a real persisted head read-back, never the proposed value.

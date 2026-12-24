@@ -192,9 +192,18 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
  // Schema 6 is used only when an otherwise valid metadata shard or media
  // index cannot fit the Drive port's per-blob limit. Each fragment is
  // immutable and read-back verified; the head is published only at the end.
- const segmentUnitLimit=64*1024*1024,segmentSize=Math.min(128*1024,Math.floor((maxBytes-256)/6));
- function putSegments(v){const raw=JSON.stringify(v);if(segmentSize<1||raw.length>segmentUnitLimit)throw Error("SIZE_LIMIT");const segments=[];for(let at=0;at<raw.length;at+=segmentSize)segments.push(put({offset:at,text:raw.slice(at,at+segmentSize)}));return {units:raw.length,sha256:hash(raw),segments}}
- function readSegments(d){if(!exact(d,["units","sha256","segments"])||!gen(d.units)||d.units<1||d.units>segmentUnitLimit||!digest(d.sha256)||!Array.isArray(d.segments)||!d.segments.length||d.segments.length>10000)throw Error("INTEGRITY_ERROR");let at=0;const pieces=[];for(const ref of d.segments){const p=JSON.parse(read(ref));if(!exact(p,["offset","text"])||p.offset!==at||typeof p.text!=="string"||!p.text.length||p.text.length>128*1024||at+p.text.length>d.units)throw Error("INTEGRITY_ERROR");pieces.push(p.text);at+=p.text.length}const raw=pieces.join("");if(at!==d.units||hash(raw)!==d.sha256)throw Error("INTEGRITY_ERROR");return JSON.parse(raw)}
+ const segmentUnitLimit=64*1024*1024,segmentSize=Math.min(1024*1024,maxBytes-256);
+ function putSegments(v,prior=null){
+  const raw=JSON.stringify(v);if(segmentSize<1||raw.length>segmentUnitLimit)throw Error("SIZE_LIMIT");
+  const sha256=hash(raw),pieces=[];let at=0;
+  while(at<raw.length){let size=Math.min(segmentSize,raw.length-at),piece;for(;;){piece={offset:at,text:raw.slice(at,at+size)};if(byteSize(JSON.stringify(piece))<=maxBytes)break;if(size<=1)throw Error("SIZE_LIMIT");size=Math.floor(size/2)}pieces.push(piece);at+=size}
+  // Prior references were validated by load in this same lock. Keep already efficient unchanged parts.
+  if(prior?.sha256===sha256&&prior.units===raw.length&&prior.segments.length<=pieces.length)return prior;
+  const previous=new Map((prior?.segments||[]).map(ref=>[ref.sha256+":"+ref.bytes,ref]));
+  const segments=pieces.map(piece=>{const t=JSON.stringify(piece),ref=previous.get(hash(t)+":"+byteSize(t));return ref&&read(ref)===t?ref:put(piece)});
+  return {units:raw.length,sha256,segments};
+ }
+ function readSegments(d){if(!exact(d,["units","sha256","segments"])||!gen(d.units)||d.units<1||d.units>segmentUnitLimit||!digest(d.sha256)||!Array.isArray(d.segments)||!d.segments.length||d.segments.length>10000)throw Error("INTEGRITY_ERROR");let at=0;const pieces=[];for(const ref of d.segments){const p=JSON.parse(read(ref));if(!exact(p,["offset","text"])||p.offset!==at||typeof p.text!=="string"||!p.text.length||p.text.length>1024*1024||at+p.text.length>d.units)throw Error("INTEGRITY_ERROR");pieces.push(p.text);at+=p.text.length}const raw=pieces.join("");if(at!==d.units||hash(raw)!==d.sha256)throw Error("INTEGRITY_ERROR");return JSON.parse(raw)}
  function load(metadataOnly=false){
   const h=backend.readHead();if(!exact(h,["generation","manifest"])||!gen(h.generation))throw Error("INTEGRITY_ERROR");
   const m=JSON.parse(read(h.manifest));let s,parts={},segmentedParts=null,mediaIndex=m.media;
@@ -211,7 +220,7 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
   }
   if(!plain(s)||m.chunkBytes!==chunkBytes||!Array.isArray(mediaIndex)||mediaIndex.length>maxCount||mediaIndex.some(x=>!gen(x?.size))||mediaIndex.reduce((n,x)=>n+x.size,0)>maxTotal)throw Error("INTEGRITY_ERROR");
   const ids=mediaRefs(s),seen=new Set();for(const x of mediaIndex){if(!ids.has(x.id)||seen.has(x.id))throw Error("INTEGRITY_ERROR");seen.add(x.id)}if(seen.size!==ids.size)throw Error("MEDIA_NOT_CONNECTED");
-  validateSnapshot(s,seen);if(!metadataOnly&&mediaIndex.reduce((n,x)=>n+x.size,0)>fullReadLimit)throw Error("SIZE_LIMIT");const media=mediaIndex.map(metadataOnly?mediaMetadata:readMedia);return {generation:h.generation,snapshot:s,media,mediaIndex,parts,segmentedParts,manifestRef:h.manifest,mediaIndexSegments:m.schemaVersion===6?m.mediaIndex.segments:[]};
+  validateSnapshot(s,seen);if(!metadataOnly&&mediaIndex.reduce((n,x)=>n+x.size,0)>fullReadLimit)throw Error("SIZE_LIMIT");const media=mediaIndex.map(metadataOnly?mediaMetadata:readMedia);return {generation:h.generation,snapshot:s,media,mediaIndex,parts,segmentedParts,manifestRef:h.manifest,mediaIndexSegments:m.schemaVersion===6?m.mediaIndex.segments:[],mediaIndexDescriptor:m.schemaVersion===6?m.mediaIndex:null};
  }
  function locked(fn){try{return backend.withLock(fn)}catch(e){return no(code(e))}}
  function publish(s,generation,old=null,lookup=resolveMedia){const media=collect(s,old?.mediaIndex||[],lookup).map(x=>x.existing||putMedia(x.m,x.meta));const result=publishIndex(s,generation,old,media);if(result.ok&&typeof backend.renameOriginal==="function"){try{const names=originalNamePlan(s,media,hash),previous=old?originalNamePlan(old.snapshot,old.mediaIndex,hash):new Map();for(const m of media)if(m.raw&&previous.get(m.id)!==names.get(m.id))backend.renameOriginal(m.raw,m,names.get(m.id))}catch{} /* owner sweep repairs any transient naming failure without replaying a record save */}return result}
@@ -224,8 +233,8 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
    const keys=[...kinds,...(s.drafts?["drafts"]:[])],parts={},delta=reuseParts===true&&old!==null;
    const split=old?.segmentedParts!==null&&!!old?.segmentedParts||keys.some(k=>byteSize(JSON.stringify({kind:k,generation,state:s[k]}))>maxBytes)||byteSize(JSON.stringify({schemaVersion:4,generation,parts:Object.fromEntries(keys.map(k=>[k,{key:"x".repeat(100),sha256:"f".repeat(64),bytes:maxBytes}])),media,chunkBytes}))>maxBytes;
    if(split){
-    for(const k of keys){const prior=old?.segmentedParts?.[k];parts[k]=prior&&JSON.stringify(s[k])===JSON.stringify(old.snapshot[k])?prior:putSegments(s[k])}
-    manifest=put({schemaVersion:6,generation,parts,mediaIndex:putSegments(media),chunkBytes});
+    for(const k of keys){parts[k]=putSegments(s[k],old?.segmentedParts?.[k]??null)}
+    manifest=put({schemaVersion:6,generation,parts,mediaIndex:putSegments(media,old?.mediaIndexDescriptor??null),chunkBytes});
    }else{
     for(const k of keys){const ref=old?.parts[k];parts[k]=delta&&ref&&JSON.stringify(s[k])===JSON.stringify(old.snapshot[k])?ref:put({kind:k,generation,state:s[k]})}
     manifest=put({schemaVersion:delta?4:3,generation,parts,media,chunkBytes});
@@ -292,7 +301,7 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
   })
  }
  // Default full verification is retained for backup, restore and owner integrity checks.
- function readCurrent({metadataOnly=false}={}){return locked(()=>{const {mediaIndex,parts,segmentedParts,manifestRef,mediaIndexSegments,...data}=load(metadataOnly);return ok(data)})}
+ function readCurrent({metadataOnly=false}={}){return locked(()=>{const {mediaIndex,parts,segmentedParts,manifestRef,mediaIndexSegments,mediaIndexDescriptor,...data}=load(metadataOnly);return ok(data)})}
  function referenceInventory(){return locked(()=>{
   const s=load(true),refs=[s.manifestRef,...Object.values(s.parts),...Object.values(s.segmentedParts||{}).flatMap(x=>x.segments),...s.mediaIndexSegments,...s.mediaIndex.flatMap(x=>x.chunks||[])],byKey=new Map();
   for(const m of s.mediaIndex)if(m.raw){rawRef(m.raw,m);byKey.set(m.raw.key,m.raw)}
@@ -1862,7 +1871,7 @@ function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,n
   putBlob(v){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return port.putBlob(v)},
   // Immutable JSON blobs: reuse only within the same physical lock. Every request starts cold.
   // New writes still require an actual Drive read-back; never cache an unverified put.
-  getBlob(k){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");if(requestCache.has(k))return requestCache.get(k);const raw=port.getBlob(k);if(typeof raw==="string"&&cachedUnits+raw.length<=4*1024*1024){requestCache.set(k,raw);cachedUnits+=raw.length}return raw},
+  getBlob(k){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");if(requestCache.has(k))return requestCache.get(k);const raw=port.getBlob(k);if(typeof raw==="string"&&cachedUnits+raw.length<=8*1024*1024){requestCache.set(k,raw);cachedUnits+=raw.length}return raw},
   readHead(){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");if(cacheHead&&requestHead!==undefined)return clone(requestHead);const h=port.readHead();if(cacheHead)requestHead=clone(h);return h},
   // Port still checks prior generation. Invalidate BEFORE write, including ambiguous failures;
   // the next read is always a real persisted head read-back, never the proposed value.
