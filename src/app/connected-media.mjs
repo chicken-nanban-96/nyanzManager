@@ -90,11 +90,11 @@ function createConnectedMedia({run,previewRun=run,makeThumbnail=resizeImage,uuid
   }
   if(!prior){
    if(!m.mime.startsWith("image/"))return no("THUMBNAIL_NOT_FOUND");
-   if(!cache.has(id)){if(!explicit&&!nativeOriginals&&m.size>512*1024)return no("ORIGINAL_REQUIRED");const z=await load(id,explicit?run:previewRun);if(!z.ok)return z}
+   if(!cache.has(id)){if(!explicit&&(nativeOriginals||m.size>512*1024))return no("ORIGINAL_REQUIRED");const z=await load(id,explicit?run:previewRun);if(!z.ok)return z}
    const b=cache.get(id);if(!b||e!==epoch)return no("CANCELLED");const z=await makeLocalThumb(id,b,m.mime,e);if(!z.ok){if(nativeOriginals&&url(id))return {ok:true,data:{url:url(id)}};return z}prior=z.data.url;
   }
   if(explicit)thumbAttempted.delete(id);
-  if(thumbnailNeedsSync(id)){thumbAttempted.add(id);const z=await sharedPreview(id,true,explicit?run:previewRun);if(z.ok)return z;if(["BUSY","CANCELLED"].includes(z.code))thumbAttempted.delete(id)}
+  if((explicit||!nativeOriginals)&&thumbnailNeedsSync(id)){thumbAttempted.add(id);const z=await sharedPreview(id,true,explicit?run:previewRun);if(z.ok)return z;if(["BUSY","CANCELLED"].includes(z.code))thumbAttempted.delete(id)}
   if(e!==epoch||!known.has(id))return no("CANCELLED");return {ok:true,data:{url:thumbnailUrl(id)||prior}};
  }
  async function info(id){return run(async call=>{const r=await call("media.info",{id});if(r.ok)install([r.data]);return r})}
