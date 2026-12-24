@@ -114,19 +114,28 @@ try{
   await g.set(field+' textarea',"添付付き診察回帰試験\n二行目");
   await g.evaluate("(()=>{const e=document.querySelector("+JSON.stringify(field+' input[type=file]')+");const dt=new DataTransfer();for(const n of ['test-visit-a.pdf','test-visit-b.pdf'])dt.items.add(new File(['%PDF-1.4\\n% fixture only\\n%%EOF'],n,{type:'application/pdf'}));e.files=dt.files;e.dispatchEvent(new Event('change',{bubbles:true}));return true})()");
   await g.ready("document.querySelectorAll("+JSON.stringify(field+" .plain-file") +").length===2&&!document.querySelector("+JSON.stringify(field+' input[type=file]')+").disabled");
+  await g.click(field+' .attachment-source-trigger');
+  assert.equal(await g.evaluate("document.querySelector("+JSON.stringify(field+' .attachment-source-menu')+").open"),true);
+  for(const [source,filename,mime,bytes] of [["photo","capture-photo.jpg","image/jpeg",[255,216,255,0,255,217]],["video","capture-video.mp4","video/mp4",[0,0,0,20,102,116,121,112,105,115,111,109,0,0,0,0,105,115,111,109]]]){
+   const selector=field+' [data-media-source="'+source+'"]';
+   const attrs=await g.evaluate("(()=>{const e=document.querySelector("+JSON.stringify(selector)+");return [e.getAttribute('capture'),e.accept,e.multiple]})()");
+   assert.deepEqual(attrs,["environment",source==="photo"?"image/*":"video/*",false]);
+   await g.evaluate("(()=>{const e=document.querySelector("+JSON.stringify(selector)+"),dt=new DataTransfer();dt.items.add(new File([Uint8Array.from("+JSON.stringify(bytes)+")],"+JSON.stringify(filename)+",{type:"+JSON.stringify(mime)+"}));e.files=dt.files;e.dispatchEvent(new Event('change',{bubbles:true}));return true})()");
+   await g.ready("document.querySelectorAll("+JSON.stringify(field+" .plain-file") +").length==="+(source==="photo"?3:4)+"&&!document.querySelector("+JSON.stringify(selector)+").disabled");
+  }
   await g.click('#edit-form button[type=submit]');
-  await g.ready("!document.querySelector('#edit-form')&&document.querySelector('#view').textContent.includes('test-visit-a.pdf')&&document.querySelector('#view').textContent.includes('test-visit-b.pdf')");
+  await g.ready("!document.querySelector('#edit-form')&&document.querySelector('#view').textContent.includes('capture-photo.jpg')&&document.querySelector('#view').textContent.includes('capture-video.mp4')&&document.querySelector('#view').textContent.includes('test-visit-a.pdf')&&document.querySelector('#view').textContent.includes('test-visit-b.pdf')");
   const target=await g.evaluate("document.querySelector('[data-action=edit]').dataset.value");
   const h=await tab(debug);await h.role("member");
   await h.click('[data-action="go"][data-value="menu"]');await h.click('[data-action="go"][data-value="visits"]');
   await h.click('[data-action="detail"][data-value="'+target+'"]');
   await h.ready("document.querySelector('#view').textContent.includes('添付付き診察回帰試験')");
   const media=await h.evaluate("Array.from(document.querySelectorAll('[data-action=mediaOpen]')).map(x=>x.dataset.value)");
-  assert.equal(media.length,2);await h.click('[data-action="mediaOpen"][data-value="'+media[0]+'"]');
+  assert.equal(media.length,4);await h.click('[data-action="mediaOpen"][data-value="'+media[0]+'"]');
   await h.ready("document.querySelector('#media-dialog').open&&document.querySelector('#media-dialog').textContent.includes('PDFを開く')");await h.click('[data-action="mediaClose"]');
   await h.click('[data-action="edit"]');await h.ready("!!document.querySelector('#edit-form')");
   assert.equal(await h.evaluate("document.querySelector("+JSON.stringify(field+' textarea')+").value"),"添付付き診察回帰試験\n二行目");
-  assert.equal(await h.evaluate("document.querySelectorAll("+JSON.stringify(field+" .plain-file") +").length"),2);
+  assert.equal(await h.evaluate("document.querySelectorAll("+JSON.stringify(field+" .plain-file") +").length"),4);
   await h.set(field+' textarea',"添付付き診察回帰試験・編集後\n二行目");await h.click('#edit-form button[type=submit]');
   await h.ready("!document.querySelector('#edit-form')&&document.querySelector('#view').textContent.includes('添付付き診察回帰試験・編集後')&&document.querySelector('#view').textContent.includes('test-visit-b.pdf')");
   assert.deepEqual([...g.errors,...h.errors],[]);
