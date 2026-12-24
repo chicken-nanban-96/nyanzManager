@@ -23,9 +23,16 @@ function createGasTransport({apiUrl,fetcher=fetch,timeoutMs=45000}){
   }finally{clearTimeout(timer)}
  };
 }
-function createGoogleFlow({config,client,storage,random=()=>b64(crypto.getRandomValues(new Uint8Array(32))),digest=async s=>b64(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(s)))),now=()=>Math.floor(Date.now()/1000)}){
+function isGoogleCallback(search){const q=new URLSearchParams(search);return ["state","code","error"].some(k=>q.has(k))}
+function createGoogleFlow({config,client,storage,continuityStorage=null,random=()=>b64(crypto.getRandomValues(new Uint8Array(32))),digest=async s=>b64(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(s)))),now=()=>Math.floor(Date.now()/1000)}){
  if(!validGoogleConfig(config)||typeof client?.call!=="function"||!storage)throw Error("INVALID_CONFIG");
- function clear(){try{storage.removeItem(KEY)}catch{}}
+ const backupKey=KEY+"-continuity";
+ function read(store,key){try{return JSON.parse(store?.getItem(key)||"null")}catch{return null}}
+ function remove(store,key){try{store?.removeItem(key)}catch{}}
+ function prune(){const p=read(continuityStorage,backupKey);if(!p||!opaque(p.state)||!opaque(p.verifier)||!Number.isSafeInteger(p.expiresAt)||p.expiresAt<=now())remove(continuityStorage,backupKey)}
+ function clear(){const p=read(storage,KEY),backup=read(continuityStorage,backupKey);remove(storage,KEY);if(p&&backup?.state===p.state)remove(continuityStorage,backupKey);prune()}
+ function remember(p){const raw=JSON.stringify(p);let kept=false;try{storage.setItem(KEY,raw);kept=true}catch{}try{if(continuityStorage){continuityStorage.setItem(backupKey,raw);kept=true}}catch{}if(!kept)throw Error("PENDING_STORAGE")}
+ function consume(state){const p=read(storage,KEY),backup=read(continuityStorage,backupKey);remove(storage,KEY);if(backup?.state===state||p&&backup?.state===p.state)remove(continuityStorage,backupKey);prune();return p?.state===state?p:backup?.state===state?backup:p}
  async function begin(){
   clear();
   try{
@@ -34,17 +41,16 @@ function createGoogleFlow({config,client,storage,random=()=>b64(crypto.getRandom
    const r=await client.call("session.challenge",{codeChallenge});if(!r.ok)return r;
    const c=r.data,t=now();
    if(!c||c.clientId!==config.clientId||c.redirectUri!==REDIRECT||!opaque(c.state)||!opaque(c.nonce)||!Number.isSafeInteger(c.expiresAt)||c.expiresAt<=t||c.expiresAt>t+360)return no("INVALID_CHALLENGE");
-   storage.setItem(KEY,JSON.stringify({state:c.state,verifier,expiresAt:c.expiresAt,...(c.inlineView===true?{inlineView:true,...(c.pagedHistory===true?{pagedHistory:true}:{})}:{})}));
+   remember({state:c.state,verifier,expiresAt:c.expiresAt,...(c.inlineView===true?{inlineView:true,...(c.pagedHistory===true?{pagedHistory:true}:{})}:{})});
    const q=new URLSearchParams({client_id:config.clientId,redirect_uri:REDIRECT,response_type:"code",scope:"openid email",state:c.state,nonce:c.nonce,code_challenge:codeChallenge,code_challenge_method:"S256",access_type:"online",prompt:"select_account"});
    return {ok:true,url:"https://accounts.google.com/o/oauth2/v2/auth?"+q};
   }catch{clear();return no("LOGIN_START_FAILED")}
  }
  async function complete(search){
-  let p;
-  try{p=JSON.parse(storage.getItem(KEY)||"null");storage.removeItem(KEY)}catch{clear();return no("PENDING_MISSING")}
   try{
    const q=new URLSearchParams(search),state=q.get("state"),code=q.get("code"),error=q.get("error"),t=now();
-   if(!p||!opaque(p.state)||!opaque(p.verifier)||!Number.isSafeInteger(p.expiresAt)||p.expiresAt<=t||q.getAll("state").length!==1||!opaque(state)||state!==p.state)return no("STATE_MISMATCH");
+   const p=consume(state);if(!p)return no("PENDING_MISSING");
+   if(!opaque(p.state)||!opaque(p.verifier)||!Number.isSafeInteger(p.expiresAt)||p.expiresAt<=t||q.getAll("state").length!==1||!opaque(state)||state!==p.state)return no("STATE_MISMATCH");
    if(error||q.getAll("code").length!==1||typeof code!=="string"||!code||code.length>2048||/[\x00-\x20\x7f]/.test(code))return no("LOGIN_REJECTED");
    const r=await client.call("session.login",{state,code,verifier:p.verifier},p.inlineView===true?{includeView:true,...(p.pagedHistory===true?{historyMode:"paged"}:{})}:{});if(!r.ok)return r;
    const d=r.data,u=d?.user;
@@ -54,4 +60,4 @@ function createGoogleFlow({config,client,storage,random=()=>b64(crypto.getRandom
  }
  return {begin,complete,clear};
 }
-export {REDIRECT,validGoogleConfig,createGasTransport,createGoogleFlow};
+export {REDIRECT,validGoogleConfig,createGasTransport,createGoogleFlow,isGoogleCallback};

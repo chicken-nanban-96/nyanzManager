@@ -1,12 +1,12 @@
 import {config} from "./connected-google-config.mjs";
-import {REDIRECT,validGoogleConfig,createGasTransport,createGoogleFlow} from "./google-connected-auth.mjs";
+import {REDIRECT,validGoogleConfig,createGasTransport,createGoogleFlow,isGoogleCallback} from "./google-connected-auth.mjs";
 import {createCommandClient} from "./command-client.mjs";
 import {mountConnectedApp} from "./connected-start.mjs";
 const $=id=>document.getElementById(id),notice=$("notice"),view=$("view"),login=$("google-login"),logout=$("google-logout");
 let token=null,model=null,busy=false;
 const msg=s=>{notice.textContent=s},clear=()=>{model?.disconnect();model=null;token=null;logout.hidden=true};
 const allowed=location.origin===new URL(REDIRECT).origin&&[new URL(REDIRECT).pathname,new URL(REDIRECT).pathname+"index.html"].includes(location.pathname);
-const search=location.search,callback=!!search||!!location.hash;
+const search=location.search,callback=isGoogleCallback(search);
 let cleaned=!callback;
 if(allowed&&callback){try{history.replaceState(null,"",REDIRECT);cleaned=true}catch{}}
 if(!allowed||!cleaned||!validGoogleConfig(config)){
@@ -14,7 +14,8 @@ if(!allowed||!cleaned||!validGoogleConfig(config)){
  msg("接続試験は未設定または停止中です。");login.disabled=true;
 }else{
  const client=createCommandClient({send:createGasTransport({apiUrl:config.apiUrl}),getToken:()=>token,requestId:()=>crypto.randomUUID(),byteSize:s=>new TextEncoder().encode(s).length});
- const flow=createGoogleFlow({config,client,storage:sessionStorage});
+ let continuityStorage=null;try{continuityStorage=localStorage}catch{}
+ const flow=createGoogleFlow({config,client,storage:sessionStorage,continuityStorage});
  async function run(fn){if(busy)return;busy=true;login.disabled=true;logout.disabled=true;try{await fn()}catch{clear();msg("認証または通信を確認できませんでした。")}finally{busy=false;login.disabled=!!token;logout.disabled=false}}
  login.addEventListener("click",()=>run(async()=>{msg("認証を開始します。");const r=await flow.begin();if(!r.ok){msg("認証を開始できませんでした。");return}location.assign(r.url)}));
  logout.addEventListener("click",()=>run(async()=>{

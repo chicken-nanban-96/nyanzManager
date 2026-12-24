@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {createHash,randomBytes} from "node:crypto";
 import {readFileSync} from "node:fs";
-import {REDIRECT,validGoogleConfig,createGasTransport,createGoogleFlow} from "../src/app/google-connected-auth.mjs";
+import {REDIRECT,validGoogleConfig,createGasTransport,createGoogleFlow,isGoogleCallback} from "../src/app/google-connected-auth.mjs";
 import {config as disabled} from "../src/app/connected-google-config.mjs";
 const config={enabled:true,clientId:"1234-fixture.apps.googleusercontent.com",apiUrl:"https://script.google.com/macros/s/fixture/exec"},now=1700000000,hash=s=>createHash("sha256").update(s).digest("base64url"),random=()=>randomBytes(32).toString("base64url");
 function setup(){
@@ -21,4 +21,16 @@ await test("新サーバーの認証時画面取得を一度だけ要求し、�
 const response=(url,body="{}",type="application/json",len=null)=>{const r=new Response(body,{headers:{"content-type":type,...(len===null?{}:{"content-length":String(len)})}});Object.defineProperty(r,"url",{value:url});return r};
 await test("HTTP transport固定URL・認証cookieなし・Google出力redirect許可",async()=>{let count=0;const send=createGasTransport({apiUrl:config.apiUrl,fetcher:async(url,options)=>{count++;assert.equal(url,config.apiUrl);assert.equal(options.method,"POST");assert.equal(options.credentials,"omit");assert.equal(options.referrerPolicy,"no-referrer");assert.equal(options.cache,"no-store");assert.equal(options.headers["Content-Type"],"text/plain;charset=UTF-8");assert.equal(options.body,"{}");return response("https://script.googleusercontent.com/macros/echo?fixture=1")}});assert.equal(await send("{}"),"{}");assert.equal(count,1)});
 await test("外部redirect・HTML・過大応答・過大要求・通信失敗時に自動再送なし",async()=>{for(const r of [response("https://example.invalid/"),response(config.apiUrl,"<html>","text/html"),response(config.apiUrl,"{}","application/json",16777217)]){let n=0;const send=createGasTransport({apiUrl:config.apiUrl,fetcher:async()=>{n++;return r}});await assert.rejects(()=>send("{}"));assert.equal(n,1)}let n=0;const send=createGasTransport({apiUrl:config.apiUrl,fetcher:async()=>{n++;throw Error("network")}});await assert.rejects(()=>send("a".repeat(524289)));assert.equal(n,0);await assert.rejects(()=>send("{}"));assert.equal(n,1)});
+await test("通常URLのqueryは認証応答ではない",()=>{assert.equal(isGoogleCallback("?v=2"),false);assert.equal(isGoogleCallback(""),false);assert.equal(isGoogleCallback("?state=a&code=b"),true);assert.equal(isGoogleCallback("?error=access_denied"),true)});
+await test("別タブの認証継続・state照合・期限切れ拒否・一度だけ消費",async()=>{
+ const make=()=>{const m=new Map();return {m,setItem:(k,v)=>m.set(k,v),getItem:k=>m.get(k)??null,removeItem:k=>m.delete(k)}};
+ const backup=make(),a=make(),b=make(),state=random(),nonce=random(),session=random();let clock=now,logins=0;
+ const client={async call(action){if(action==="session.challenge")return {ok:true,data:{state,nonce,clientId:config.clientId,redirectUri:REDIRECT,expiresAt:clock+300}};logins++;return {ok:true,data:{session,expiresAt:clock+28800,user:{userId:"fixture-admin",role:"admin"}}}}};
+ const flow=storage=>createGoogleFlow({config,client,storage,continuityStorage:backup,random,digest:async s=>hash(s),now:()=>clock});
+ assert.equal((await flow(a).begin()).ok,true);assert.equal(backup.m.size,1);
+ assert.equal((await flow(b).complete("?code=c&state="+random())).ok,false);assert.equal(logins,0);
+ assert.equal((await flow(b).complete("?code=c&state="+state)).ok,true);assert.equal(backup.m.size,0);assert.equal(logins,1);
+ assert.equal((await flow(b).complete("?code=c&state="+state)).ok,false);assert.equal(logins,1);
+ await flow(a).begin();clock+=301;assert.equal((await flow(b).complete("?code=c&state="+state)).ok,false);assert.equal(backup.m.size,0);assert.equal(logins,1);
+});
 console.table(rows);if(rows.some(x=>!x.ok))process.exitCode=1;
