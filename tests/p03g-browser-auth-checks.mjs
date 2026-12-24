@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {createHash,randomBytes} from "node:crypto";
 import {readFileSync} from "node:fs";
-import {REDIRECT,validGoogleConfig,createGasTransport,createGoogleFlow,isGoogleCallback} from "../src/app/google-connected-auth.mjs";
+import {REDIRECT,validGoogleConfig,createGasTransport,createGoogleFlow,isGoogleCallback,createTabSession,sessionRejected} from "../src/app/google-connected-auth.mjs";
 import {config as disabled} from "../src/app/connected-google-config.mjs";
 const config={enabled:true,clientId:"1234-fixture.apps.googleusercontent.com",apiUrl:"https://script.google.com/macros/s/fixture/exec"},now=1700000000,hash=s=>createHash("sha256").update(s).digest("base64url"),random=()=>randomBytes(32).toString("base64url");
 function setup(){
@@ -32,5 +32,15 @@ await test("別タブの認証継続・state照合・期限切れ拒否・一度
  assert.equal((await flow(b).complete("?code=c&state="+state)).ok,true);assert.equal(backup.m.size,0);assert.equal(logins,1);
  assert.equal((await flow(b).complete("?code=c&state="+state)).ok,false);assert.equal(logins,1);
  await flow(a).begin();clock+=301;assert.equal((await flow(b).complete("?code=c&state="+state)).ok,false);assert.equal(backup.m.size,0);assert.equal(logins,1);
+});
+await test("同じタブの更新で有効なsessionを再取得・期限切れと設定不一致とログアウトで消去",()=>{
+ const entries=new Map(),storage={setItem:(k,v)=>entries.set(k,v),getItem:k=>entries.get(k)??null,removeItem:k=>entries.delete(k)};let t=now;const create=(c=config)=>createTabSession({config:c,storage,now:()=>t}),session=random();
+ assert.equal(create().read(),null);assert.equal(create().save({session,expiresAt:t+300}),true);assert.equal(create().read().session,session);
+ assert.equal(create().read().expiresAt,t+300);assert.equal(create().read().clientId,config.clientId);
+ assert.equal(create({...config,apiUrl:config.apiUrl.replace("fixture","other")}).read(),null);assert.equal(entries.size,0);
+ create().save({session,expiresAt:t+300});t+=301;assert.equal(create().read(),null);assert.equal(entries.size,0);
+ create().save({session,expiresAt:t+300});create().clear();assert.equal(create().read(),null);
+ for(const code of ["BUSY","OUTCOME_UNKNOWN","MAINTENANCE","DISABLED"])assert.equal(sessionRejected({code}),false);
+ for(const code of ["SESSION_EXPIRED","UNAUTHENTICATED","FORBIDDEN"])assert.equal(sessionRejected({code}),true);
 });
 console.table(rows);if(rows.some(x=>!x.ok))process.exitCode=1;

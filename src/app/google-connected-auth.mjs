@@ -23,6 +23,16 @@ function createGasTransport({apiUrl,fetcher=fetch,timeoutMs=45000}){
   }finally{clearTimeout(timer)}
  };
 }
+// Same-tab reload continuity only. No token in localStorage, URLs or durable records.
+// The server still authorizes every request and enforces idle/absolute expiry.
+function createTabSession({config,storage,now=()=>Math.floor(Date.now()/1000)}){
+ const key=KEY+"-tab-session",valid=p=>p&&p.clientId===config.clientId&&p.apiUrl===config.apiUrl&&opaque(p.session)&&Number.isSafeInteger(p.expiresAt)&&p.expiresAt>now();
+ function clear(){try{storage?.removeItem(key)}catch{}}
+ function read(){try{const p=JSON.parse(storage?.getItem(key)||"null");if(valid(p))return p;clear();return null}catch{clear();return null}}
+ function save(p){const next={session:p.session,expiresAt:p.expiresAt,clientId:config.clientId,apiUrl:config.apiUrl};if(!valid(next))return false;try{storage?.setItem(key,JSON.stringify(next));return !!storage}catch{return false}}
+ return {read,save,clear}
+}
+function sessionRejected(r){return ["UNAUTHENTICATED","SESSION_EXPIRED","FORBIDDEN"].includes(r?.code)}
 function isGoogleCallback(search){const q=new URLSearchParams(search);return ["state","code","error"].some(k=>q.has(k))}
 function createGoogleFlow({config,client,storage,continuityStorage=null,random=()=>b64(crypto.getRandomValues(new Uint8Array(32))),digest=async s=>b64(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(s)))),now=()=>Math.floor(Date.now()/1000)}){
  if(!validGoogleConfig(config)||typeof client?.call!=="function"||!storage)throw Error("INVALID_CONFIG");
@@ -55,9 +65,9 @@ function createGoogleFlow({config,client,storage,continuityStorage=null,random=(
    const r=await client.call("session.login",{state,code,verifier:p.verifier},p.inlineView===true?{includeView:true,...(p.pagedHistory===true?{historyMode:"paged"}:{})}:{});if(!r.ok)return r;
    const d=r.data,u=d?.user;
    if(!opaque(d?.session)||!Number.isSafeInteger(d.expiresAt)||d.expiresAt<=t||!((u?.userId==="fixture-admin"&&u.role==="admin")||(u?.userId==="fixture-member"&&u.role==="member")))return no("INVALID_SESSION");
-   return {ok:true,session:d.session,user:{userId:u.userId,role:u.role},...(p.inlineView===true&&r.view?.actor===u.userId?{view:r.view}:{})};
+   return {ok:true,session:d.session,expiresAt:d.expiresAt,user:{userId:u.userId,role:u.role},...(p.inlineView===true&&r.view?.actor===u.userId?{view:r.view}:{})};
   }catch{return no("LOGIN_FAILED")}
  }
  return {begin,complete,clear};
 }
-export {REDIRECT,validGoogleConfig,createGasTransport,createGoogleFlow,isGoogleCallback};
+export {REDIRECT,validGoogleConfig,createGasTransport,createGoogleFlow,isGoogleCallback,createTabSession,sessionRejected};
