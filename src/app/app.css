@@ -194,3 +194,5 @@ body[data-confirming=true] #nyanz-activity{display:none}
 .record-favorite-mark{display:inline-block;color:#a47717;font-size:1em;line-height:1;vertical-align:baseline;margin-inline-start:.4em;white-space:nowrap}
 body[data-theme=dark] .record-favorite-mark{color:#f0c66b}
 @media(prefers-color-scheme:dark){body[data-theme=system] .record-favorite-mark{color:#f0c66b}}
+
+.solensia-options{grid-template-columns:minmax(0,1fr);max-width:148px;margin-top:6px}.solensia-options span{font-size:.9rem;min-height:40px;padding:4px 10px}.solensia-status{color:var(--accent);font-weight:600;font-size:.85rem;margin:4px 0 8px}
