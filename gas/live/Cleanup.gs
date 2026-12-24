@@ -16,7 +16,8 @@ function nyanzCleanImportedBodies_(d) {
   if(!plan.records)return {ok:true,code:"ALREADY_CLEAN",data:{records:0,removed:0,missing:0,generation}};
   const saved=j.commit(plan.snapshot,generation);if(!saved.ok)return saved;
   const checked=j.readCurrent({metadataOnly:true});if(!checked.ok)return checked;
-  if(checked.data.generation!==saved.data.generation||JSON.stringify(checked.data.snapshot)!==JSON.stringify(plan.snapshot)||JSON.stringify(checked.data.media)!==JSON.stringify(media))return no("READBACK_MISMATCH");
+  const sortedMedia=rows=>rows.slice().sort((a,b)=>a.id.localeCompare(b.id));
+  if(checked.data.generation!==saved.data.generation||JSON.stringify(checked.data.snapshot)!==JSON.stringify(plan.snapshot)||JSON.stringify(sortedMedia(checked.data.media))!==JSON.stringify(sortedMedia(media)))return no("READBACK_MISMATCH");
   return {ok:true,code:"BODY_CLEANED",data:{records:plan.records,removed:plan.removed,missing:plan.missing,generation:saved.data.generation}};
  }catch{return no("CLEANUP_FAILED")}
 }
