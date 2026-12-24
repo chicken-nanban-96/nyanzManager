@@ -125,6 +125,30 @@ function validateSnapshot(s,mediaIds=new Set()){
  function walk(x){if(!x||typeof x!=="object")return;if(Object.hasOwn(x,"attachmentId")&&!["sample-photo","sample-pdf","sample-video"].includes(x.attachmentId)&&!mediaIds.has(x.attachmentId))throw Error("MEDIA_NOT_CONNECTED");for(const v of Object.values(x))walk(v)}
  walk(s);return true;
 }
+// Canonical names come from record context, not the phone's filename. Current records take precedence over history and drafts.
+function originalNamePlan(snapshot,media,hash){
+ const byId=new Map(media.map(m=>[m.id,m])),names=new Map(),cats=new Map((snapshot.domain.shards.cat||[]).map(c=>[c.id,c.name]));
+ const types={visit:"診察記録",examination:"検査記録",concern:"気になること",note:"自由メモ",cat:"プロフィール",hospital:"病院",medicine:"薬",appointment:"通院予約",examinationPlan:"検査予定",membership:"会員",calendarEvent:"予定",template:"定型文",examinationType:"検査種類",appointmentPurpose:"診察目的",benefitUse:"特典"};
+ const clean=(x,fallback)=>Array.from(String(x||fallback).normalize("NFKC").replace(/[\x00-\x1f\x7f\\/:*?"<>|]+/g,"-").replace(/\s+/g," ").trim()).slice(0,36).join("")||fallback;
+ const day=x=>typeof x==="string"&&/^\d{4}-\d{2}-\d{2}(?:T|$)/.test(x)?x.slice(0,10):null;
+ function date(r){return day(r.date?.value??r.date??r.scheduled?.date??r.eventDate??r.plannedDate?.value??r.usedDate??r.joinedDate?.value??r.occurredAt)||(r.importSource?"日付不明":day(r.createdAt)||"日付不明")}
+ const catNames=ids=>ids.length?clean([...new Set(ids.map(id=>cats.get(id)||"猫不明"))].join("・"),"猫不明"):"対象なし";
+ function collect(value,out){if(!value||typeof value!=="object")return;if(typeof value.attachmentId==="string"){out.push(value.attachmentId);return}for(const v of Object.values(value))collect(v,out)}
+ function add(value,r,ids,label,when){
+  const found=[];collect(value,found);const counts=new Map();for(const key of found){const m=byId.get(key);if(!m)continue;const kind=m.mime==="application/pdf"?"PDF":m.mime.startsWith("image/")?"画像":m.mime.startsWith("video/")?"動画":m.mime.startsWith("audio/")?"音声":"資料",n=(counts.get(kind)||0)+1;counts.set(kind,n);if(names.has(key))continue;const suffix=hash(key).slice(0,12),detail=r.type==="note"||r.type==="concern"?clean(r.title,"無題"):"";names.set(key,[when||date(r),catNames(ids),clean(label||types[r.type],"資料"),detail,kind+String(n).padStart(2,"0")].filter(Boolean).join("_")+"__"+suffix+"."+m.ext)}
+ }
+ function record(r){if(!r||!r.type)return;const ids=r.type==="cat"?[r.id]:r.cats?r.cats.map(c=>c.catId):r.catId?[r.catId]:r.scope?.mode==="all"?[...cats.keys()]:r.scope?.catIds||[];
+  if(r.type==="visit"){for(const c of r.cats||[])add(c.attachments||[],r,[c.catId],"診察記録");add(r.commonAttachments||[],r,ids,"診察記録_共通");return}
+  add(r.attachments||[],r,ids);add(r.photos||[],r,ids,"プロフィール写真");add(r.lineAttachments||[],r,ids,"LINE資料");for(const e of r.entries||[])add(e.attachments||[],r,ids,"気になること_経過",day(e.occurredAt)||day(e.createdAt));
+  // Unusual attachment-bearing fields still retain a meaningful record association.
+  add(r,r,ids);
+ }
+ const records=[...Object.values(snapshot.domain.shards),...Object.values(snapshot.medical.records),...Object.values(snapshot.notes.records)].flat().filter(r=>r&&r.type);
+ records.sort((a,b)=>Number(!!a.deletedAt)-Number(!!b.deletedAt)||String(a.createdAt||"").localeCompare(String(b.createdAt||""))||a.id.localeCompare(b.id));for(const r of records)record(r);
+ for(const group of [snapshot.domain,snapshot.medical,snapshot.notes])for(const h of group.history||[]){record(h.after);record(h.before)}
+ for(const m of media)if(!names.has(m.id))names.set(m.id,"日付不明_関連資料_"+(m.mime==="application/pdf"?"PDF":m.mime.startsWith("image/")?"画像":m.mime.startsWith("video/")?"動画":"資料")+"__"+hash(m.id).slice(0,12)+"."+m.ext);
+ return names
+}
 function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedia=()=>null,detectMedia=()=>null,maxBytes=2*1024*1024,chunkBytes=256*1024,reuseParts=false,compact=false,deferMedia=false,maxCommittedBytes=24*1024*1024,maxCommittedCount=100,maxOriginalBytes=12*1024*1024}){
  if(mode!=="SYNTHETIC_ONLY")throw Error("DISABLED");
  const ok=data=>({ok:true,data}),no=code=>({ok:false,code}),kinds=[...Object.keys(groups),"notifications"],emptyDrafts=()=>({generation:0,owners:{"fixture-admin":{},"fixture-member":{}}});
@@ -190,7 +214,7 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
   validateSnapshot(s,seen);if(!metadataOnly&&mediaIndex.reduce((n,x)=>n+x.size,0)>fullReadLimit)throw Error("SIZE_LIMIT");const media=mediaIndex.map(metadataOnly?mediaMetadata:readMedia);return {generation:h.generation,snapshot:s,media,mediaIndex,parts,segmentedParts,manifestRef:h.manifest,mediaIndexSegments:m.schemaVersion===6?m.mediaIndex.segments:[]};
  }
  function locked(fn){try{return backend.withLock(fn)}catch(e){return no(code(e))}}
- function publish(s,generation,old=null,lookup=resolveMedia){const media=collect(s,old?.mediaIndex||[],lookup).map(x=>x.existing||putMedia(x.m,x.meta));return publishIndex(s,generation,old,media)}
+ function publish(s,generation,old=null,lookup=resolveMedia){const media=collect(s,old?.mediaIndex||[],lookup).map(x=>x.existing||putMedia(x.m,x.meta));const result=publishIndex(s,generation,old,media);if(result.ok&&typeof backend.renameOriginal==="function"){try{const names=originalNamePlan(s,media,hash),previous=new Set((old?.mediaIndex||[]).map(m=>m.id));for(const m of media)if(m.raw&&!previous.has(m.id))backend.renameOriginal(m.raw,m,names.get(m.id))}catch{} /* owner sweep repairs any transient naming failure without replaying a record save */}return result}
  function publishIndex(s,generation,old,media){let manifest;
   // Keep one small immutable JSON snapshot per generation; originals remain separate.
   // Above the existing per-blob limit, retain the independently validated shard format.
@@ -275,6 +299,8 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
   for(const r of refs){checkRef(r);const old=byKey.get(r.key);if(old&&JSON.stringify(old)!==JSON.stringify(r))throw Error("INTEGRITY_ERROR");byKey.set(r.key,r)}
   return ok({generation:s.generation,refs:[...byKey.values()]});
  })}
+ function readOriginalThumbnail(id,expectedGeneration){return locked(()=>{const s=load(true);if(s.generation!==expectedGeneration)return no("STALE_GENERATION");const m=s.mediaIndex.find(x=>x.id===id);if(!m)return no("NOT_FOUND");if(!m.raw||typeof backend.getOriginalThumbnail!=="function")return no("THUMBNAIL_NOT_FOUND");const bytes=backend.getOriginalThumbnail(rawRef(m.raw,m),m);if(!(bytes instanceof Uint8Array)||!bytes.length||bytes.length>128*1024)return no("THUMBNAIL_NOT_FOUND");const t=detectMedia(bytes);if(!t||!["image/jpeg","image/png"].includes(t.mime))return no("THUMBNAIL_NOT_FOUND");return ok({bytes,mime:t.mime})})}
+ function renameOriginals({offset=0,limit=12}={}){return locked(()=>{if(!gen(offset)||!gen(limit)||limit<1||limit>50||typeof backend.renameOriginal!=="function")return no("NOT_IMPLEMENTED");const s=load(true),rows=s.mediaIndex.filter(m=>m.raw).slice().sort((a,b)=>a.id.localeCompare(b.id)),names=originalNamePlan(s.snapshot,rows,hash);let renamed=0;const page=rows.slice(offset,offset+limit);for(const m of page)if(backend.renameOriginal(m.raw,m,names.get(m.id)))renamed++;return ok({generation:s.generation,progress:Math.min(rows.length,offset+page.length),total:rows.length,renamed,complete:offset+page.length>=rows.length})})}
  function readOriginal(id,expectedGeneration){return locked(()=>{const s=load(true);if(s.generation!==expectedGeneration)return no("STALE_GENERATION");const m=s.mediaIndex.find(x=>x.id===id);return m?ok(readMedia(m)):no("NOT_FOUND")})}
  // Each range is verified by its immutable, hash-checked piece reference.
  // Complete-original SHA-256 is separately checked by the recipient; full
@@ -288,10 +314,10 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
  })}
  // Called only with trusted model-generated state, not a client-supplied snapshot.
  function commit(s,expectedGeneration,lookup=resolveMedia){return locked(()=>{const old=load(deferMedia);if(!gen(expectedGeneration)||old.generation!==expectedGeneration)return no("STALE_GENERATION");if(old.snapshot.drafts&&!s.drafts)s={...s,drafts:old.snapshot.drafts};if(s.drafts&&s.drafts.generation<(old.snapshot.drafts||emptyDrafts()).generation)return no("STALE_GENERATION");for(const k of kinds)if(s[k].generation<old.snapshot[k].generation)return no("STALE_GENERATION");if(JSON.stringify(s)===JSON.stringify(old.snapshot))return ok({generation:old.generation});return publish(s,old.generation+1,old,lookup)})}
- return {initialize,initializeStep,readCurrent,referenceInventory,readOriginal,readOriginalRange,commit,mediaLimits:Object.freeze({maxFile,maxCommittedBytes:maxTotal,maxCommittedCount:maxCount,fullReadLimit,...(native?{nativeOriginals:true}:{})})};
+ return {initialize,initializeStep,readCurrent,referenceInventory,readOriginal,readOriginalRange,readOriginalThumbnail,renameOriginals,commit,mediaLimits:Object.freeze({maxFile,maxCommittedBytes:maxTotal,maxCommittedCount:maxCount,fullReadLimit,...(native?{nativeOriginals:true}:{})})};
 }
 
-return {validateSnapshot,createSnapshotJournal};
+return {validateSnapshot,createSnapshotJournal,originalNamePlan};
 })();
 
 // src/p03e/command-gateway.mjs
@@ -441,7 +467,8 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
       if(!exact(p,put?["id","hex"]:["id"]))return no("VALIDATION_ERROR");
       const original=allowed(p.id)?committed.get(p.id):null;
       if(!original)return no("NOT_FOUND");
-      if(!original.mime.startsWith("image/"))return no("MEDIA_TYPE");
+      if(!original.mime.startsWith("image/")&&original.mime!=="application/pdf"&&!original.mime.startsWith("video/"))return no("MEDIA_TYPE");
+      if(put&&!original.mime.startsWith("image/"))return no("MEDIA_TYPE");
       if(!thumbnailStore||!original.sha256)return no("NOT_IMPLEMENTED");
       const validHex=v=>typeof v==="string"&&v.length>=12&&v.length<=98304&&v.length%2===0&&/^[a-f0-9]+$/.test(v);
       const jpeg=v=>{if(!validHex(v))return false;const b=new Uint8Array(v.length/2);for(let i=0;i<b.length;i++)b[i]=parseInt(v.slice(i*2,i*2+2),16);return detectMedia(b)?.mime==="image/jpeg"};
@@ -453,6 +480,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
        };
        let v=parse(thumbnailStore.read(key));
        if(!v&&put){if(!jpeg(p.hex))return no("MEDIA_TYPE");const proposed={schema:1,originalId:original.id,originalSha:original.sha256,hex:p.hex,sha256:thumbnailStore.hash(p.hex)};v=parse(thumbnailStore.write(key,JSON.stringify(proposed)))}
+       if(!v&&!put&&typeof journal.readOriginalThumbnail==="function"){const z=journal.readOriginalThumbnail(original.id,generation);if(z.ok){const h=hex(z.data.bytes);return ok({id:original.id,mime:z.data.mime,hex:h,sha256:thumbnailStore.hash(h)})}if(!["THUMBNAIL_NOT_FOUND","NOT_IMPLEMENTED"].includes(z.code))return z}
        if(!v)return no("THUMBNAIL_NOT_FOUND");
        return ok({id:original.id,mime:"image/jpeg",hex:v.hex,sha256:v.sha256});
       }catch(e){return no(e.message==="NOT_IMPLEMENTED"?"NOT_IMPLEMENTED":"THUMBNAIL_UNAVAILABLE")}
@@ -1829,6 +1857,8 @@ function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,n
  const backend={
   withLock(fn){requireRequest();if(journalHeld)throw Error("BUSY");journalHeld=true;try{return fn()}finally{journalHeld=false}},
   ...(typeof port.putOriginal==="function"&&typeof port.getOriginal==="function"?{putOriginal(m,b){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return port.putOriginal(m,b)},getOriginal(r,m){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return port.getOriginal(r,m)}}:{}),
+  ...(typeof port.getOriginalThumbnail==="function"?{getOriginalThumbnail(r,m){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return port.getOriginalThumbnail(r,m)}}:{}),
+  ...(typeof port.renameOriginal==="function"?{renameOriginal(r,m,n){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return port.renameOriginal(r,m,n)}}:{}),
   putBlob(v){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return port.putBlob(v)},
   // Immutable JSON blobs: reuse only within the same physical lock. Every request starts cold.
   // New writes still require an actual Drive read-back; never cache an unverified put.
@@ -2237,8 +2267,9 @@ function createDrivePort({properties,drive,lock,uuid,byteSize,ownerEmail,rootId,
   requireLock();if(!Number.isSafeInteger(limit)||limit<1||limit>2000||typeof drive.inventory!=="function")throw Error("NOT_IMPLEMENTED");return drive.inventory(root.id,limit);
  }
  // Raw originals are immutable private Drive files; JSON contains references only.
+ function validNamedOriginal(name,ext){return typeof name==="string"&&name.length<=180&&!/[\x00-\x1f\x7f\\/:*?"<>|]/.test(name)&&/__[a-f0-9]{12}\.[a-z0-9]{1,8}$/.test(name)&&name.endsWith("."+ext)}
  function originalFile(f,key,m){
-  if(!privateOwned(f)||f.trashed||f.id!==key||!Array.isArray(f.parents)||f.parents.length!==1||f.parents[0]!==root.id||f.mimeType!==m.mime||f.bytes!==m.size||typeof f.name!=="string"||!f.name.startsWith(filePrefix+"raw-")||!f.name.endsWith("."+m.ext)||!validId(f.name.slice((filePrefix+"raw-").length,-m.ext.length-1)))throw Error("INTEGRITY_ERROR");
+  if(!privateOwned(f)||f.trashed||f.id!==key||!Array.isArray(f.parents)||f.parents.length!==1||f.parents[0]!==root.id||f.mimeType!==m.mime||f.bytes!==m.size||typeof f.name!=="string"||!f.name.endsWith("."+m.ext)||!(f.name.startsWith(filePrefix+"raw-")&&validId(f.name.slice((filePrefix+"raw-").length,-m.ext.length-1))||validNamedOriginal(f.name,m.ext)))throw Error("INTEGRITY_ERROR");
   return f
  }
  function putOriginal(m,bytes){
@@ -2252,8 +2283,10 @@ function createDrivePort({properties,drive,lock,uuid,byteSize,ownerEmail,rootId,
   originalFile(createdMeta.get(ref.key)||drive.file(ref.key),ref.key,m);
   const bytes=drive.readBinary(ref.key);if(!(bytes instanceof Uint8Array)||bytes.length!==m.size)throw Error("INTEGRITY_ERROR");return bytes
  }
+ function getOriginalThumbnail(ref,m){requireLock();if(!ref||!validId(ref.key)||ref.bytes!==m.size||ref.sha256!==m.sha256)throw Error("INTEGRITY_ERROR");originalFile(drive.file(ref.key),ref.key,m);if(typeof drive.readThumbnail!=="function")return null;return drive.readThumbnail(ref.key)}
+ function renameOriginal(ref,m,name){requireLock();if(!ref||!validId(ref.key)||ref.bytes!==m.size||ref.sha256!==m.sha256||!validNamedOriginal(name,m.ext))throw Error("INTEGRITY_ERROR");const before=originalFile(drive.file(ref.key),ref.key,m);if(before.name===name)return false;if(typeof drive.renameBinary!=="function")throw Error("NOT_IMPLEMENTED");drive.renameBinary(ref.key,name);const after=originalFile(drive.file(ref.key),ref.key,m);if(after.name!==name)throw Error("WRITE_FAILED");return true}
  if(nativeOriginals&&[drive.createBinary,drive.readBinary].some(f=>typeof f!=="function"))throw Error("INVALID_CONFIG");
- return {withLock,putBlob,getBlob,readHead,writeHead,readAuth,writeAuth,readStageHead,writeStageHead,readDerived,writeDerived,inventory,...(nativeOriginals?{putOriginal,getOriginal}:{})};
+ return {withLock,putBlob,getBlob,readHead,writeHead,readAuth,writeAuth,readStageHead,writeStageHead,readDerived,writeDerived,inventory,...(nativeOriginals?{putOriginal,getOriginal,getOriginalThumbnail,...(typeof drive.renameBinary==="function"?{renameOriginal}:{})}:{})};
 }
 
 // GAS binding. Run only in a NEW manually configured test project. No doGet/doPost.
@@ -2279,6 +2312,8 @@ function p03fGasDependencies_(){
  createJson:(id,name,text)=>{const x=folder(id).createFile(Utilities.newBlob(text,"application/json",name)),m=fileMeta(x);handles.set(m.id,x);return m},
  createBinary:(id,name,mime,bytes)=>{const signed=new Int8Array(bytes.buffer,bytes.byteOffset,bytes.byteLength),x=folder(id).createFile(Utilities.newBlob(Array.from(signed),mime,name)),m=fileMeta(x);handles.set(m.id,x);return m},
  readBinary:id=>new Uint8Array(file(id).getBlob().getBytes()),
+ readThumbnail:id=>{const blob=file(id).getThumbnail();if(!blob)return null;const bytes=new Uint8Array(blob.getBytes());return bytes.length<=128*1024?bytes:null},
+ renameBinary:(id,name)=>{file(id).setName(name)},
  readText:id=>file(id).getBlob().getDataAsString("UTF-8")
  }};
 }

@@ -143,7 +143,8 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
       if(!exact(p,put?["id","hex"]:["id"]))return no("VALIDATION_ERROR");
       const original=allowed(p.id)?committed.get(p.id):null;
       if(!original)return no("NOT_FOUND");
-      if(!original.mime.startsWith("image/"))return no("MEDIA_TYPE");
+      if(!original.mime.startsWith("image/")&&original.mime!=="application/pdf"&&!original.mime.startsWith("video/"))return no("MEDIA_TYPE");
+      if(put&&!original.mime.startsWith("image/"))return no("MEDIA_TYPE");
       if(!thumbnailStore||!original.sha256)return no("NOT_IMPLEMENTED");
       const validHex=v=>typeof v==="string"&&v.length>=12&&v.length<=98304&&v.length%2===0&&/^[a-f0-9]+$/.test(v);
       const jpeg=v=>{if(!validHex(v))return false;const b=new Uint8Array(v.length/2);for(let i=0;i<b.length;i++)b[i]=parseInt(v.slice(i*2,i*2+2),16);return detectMedia(b)?.mime==="image/jpeg"};
@@ -155,6 +156,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
        };
        let v=parse(thumbnailStore.read(key));
        if(!v&&put){if(!jpeg(p.hex))return no("MEDIA_TYPE");const proposed={schema:1,originalId:original.id,originalSha:original.sha256,hex:p.hex,sha256:thumbnailStore.hash(p.hex)};v=parse(thumbnailStore.write(key,JSON.stringify(proposed)))}
+       if(!v&&!put&&typeof journal.readOriginalThumbnail==="function"){const z=journal.readOriginalThumbnail(original.id,generation);if(z.ok){const h=hex(z.data.bytes);return ok({id:original.id,mime:z.data.mime,hex:h,sha256:thumbnailStore.hash(h)})}if(!["THUMBNAIL_NOT_FOUND","NOT_IMPLEMENTED"].includes(z.code))return z}
        if(!v)return no("THUMBNAIL_NOT_FOUND");
        return ok({id:original.id,mime:"image/jpeg",hex:v.hex,sha256:v.sha256});
       }catch(e){return no(e.message==="NOT_IMPLEMENTED"?"NOT_IMPLEMENTED":"THUMBNAIL_UNAVAILABLE")}

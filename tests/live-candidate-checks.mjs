@@ -53,6 +53,7 @@ d.fetch=(url,opts)=>{
 };
 d.nativeOriginals=true;d.binaryTransfer={decode:s=>new Uint8Array(Buffer.from(s,"base64")),encode:b=>Buffer.from(b).toString("base64")};
 d.drive.createBinary=(parent,name,mime,bytes)=>{assert.ok(held);const id=randomUUID(),m={...meta(id,name),parents:[parent],mimeType:mime,bytes:bytes.length};files.set(id,{meta:m,binary:new Uint8Array(bytes)});return m};d.drive.readBinary=id=>new Uint8Array(files.get(id).binary);
+d.drive.renameBinary=(id,name)=>{assert.ok(held);files.get(id).meta.name=name};d.drive.readThumbnail=id=>files.get(id)?.binary?Uint8Array.from([255,216,255,0,255,217]):null;
 d.drive.filesByName=(id,name)=>[...files.values()].filter(x=>x.meta.parents.includes(id)&&x.meta.name===name).map(x=>x.meta);
 props.set("P03L_HTTP_ENABLE","LIVE_PRIVATE");
 const call=(action,payload={},auth)=>JSON.parse(request(d,{postData:{type:"text/plain",contents:JSON.stringify({apiVersion:1,requestId:randomUUID(),action,payload,...(auth?{auth}:{})})}}));
@@ -92,6 +93,7 @@ const n=call("media.upload",nativePayload,token);assert.equal(n.ok,true,n.code);
 assert.equal(call("media.readNative",{id:n.data.id},b.data.session).ok,false);
 const nc=call("record.create",{operationId:"native-hospital",type:"hospital",fields:{name:"native-original-hospital",isPrimary:false,primaryDoctorName:"",memo:{value:{editorSchemaVersion:1,doc:{type:"doc",content:[{type:"paragraph",content:[{type:"attachment",attrs:{useId:"native-use"}}]}]}},attachments:[{id:"native-use",attachmentId:n.data.id,placement:"inline",displayMode:"card",previewSize:"medium"}]}}},token);assert.equal(nc.ok,true,nc.code);
 assert.equal([...files.values()].filter(f=>f.binary).length,beforeRaw+1,"formal save must reuse original");
+const nativeStored=[...files.values()].find(f=>f.binary?.length===1024*1024);assert.match(nativeStored.meta.name,/病院.*画像01__[a-f0-9]{12}\.jpg$/);const nt=call("media.thumbnail.get",{id:n.data.id},b.data.session);assert.equal(nt.ok,true,nt.code);assert.equal(nt.data.hex,"ffd8ff00ffd9");assert.equal(call("media.thumbnail.get",{id:n.data.id}).ok,false);
 const nr=call("media.readNative",{id:n.data.id},b.data.session);assert.equal(nr.ok,true,nr.code);assert.equal(nr.data.sha256,nativePayload.sha256);assert.equal(nr.data.base64,nativePayload.base64);assert.equal(call("media.readNative",{id:n.data.id}).ok,false);
 for(const mib of [5,10,21]){
  const bytes=new Uint8Array(mib*1024*1024);bytes.set([255,216,255]);bytes.set([255,217],bytes.length-2);

@@ -121,3 +121,17 @@ function installNyanzLiveMaintenance(){
   return {ok:true,code:"MAINTENANCE_INSTALLED"};
  }catch{return {ok:false,code:"MAINTENANCE_SETUP_FAILED"}}
 }
+
+// Rename only the current manifest's verified native originals. Progress is separate from seed/import.
+function tickNyanzOriginalNames(){
+ const d=p03gLiveDeps_(),p=d.properties;let result;
+ try{if(p.get("P03L_INIT")!=="COMPLETE")return {ok:false,code:"NOT_READY"};
+  const port=createDrivePort(d),j=createP03gJournal_({mode:"LIVE_PRIVATE",backend:port,hash:d.hash,hashBytes:d.hashBytes,byteSize:d.byteSize,detectMedia:p03gDetectMedia_,compact:true,reuseParts:true,deferMedia:true,...p03gCapacityProfile_(p)});
+  const before=Number(p.get("P03L_NAME_OFFSET")||0),last=p.get("P03L_NAME_GENERATION"),current=j.readCurrent({metadataOnly:true});if(!current.ok)result=current;else{
+   const offset=last===String(current.data.generation)&&Number.isSafeInteger(before)&&before>=0?before:0;
+   result=j.renameOriginals({offset,limit:12});if(result.ok){p.set("P03L_NAME_GENERATION",String(result.data.generation));p.set("P03L_NAME_OFFSET",String(result.data.complete?0:result.data.progress));}
+  }
+ }catch{result={ok:false,code:"NAME_REVIEW_REQUIRED"}}
+ console.log(JSON.stringify(result));if(result?.ok&&result.data?.complete||!result?.ok&&result?.code!=="BUSY")for(const t of ScriptApp.getProjectTriggers())if(t.getHandlerFunction()==="tickNyanzOriginalNames")ScriptApp.deleteTrigger(t);return result
+}
+function startNyanzOriginalNames(){for(const t of ScriptApp.getProjectTriggers())if(t.getHandlerFunction()==="tickNyanzOriginalNames")ScriptApp.deleteTrigger(t);ScriptApp.newTrigger("tickNyanzOriginalNames").timeBased().everyMinutes(5).create();console.log("原本ファイル名の整理を予約しました");return {ok:true,code:"NAME_JOB_SCHEDULED"}}
