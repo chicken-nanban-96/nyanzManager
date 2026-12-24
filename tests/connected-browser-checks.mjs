@@ -75,14 +75,22 @@ try{
  await test("変更ありの戻るは確認・拒否時保持・承認時破棄",async()=>{
   await c.click('[data-action="go"][data-value="add"]');await c.click('[data-action="new"][data-value="note"]');
   await c.set('#edit-form [name="title"]',"架空破棄試験");await c.set('[data-rich="body"] textarea',"未保存の入力");
-  await c.evaluate("window.__confirmCount=0;window.confirm=()=>{window.__confirmCount++;return false}");
-  await c.click('[data-action="back"]');await c.ready("!!document.querySelector('#edit-form')&&!document.querySelector('#view').inert");
+  await c.click('[data-action="back"]');await c.click('[data-trash-cancel]');await c.ready("!!document.querySelector('#edit-form')&&!document.querySelector('#view').inert");
   assert.equal(await c.evaluate("document.querySelector('#edit-form [name=title]').value"),"架空破棄試験");
-  assert.equal(await c.evaluate("window.__confirmCount"),1);
-  await c.evaluate("window.confirm=()=>{window.__confirmCount++;return true}");
-  await c.click('[data-action="back"]');await c.ready("!document.querySelector('#edit-form')&&!document.querySelector('#view').inert");
-  assert.equal(await c.evaluate("window.__confirmCount"),2);
-  await c.click('[data-action="new"][data-value="note"]');await c.click('[data-action="back"]');await c.ready("!document.querySelector('#edit-form')&&!document.querySelector('#view').inert");assert.equal(await c.evaluate("window.__confirmCount"),2);
+  await c.click('[data-action="back"]');await c.click('[data-trash-confirm]');await c.ready("!document.querySelector('#edit-form')&&!document.querySelector('#view').inert");
+  await c.click('[data-action="new"][data-value="note"]');await c.click('[data-action="back"]');await c.ready("!document.querySelector('#edit-form')&&!document.querySelector('#view').inert");
+ });
+ await test("ブラウザの戻るで入力破棄を選べる・キャンセル後の履歴を保持",async()=>{
+  await c.click('[data-action="new"][data-value="note"]');await c.set('#edit-form [name="title"]',"架空スワイプ入力");await c.set('[data-rich=body] textarea',"途中の本文");
+  const depth=await c.evaluate("history.state.depth");
+  await c.evaluate("history.back();true");await c.ready("!!document.querySelector('dialog.trash-confirm[open]')");
+  await c.click('[data-trash-cancel]');await c.ready("history.state.depth==="+depth+"&&!document.querySelector('dialog.trash-confirm[open]')");
+  assert.equal(await c.evaluate("document.querySelector('[data-rich=body] textarea').value"),"途中の本文");
+  await c.evaluate("history.back();true");await c.ready("!!document.querySelector('dialog.trash-confirm[open]')");await c.click('[data-trash-confirm]');
+  await c.ready("!document.querySelector('#edit-form')&&history.state.depth==="+(depth-1));
+  await c.click('[data-action="new"][data-value="note"]');await c.ready("!!document.querySelector('#edit-form')");assert.equal(await c.evaluate("document.querySelector('[data-rich=body] textarea').value"),"");
+  await c.click('[data-action="back"]');await c.ready("!document.querySelector('#edit-form')");
+  assert.deepEqual(c.errors,[]);
  });
  await test("新規気になることにタグを簡易追加・入力を維持し同時保存",async()=>{
   await c.click('[data-action="go"][data-value="add"]');await c.click('[data-action="new"][data-value="concern"]');
