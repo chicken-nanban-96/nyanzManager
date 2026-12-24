@@ -181,3 +181,11 @@ body[data-live-ui=true] .environment{display:none}
 .trash-confirm .toolbar{justify-content:flex-end}
 body[data-confirming=true] #nyanz-activity{display:none}
 #notice.trash-feedback-error button{display:block;margin-top:10px}
+
+/* Single title per record card and one divider only when a preview exists. */
+.record-list-card>.item{border-bottom:0;padding:4px 0;min-height:44px}
+.record-list-card>.item strong{font-size:1rem}
+.record-list-preview{border-top:1px solid var(--line);margin-top:10px;padding-top:10px}
+.record-list-snippet{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.record-list-attachment{margin:6px 0 0}
+.record-list-attachment:first-child{margin-top:0}
