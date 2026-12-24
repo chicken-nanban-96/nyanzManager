@@ -5,7 +5,7 @@ import {prepareBackupZip} from "./zip.mjs";
 const clone=x=>JSON.parse(JSON.stringify(x)),plain=x=>!!x&&typeof x==="object"&&!Array.isArray(x),no=code=>({ok:false,code}),actorIds=["fixture-admin","fixture-member"];
 const readMethods=["list","get","ids","title","date","text","body","matches","filterRecords","medicalList","search","folderName","noteQuery","calendar","calendarPartial","catMaterials","allRecords","trash","partialPlans","exportCalendar","relations","compatible","planStatus","concernParts","concernExcerpt","historyFor","folderImpact","tagImpact","recordTags","tagAssignment","latest","remaining","benefitUses"];
 const ref=r=>({type:r.type,id:r.id}),revRef=r=>({...ref(r),revision:r.revision});
-function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onChange=()=>{},mediaOptions={},preferPagedHistory=false}){
+function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onChange=()=>{},mediaOptions={},preferPagedHistory=false,busyDelay=ms=>new Promise(resolve=>setTimeout(resolve,ms))}){
  if(!client||typeof client.call!=="function"||typeof uuid!=="function")throw Error("INVALID_CONFIG");
  let model=null,projection=null,phase="disconnected",lastCode=null,held=false,epoch=0,pending=null,draftRows=[],combinedView=true,inlineView=false,deltaView=false,wantPaged=preferPagedHistory===true;
  const state=()=>({phase,lastCode,generation:projection?.generation??null,actor:projection?.actor??null,historyMode:projection?.historyMode??"full",pending:pending?{action:pending.action,operationId:pending.payload.operationId??null}:null});
@@ -31,10 +31,24 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
   const call=async(a,p)=>{if(e!==epoch)return no("CANCELLED");const z=await client.call(a,p);if(e!==epoch)return no("CANCELLED");if(expired(z))disconnect();return z};
   try{return await fn(call)}catch{return no("OUTCOME_UNKNOWN")}finally{held=false}
  }
- let previewHeld=false;
+ let previewHeld=false,previewRequest=null;
+ // Reserve foreground access before awaiting the last already-issued thumbnail request.
+ // Do not wait for an entire thumbnail queue, and do not start another preview while held.
+ async function waitPreview(e){const p=previewRequest;if(p)try{await p}catch{}return e===epoch}
+ async function callBusy(action,payload,options,e,retry=true){
+  const delays=[600,1200,2400];let z;
+  for(let i=0;;i++){
+   if(e!==epoch)return no("CANCELLED");
+   z=await client.call(action,payload,options);
+   if(e!==epoch)return no("CANCELLED");
+   if(z.code!=="BUSY"||!retry||i>=delays.length)return z;
+   await busyDelay(delays[i]);
+  }
+ }
+
  async function previewRead(fn){
   if(previewHeld||held||phase!=="ready"||pending)return no("BUSY");previewHeld=true;const e=epoch;
-  const call=async(action,p)=>{if(!["media.info","media.read","media.readNative","media.thumbnail.get","media.thumbnail.put"].includes(action)||held||phase!=="ready"||pending||e!==epoch)return no("CANCELLED");const z=await client.call(action,p);if(e!==epoch||held||phase!=="ready"||pending)return no("CANCELLED");if(expired(z))disconnect();return z};
+  const call=async(action,p)=>{if(!["media.info","media.read","media.readNative","media.thumbnail.get","media.thumbnail.put"].includes(action)||held||phase!=="ready"||pending||e!==epoch)return no("CANCELLED");const request=Promise.resolve().then(()=>client.call(action,p));previewRequest=request;let z;try{z=await request}finally{if(previewRequest===request)previewRequest=null}if(e!==epoch||held||phase!=="ready"||pending)return no("CANCELLED");if(expired(z))disconnect();return z};
   try{return await fn(call)}catch{return no("OUTCOME_UNKNOWN")}finally{previewHeld=false}
  }
  const media=createConnectedMedia({run:auxiliary,previewRun:previewRead,uuid,...mediaOptions});
@@ -80,7 +94,7 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
   // Older deployments explicitly reject the option; retain their two-read fallback.
   for(let attempt=0;attempt<3;attempt++){
    const params=()=>({includeDrafts:true,...(wantPaged?{historyMode:"paged"}:{}),...(!forceFull&&deltaView&&projection&&model&&(projection.historyMode==="paged")===wantPaged?{knownGeneration:projection.generation}:{})});
-   let z=await client.call("view.load",combinedView?params():{});
+   let z=await callBusy("view.load",combinedView?params():{}, {},e);
    if(e!==epoch)return no("CANCELLED");
    if(combinedView&&wantPaged&&!z.ok&&z.code==="VALIDATION_ERROR"){wantPaged=false;z=await client.call("view.load",params());if(e!==epoch)return no("CANCELLED")}
    if(combinedView&&!z.ok&&z.code==="VALIDATION_ERROR"){combinedView=false;z=await client.call("view.load");if(e!==epoch)return no("CANCELLED")}
@@ -97,7 +111,7 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
  }
  async function refresh(initialView=null){
   if(held)return no("BUSY");held=true;const e=epoch;status("loading");
-  try{if(initialView!==null){const z=acceptInline(initialView);if(z.ok)return z}return await refreshInner(e)}finally{held=false}
+  try{if(!await waitPreview(e))return no("CANCELLED");if(initialView!==null){const z=acceptInline(initialView);if(z.ok)return z}return await refreshInner(e)}finally{held=false}
  }
  async function write(action,payload){
   if(held)return no("BUSY");
@@ -105,7 +119,10 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
   held=true;const e=epoch;status("saving");
   try{
    const trashWrite=["trash.delete","trash.restore","trash.purge"].includes(action);
-   const z=await client.call(action,payload,inlineView&&!trashWrite?{includeView:true,...(projection.historyMode==="paged"?{historyMode:"paged"}:{}),...(deltaView?{deltaBase:projection.generation}:{})}:{});if(e!==epoch)return no("CANCELLED");
+   if(!await waitPreview(e))return no("CANCELLED");
+   const options=inlineView&&!trashWrite?{includeView:true,...(projection.historyMode==="paged"?{historyMode:"paged"}:{}),...(deltaView?{deltaBase:projection.generation}:{})}:{};
+   // Only ledger-backed record writes retry a definitive BUSY, with identical payload/revision/operationId.
+   const z=await callBusy(action,payload,options,e,["record.create","record.update"].includes(action)&&typeof payload.operationId==="string");if(e!==epoch)return no("CANCELLED");
    if(expired(z)){disconnect();return z}
    if(z.code==="OUTCOME_UNKNOWN"){pending={action,payload:clone(payload)};status("unknown",z.code);return z}
    // Re-read on known success or conflict. A failed refresh never converts a
