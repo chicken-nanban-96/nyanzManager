@@ -151,3 +151,12 @@ body[data-live-ui=true] .environment{display:none}
  body :is(textarea,select,input:not([type=checkbox]):not([type=radio]):not([type=file]):not([type=hidden])){font-size:max(16px,1em)!important}
  body[data-body-font=large] textarea{font-size:max(19px,1em)!important}
 }
+
+/* Medicine names are the only card headings. */
+.medicine-title{padding:4px 0 8px;border:0;min-height:44px;font-size:1.05rem}
+.medicine-title strong{font-weight:700}
+.medicine-title>span{flex:1;min-width:0}
+.medicine-list .medicine-title{padding:10px 2px;border-bottom:1px solid var(--line)}
+.medicine-list .medicine-title:last-child{border-bottom:0}
+.medicine-body{padding-top:10px}
+.medicine-snippet{white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0}
