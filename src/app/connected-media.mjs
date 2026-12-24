@@ -50,7 +50,7 @@ function createConnectedMedia({run,previewRun=run,makeThumbnail=resizeImage,uuid
   return old;
  }
  async function load(id,runner=run){
-  const e=epoch;if(cache.has(id)&&known.has(id))return {ok:true,code:"OK",data:get(id)};
+  const e=epoch;
   return runner(async call=>{
    if(nativeOriginals){const r=await call("media.readNative",{id});if(!r.ok){if(["NOT_FOUND","FORBIDDEN"].includes(r.code))evict(id);return r}const {base64,...m}=r.data;if(m.id!==id||!Number.isSafeInteger(m.size)||m.size<1||m.size>max||typeof base64!=="string"||base64.length!==4*Math.ceil(m.size/3)||!/^[a-f0-9]{64}$/.test(m.sha256)||!globalThis.crypto?.subtle)return no("INVALID_MEDIA");let b;try{b=fromBase64(base64)}catch{return no("INVALID_MEDIA")}const t=detectMedia(b,m.mime),h=hex(new Uint8Array(await crypto.subtle.digest("SHA-256",b)));if(b.length!==m.size||!t||t.mime!==m.mime||t.ext!==m.ext||h!==m.sha256||e!==epoch)return no("INTEGRITY_ERROR");remember(m,b);published.add(id);return {ok:true,code:"OK",data:m}}
    const info=await call("media.info",{id});if(!info.ok){if(["NOT_FOUND","FORBIDDEN"].includes(info.code))evict(id);return info}
