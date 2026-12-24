@@ -128,3 +128,9 @@ body[data-live-ui=true] .environment{display:none}
 .shell-brand{width:32px;height:32px;flex:0 0 32px;border-radius:8px;object-fit:contain}
 .login-panel img{width:128px;height:128px;border-radius:25px}
 @media(max-width:340px){.shell-brand{width:26px;height:26px;flex-basis:26px}#header .shell-title{gap:4px}}
+
+/* Use exactly the same feature glyph in navigation and page headings. */
+.heading h1{min-width:0;overflow-wrap:anywhere}
+.heading .feature-heading{display:flex;align-items:center;gap:9px}
+.feature-heading .shell-icon{width:24px;height:24px;flex:0 0 24px;color:var(--accent)}
+.feature-heading span{min-width:0}
