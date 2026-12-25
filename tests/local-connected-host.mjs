@@ -9,7 +9,7 @@ const src=realpathSync(fileURLToPath(new URL("../src/",import.meta.url)));
 const hash=v=>createHash("sha256").update(v).digest("hex"),byteSize=v=>Buffer.byteLength(v,"utf8");
 const owner="fixture@example.invalid",rootId="local-fixture-root";
 const members=[{userId:"fixture-admin",role:"admin",state:"active",displayName:"架空管理者"},{userId:"fixture-member",role:"member",state:"active",displayName:"架空利用者"}];
-function createFixture(){
+function createFixture({recordOriented=false}={}){
  const blobs=new Map();let head=null,stage=null,held=false,auth={seq:0,challenges:[],members,sessions:[]};
  const clone=v=>JSON.parse(JSON.stringify(v)),guard=()=>{if(!held)throw Error("LOCK_REQUIRED")};
  const port={withLock(fn){if(held)throw Error("BUSY");held=true;try{return fn()}finally{held=false}},
@@ -18,8 +18,10 @@ function createFixture(){
   readStageHead(){guard();return clone(stage)},writeStageHead(v){guard();stage=clone(v)},
   readAuth(){guard();return clone(auth)},writeAuth(v){guard();auth=clone(v)}};
  const make=()=>createSyntheticServer({mode:"SYNTHETIC_ONLY",port,hash,hashBytes:hash,byteSize,uuid:randomUUID,now:Date.now,
+  recordOriented,compact:recordOriented,reuseParts:recordOriented,deltaViews:recordOriented,
   authEnv:{config:{},hash,equal:(a,b)=>typeof a==="string"&&typeof b==="string"&&a.length===b.length&&timingSafeEqual(Buffer.from(a),Buffer.from(b)),derive:()=>{throw Error("DISABLED")},exchange:()=>{throw Error("DISABLED")}}});
  if(!make().initializeFixtures().ok)throw Error("FIXTURE_INIT_FAILED");
+ if(recordOriented&&JSON.parse(blobs.get(head.manifest.key)).schemaVersion!==8)throw Error("RECORD_FIXTURE_SCHEMA_MISMATCH");
  function session(role){return port.withLock(()=>{const user=members.find(x=>x.role===role);if(!user)throw Error("INVALID_ROLE");const token=randomBytes(32).toString("base64url"),t=Math.floor(Date.now()/1000);
   auth.sessions=auth.sessions.filter(s=>s.expires>t&&s.last+1800>t);if(auth.sessions.length>=32)throw Error("SESSION_LIMIT");
   auth.sessions.push({userId:user.userId,tokenHash:hash(token),last:t,expires:t+1800});return {token,actor:user.userId}})}
@@ -30,8 +32,8 @@ const types={".mjs":"text/javascript; charset=utf-8",".js":"text/javascript; cha
 function reply(res,status,body,type="application/json; charset=utf-8"){res.writeHead(status,{"Content-Type":type,"Cache-Control":"no-store","Content-Security-Policy":csp,"X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer","Cross-Origin-Resource-Policy":"same-origin"});res.end(body)}
 const fail=(res,status,code)=>reply(res,status,JSON.stringify({ok:false,code}));
 async function body(req,limit){let size=0;const parts=[];for await(const chunk of req){size+=chunk.length;if(size>limit)throw Error("PAYLOAD_TOO_LARGE");parts.push(chunk)}return Buffer.concat(parts).toString("utf8")}
-async function startConnectedHost({port=0}={}){
- const fixture=createFixture();
+async function startConnectedHost({port=0,recordOriented=false}={}){
+ const fixture=createFixture({recordOriented});
  let origin;
  const server=createServer(async(req,res)=>{
   try{
