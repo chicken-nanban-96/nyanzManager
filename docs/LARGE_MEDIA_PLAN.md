@@ -1,0 +1,15 @@
+# Large attachment support (candidate, not deployed)
+
+Goal: remove application-defined attachment byte ceilings for all already supported media types, subject to Drive storage, provider and device limits. Do not simply raise the legacy profile. Current limits also exist in temporary staging, HTTP transport, journal validation, archive metadata, backup copying, ZIP export and browser memory. Existing production files and API behavior remain unchanged until the full path is verified.
+
+Implemented here: isolated Drive resumable transfer primitive and mock tests. It accepts arbitrary safe-integer file lengths, supports provider-confirmed offsets, recovers uncertain outcomes, verifies final ID/root/size/SHA256 and supports bounded range downloads. It does not itself authenticate users or check sharing permissions. No live route invokes this module.
+
+Remaining integration gates:
+- authenticated owner-side session state in private Firestore, stable pre-generated Drive ID, quotas/cleanup and per-actor access; do not expose tokens or session URI to browser or logs;
+- browser file slicing, incremental SHA256, progress and retry; small files keep fast existing path; validated MIME sniffing; no entire large file base64 in memory;
+- GAS transport adapter, chunk actions with bounded payloads, resumable finalization into existing staged-media contract, provider metadata and ownership/permissions validation;
+- journal / staging capacity and cache behavior; remove arbitrary committed-byte ceiling only when backup and restore support same range;
+- Drive server-side backup and restore copies with checksum, private-root checks, durable progress, no full binary reads; streamed or split export rather than allocating a huge ZIP;
+- test interrupted uploads, quota errors, wrong checksum, wrong root, missing original, non-video attachments, history retention and existing originals; iPhone and GAS actual large-file smoke test before deployment.
+
+Google documentation: https://developers.google.com/workspace/drive/api/guides/manage-uploads and https://developers.google.com/apps-script/guides/services/quotas
