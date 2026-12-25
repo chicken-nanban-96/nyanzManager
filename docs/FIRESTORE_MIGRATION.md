@@ -73,3 +73,21 @@ Firestore側のみ、既存journalのpublishIndex内で未確定の不変JSONを
 | noteUpdate | 2144 | 1341 | 10 | 5 | 573 |
 
 全5操作が暫定目標内。詳細・通常保存の文書数は100件と同じ。viewは現行全件投影を取得するため増加。単回測定のため分散・同時操作・端末表示・実認証・添付・複合処理は未確認。次は実原本の新規添付/更新/取得と認証・画面計測を優先。100件と1000件の独立したチェックポイント・データは保持。本番切替未実施。
+
+## 2026-12-25 21:42 JST Native V3 attachment trial (1000 visits)
+Owner GAS screenshot, source 4b42e36103adc0b807d5801958d9949f744408ed. All 9 checks true, complete=true, error=null; both PDF thumbnails AVAILABLE. Single sample, synthetic PDFs; client network/rendering and file preparation excluded.
+
+| Phase | ms | Firestore reads | writes | HTTP ms |
+|---|---:|---:|---:|---:|
+| upload1 | 7150 | 1 | 0 | 248 |
+| noteCreate | 6639 | 31 | 6 | 1151 |
+| read1 | 2563 | 2 | 0 | 209 |
+| thumb1 | 1612 | 2 | 0 | 213 |
+| upload5 | 14576 | 2 | 0 | 230 |
+| noteReplace | 15438 | 13 | 6 | 2219 |
+| read5 | 19237 | 2 | 0 | 1042 |
+| thumb5 | 1825 | 2 | 0 | 251 |
+| historyOriginal | 4573 | 2 | 0 | 207 |
+| visitAttach | 5421 | 1084 | 6 | 2139 |
+
+Functional success, performance not accepted. 1MiB upload+new note 13789ms; 5MiB upload+replacement 30014ms. Most elapsed time is outside Firestore HTTP; investigate Drive I/O, repeated byte materialization/hash/base64. Existing committed attachment reused on visit triggers full path (1084 reads); investigate separately. Preserve access, integrity and history guarantees. Actual HTTP web app, images/video, repeated trials and live migration remain unverified.
