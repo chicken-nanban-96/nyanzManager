@@ -403,10 +403,14 @@ function liveRecordTrialStep_(d,{create=false}={}){
 // Real Drive measurement for a new record, including a native original. Run
 // separately so a slow attachment cannot cause a partial trial to be repeated.
 function liveRecordTrialFinish_(d){
- const p=d.properties,stateKey="P03L_RECORD_TRIAL_V2_STATE",state=JSON.parse(p.get(stateKey)||"null"),no=code=>({ok:false,code});
- if(!state||state.release!==NYANZ_RECORD_RELEASE_||!["create","attachment"].includes(state.phase))return no("NOT_READY");
+ const p=d.properties,stateKey="P03L_RECORD_TRIAL_V2_STATE",no=code=>({ok:false,code});
  const jobLock=LockService.getUserLock();if(!jobLock.tryLock(1000))return no("BUSY");
  try{
+  // Another invocation may have advanced the phase while acquiring the lock.
+  const state=JSON.parse(p.get(stateKey)||"null");
+  if(!state||state.release!==NYANZ_RECORD_RELEASE_)return no("NOT_READY");
+  if(state.phase==="done")return {ok:true,code:"TRIAL_COMPLETE",data:state};
+  if(!["create","attachment"].includes(state.phase))return no("BUSY");
   const profiler=liveRecordTrialProfile_(d);d=profiler.deps;
   const port=liveRecordTrialPort_(d,false),token="t".repeat(43),t=Math.floor(d.nowMs()/1000);
   port.withLock(()=>port.writeAuth({seq:0,challenges:[],members:[{userId:"fixture-admin",role:"admin",state:"active",displayName:"架空試験管理者"},{userId:"fixture-member",role:"member",state:"active",displayName:"架空試験利用者"}],sessions:[{tokenHash:d.hash(token),userId:"fixture-admin",last:t,expires:t+3600}]}));
@@ -464,12 +468,21 @@ function liveRestoreReceiptMatches_(d,{archiveId,sourceId,plan}){
  const folder=d.drive.folder(r.destinationId);
  return livePrivate_(folder,d.ownerEmail)&&folder.id===r.destinationId&&folder.name==="NyanzManager-PortableRestore-LIVE";
 }
+// Re-evaluate the persisted timings at the actual release gate. A partial
+// or malformed state must never be treated as a successful performance test.
+function liveRecordTrialPassed_(trial){
+ if(trial?.release!==NYANZ_RECORD_RELEASE_||trial.phase!=="done"||trial.schemas?.legacy!==7||trial.schemas?.record!==8||trial.functionalPassed!==true||trial.meetsTarget!==true)return false;
+ const legacy=trial.measurements?.legacy,record=trial.measurements?.record,valid=n=>Number.isFinite(n)&&n>=0;
+ for(const k of ["viewMs","detailMs","updateMs","operationMs"])if(!valid(legacy?.[k])||!valid(record?.[k])||record[k]>legacy[k])return false;
+ for(const k of ["createMs","uploadMs","attachmentSaveMs","attachmentReadMs"])if(!valid(record?.[k]))return false;
+ return record.updateMs<=5000&&record.createMs<=5000;
+}
 function liveRecordMigration_(d,activate=false){
  const p=d.properties,no=code=>({ok:false,code}),key="P03L_RECORD_MIGRATION_CHECKPOINT",oldKey="P03L_RECORD_MIGRATION_OLD_HEAD";
  try{
   if(d.mode!=="LIVE_PRIVATE"||p.get("P03L_INIT")!=="COMPLETE"||p.get("P03L_HTTP_ENABLE")!=="0")return no("HTTP_MUST_BE_DISABLED");
   const trial=JSON.parse(p.get("P03L_RECORD_TRIAL_V2_STATE")||"null");
-  if(trial?.release!==NYANZ_RECORD_RELEASE_||trial.schemas?.legacy!==7||trial.schemas?.record!==8||!trial.functionalPassed||!trial.meetsTarget)return no("TRIAL_NOT_PASSED");
+  if(!liveRecordTrialPassed_(trial))return no("TRIAL_NOT_PASSED");
   const {service,archiveId,sourceId}=livePortableService_(d,{restore:true});
   if(sourceId!==d.rootId)return no("BACKUP_SOURCE_CHANGED");
   const plan=service.openReadPort().plan,port=createDrivePort({...d,fastGuard:true,reuseCreatedMeta:true});
@@ -702,7 +715,7 @@ function liveReleaseStatus_(d){
  if(receipt&&source&&archive&&p.get("P03L_PORTABLE_ROOT_ID")===archive.archiveId&&JSON.stringify(archive.head)===JSON.stringify(source)){
   try{restoreVerified=liveRestoreReceiptMatches_(d,{archiveId:archive.archiveId,sourceId:archive.sourceId,plan:{head:source,snapshotHash:archive.snapshotHash,mediaHash:archive.mediaHash}});restoreCode=restoreVerified?"OK":"RESTORE_NOT_VERIFIED"}catch{restoreCode="RESTORE_UNCONFIRMED"}
  }
- const trialPassed=trial?.release===NYANZ_RECORD_RELEASE_&&trial.schemas?.legacy===7&&trial.schemas?.record===8&&trial.functionalPassed===true&&trial.meetsTarget===true;
+ const trialPassed=liveRecordTrialPassed_(trial);
  const metrics={};for(const phase of ["legacy","record"]){const v=trial?.measurements?.[phase];if(v)metrics[phase]=Object.fromEntries(["viewMs","detailMs","updateMs","operationMs","createMs","uploadMs","attachmentSaveMs","attachmentReadMs"].filter(k=>num(v[k])!==null).map(k=>[k,v[k]]))}
  const profiles={};
  for(const phase of ["legacy","record"]){

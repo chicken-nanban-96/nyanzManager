@@ -18,7 +18,7 @@ const d={rootId:root,mode:"LIVE_PRIVATE",nativeOriginals:true,ownerEmail:email,u
 const ctx={DriveApp:{createFolder:name=>({getId:()=>createFolder(name)})},LockService:{getUserLock:()=>userLock},Uint8Array,console};
 properties.set("P03L_RECORD_TRIAL_STATE",JSON.stringify({release:"record-graph-v1",phase:"done",functionalPassed:true,meetsTarget:true}));
 const oldTrial=properties.get("P03L_RECORD_TRIAL_STATE");
-const owner=runInNewContext(body+"\n({step:liveRecordTrialStep_,finish:liveRecordTrialFinish_,resume:liveRecordTrialResume_,migrate:liveRecordMigration_,pause:liveFreshBackupPause_,fresh:liveFreshBackupStep_,freshStatus:liveFreshBackupStatus_,freshRemember:liveFreshBackupRemember_,thumb:liveThumbnailBatch_,thumbStatus:liveThumbnailStatus_,restoreMatch:liveRestoreReceiptMatches_,releaseStatus:liveReleaseStatus_})",ctx);
+const owner=runInNewContext(body+"\n({step:liveRecordTrialStep_,finish:liveRecordTrialFinish_,resume:liveRecordTrialResume_,migrate:liveRecordMigration_,pause:liveFreshBackupPause_,fresh:liveFreshBackupStep_,freshStatus:liveFreshBackupStatus_,freshRemember:liveFreshBackupRemember_,thumb:liveThumbnailBatch_,thumbStatus:liveThumbnailStatus_,restoreMatch:liveRestoreReceiptMatches_,releaseStatus:liveReleaseStatus_,trialPassed:liveRecordTrialPassed_})",ctx);
 assert.equal(owner.migrate(d).code,"HTTP_MUST_BE_DISABLED");
 properties.set("P03L_HTTP_ENABLE","0");assert.equal(owner.migrate(d).code,"TRIAL_NOT_PASSED");properties.set("P03L_HTTP_ENABLE","LIVE_PRIVATE");
 let r=owner.step(d,{create:true});assert.ok(r.ok,r.code);let steps=0;
@@ -39,6 +39,18 @@ assert.equal(r.data.meetsTarget,r.data.measurements.record.updateMs<=5000&&r.dat
 assert.ok(r.data.measurements.record.attachmentSaveMs>=0);assert.notEqual(properties.get("P03L_RECORD_TRIAL_V2_ROOT_ID"),root);
 assert.ok([...files.values()].every(x=>!x.meta.parents.includes(root)));
 assert.equal(properties.get("P03L_RECORD_TRIAL_STATE"),oldTrial);
+{
+ const clean={release:"record-graph-v2",phase:"done",schemas:{legacy:7,record:8},functionalPassed:true,meetsTarget:true,measurements:{legacy:{viewMs:3000,detailMs:2000,updateMs:4000,operationMs:1500},record:{viewMs:2000,detailMs:1000,updateMs:3000,operationMs:1000,createMs:4500,uploadMs:2000,attachmentSaveMs:3000,attachmentReadMs:1000}}};
+ assert.equal(owner.trialPassed(clean),true);
+ for(const mutate of [x=>delete x.measurements.record.updateMs,x=>x.measurements.record.createMs=5001,x=>x.measurements.record.viewMs=3001,x=>x.measurements.record.uploadMs=-1,x=>x.phase="attachment",x=>x.functionalPassed="true",x=>x.measurements.legacy.detailMs=null]){
+  const bad=JSON.parse(JSON.stringify(clean));mutate(bad);assert.equal(owner.trialPassed(bad),false);
+  const saved=properties.get("P03L_RECORD_TRIAL_V2_STATE");properties.set("P03L_RECORD_TRIAL_V2_STATE",JSON.stringify(bad));properties.set("P03L_HTTP_ENABLE","0");
+  assert.equal(owner.migrate(d).code,"TRIAL_NOT_PASSED");assert.equal(owner.releaseStatus(d).trial.passed,false);
+  properties.set("P03L_RECORD_TRIAL_V2_STATE",saved);properties.set("P03L_HTTP_ENABLE","LIVE_PRIVATE");
+ }
+ const done=owner.finish(d);assert.equal(done.code,"TRIAL_COMPLETE");assert.equal(properties.get("P03L_HEAD"),raw);
+ console.log("Trial gate: complete numeric measurements required, stale completion flags rejected, finish retry idempotent.");
+}
 console.log("Owner trial: isolated private root, legacy to record migration, authenticated visit update/create, native attachment round trip, source HEAD/auth/HTTP untouched.");
 
 const backupRoot=createFolder("NyanzManager-P03l-Backup-LIVE");
