@@ -545,7 +545,7 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
    if(st===null)st={schema:1,source:h,sourceHash,mediaHash,bucketKeys,metaKeys,rowsTotal:ordered.length,rowsDone:0,bucketDone:{},partialBucket:null,metaDone:{},partialMeta:null,candidate:null,verified:0,ready:false};
    if(!exact(st,["schema","source","sourceHash","mediaHash","bucketKeys","metaKeys","rowsTotal","rowsDone","bucketDone","partialBucket","metaDone","partialMeta","candidate","verified","ready"])||st.schema!==1||!same(st.source,h)||st.sourceHash!==sourceHash||st.mediaHash!==mediaHash||!same(st.bucketKeys,bucketKeys)||!same(st.metaKeys,metaKeys)||st.rowsTotal!==ordered.length)return no("SOURCE_MISMATCH");
    if(!plain(st.bucketDone)||!plain(st.metaDone)||!gen(st.rowsDone)||st.rowsDone>ordered.length||!gen(st.verified)||st.verified>ordered.length||typeof st.ready!=="boolean")throw Error("INTEGRITY_ERROR");
-   const done=Object.keys(st.bucketDone),metaDone=Object.keys(st.metaDone);
+   const done=Object.keys(st.bucketDone).sort(),metaDone=Object.keys(st.metaDone);
    if(done.some((k,i)=>k!==bucketKeys[i])||metaDone.some((k,i)=>k!==metaKeys[i]))throw Error("INTEGRITY_ERROR");
    if(st.rowsDone!==done.reduce((n,k)=>n+byBucket.get(k).length,0)+(st.partialBucket?.offset??0))throw Error("INTEGRITY_ERROR");
    const persist=()=>{const ref=put(st);setCheckpoint(ref);if(!same(getCheckpoint(),ref))throw Error("WRITE_FAILED")};
