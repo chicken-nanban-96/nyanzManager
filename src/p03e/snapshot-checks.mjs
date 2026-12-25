@@ -53,6 +53,21 @@ function snapshotChecks({fresh,restore,makeJournal,hash,hashBytes,byteSize,detec
   touched.length=0;if(!j.readOriginal("local-shared",1).ok||touched.some(k=>hidden.has(k)))return false;
   const bad=m.parts.domainHistory.segments[0].key;port.getBlob=k=>k===bad?"damaged":get(k);return j.readViewCurrent().ok&&j.readMediaCurrent("fixture-member").ok&&j.readCurrent({metadataOnly:true}).code==="INTEGRITY_ERROR";
  });
+ test("same-request selective save reuses verified metadata and checks new HEAD; cold reads detect corruption",()=>{
+  const {d,port}=setup();let token=null;
+  const j=makeJournal({backend:port,mode:"SYNTHETIC_ONLY",hash,hashBytes,byteSize,detectMedia,chunkBytes:16,selectiveReads:true,deferMedia:true,reuseParts:true,requestScope:()=>token});
+  if(!j.commit(d.snapshot(),0).ok)return false;
+  token={};const before=j.readCurrent({metadataOnly:true});if(!before.ok)return false;
+  const poisoned=j.readCurrent({metadataOnly:true});poisoned.data.snapshot.domain.shards.cat[0].name="invalid alias";
+  const x=restore(before.data.snapshot);if(!x.updateSettings({recordFormats:{visit:"card",examination:"full"}}).ok)return false;
+  const old=port.manifest(),oldKeys=new Set([...Object.values(old.parts).flatMap(v=>v.segments.map(r=>r.key)),...old.mediaIndex.segments.map(r=>r.key),port.readHead().manifest.key]);
+  const get=port.getBlob,touched=[];port.getBlob=k=>{touched.push(k);return get(k)};
+  const z=j.commit(x.snapshot(),1);if(!z.ok||touched.some(k=>oldKeys.has(k)))return false;
+  touched.length=0;const v=j.readViewCurrent(),full=j.readCurrent({metadataOnly:true});
+  if(!v.ok||!full.ok||v.data.generation!==2||v.data.snapshot.domain.history.length||touched.length||JSON.stringify(full.data.snapshot)!==JSON.stringify(x.snapshot()))return false;
+  const bad=port.manifest().parts.domainHistory.segments[0].key;
+  j.clearRequestCache();token={};port.getBlob=k=>k===bad?"damaged":get(k);return j.readCurrent({metadataOnly:true}).code==="INTEGRITY_ERROR";
+ });
  test("original media bytes survive chunked save and readback",()=>{const {d,j}=setup(id=>fixtureMedia(id)),s=d.snapshot();attach(s,"local-fixture");const z=j.commit(s,0);if(!z.ok)return false;const r=j.readCurrent();return r.ok&&r.data.media.length===1&&r.data.media[0].id==="local-fixture"&&r.data.media[0].bytes.length===png.length&&r.data.media[0].bytes.every((x,i)=>x===png[i])});
  test("compact original bytes and private draft survive reload",()=>{const {d,port}=setup(),j=makeJournal({backend:port,mode:"SYNTHETIC_ONLY",hash,hashBytes,byteSize,detectMedia,chunkBytes:16,reuseParts:true,compact:true,resolveMedia:id=>fixtureMedia(id)}),s=d.snapshot();attach(s,"local-compact");s.drafts={generation:1,owners:{"fixture-admin":{sample:{id:"sample",revision:1,value:{title:"private"},updatedAt:"2026-12-22T00:00:00Z"}},"fixture-member":{}}};const z=j.commit(s,0),v=j.readCurrent();return z.ok&&v.ok&&port.manifest().schemaVersion===5&&v.data.snapshot.drafts.owners["fixture-admin"].sample.value.title==="private"&&String(v.data.media[0].bytes)===String(png)});
  test("historic originals survive replacing a photo; existing chunks reused",()=>{let available=true;const {d,j}=setup(id=>available||id==="local-new"?fixtureMedia(id):null),s=d.snapshot(),c=attach(s,"local-old");if(!j.commit(s,0).ok)return false;available=false;const before=JSON.parse(JSON.stringify(c));c.photos[0].attachmentId="local-new";c.revision++;s.domain.generation++;s.domain.history.push({recordId:c.id,type:"cat",before,after:JSON.parse(JSON.stringify(c)),actor:d.actor,at:"2026-12-21T12:00:00Z"});if(!j.commit(s,1).ok)return false;const x=j.readCurrent();return x.ok&&x.data.media.map(m=>m.id).sort().join(",")==="local-new,local-old"});
