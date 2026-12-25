@@ -50,6 +50,19 @@ try{
   const labels=await a.evaluate("(()=>{const b=document.body,el=document.getElementById('nyanz-activity'),keys=['appBusy','appPhase','authBusy','mediaBusy'],before=Object.fromEntries(keys.map(k=>[k,b.dataset[k]]));try{b.dataset.appBusy='true';const visible=()=>Array.from(el.querySelectorAll('.activity-copy>span')).filter(x=>getComputedStyle(x).display!=='none').map(x=>x.textContent).join('');b.dataset.appPhase='loading';const load=visible();b.dataset.appPhase='saving';const save=visible();b.dataset.authBusy='true';const auth=visible();b.dataset.mediaBusy='true';const media=visible();return [load,save,auth,media]}finally{for(const k of keys){if(before[k]===undefined)delete b.dataset[k];else b.dataset[k]=before[k]}}})()");
   assert.deepEqual(labels,["読み込み中","保存中","認証中","添付処理中"]);
  });
+ await test("カレンダーの曜日・月送り・モバイル幅",async()=>{
+  await a.click('[data-action="go"][data-value="calendar"]');
+  await a.ready("!!document.querySelector('.calendar .day')");
+  const before=await a.evaluate("document.querySelector('.calendar .day').dataset.value");
+  assert.equal(await a.evaluate("document.querySelector('.weekday').textContent"),"日");
+  assert.equal(await a.evaluate("document.querySelectorAll('.calendar .weekday.sunday,.calendar .weekday.saturday').length"),2);
+  await a.click('.calendar-month-nav [data-value="1"]');
+  assert.notEqual(await a.evaluate("document.querySelector('.calendar .day').dataset.value"),before);
+  await a.click('.calendar-month-nav [data-value="-1"]');
+  assert.equal(await a.evaluate("document.querySelector('.calendar .day').dataset.value"),before);
+  assert.equal(await a.evaluate("document.querySelector('.calendar').scrollWidth<=document.querySelector('.calendar').clientWidth+1"),true);
+  await a.click('#nav [data-value="home"]');
+ });
  const title="架空ブラウザ試験メモ",body="下書きから本文を復元";
  await test("実DOMのメモ入力・下書きなし・明示保存",async()=>{await a.click('[data-action="go"][data-value="add"]');await a.click('[data-action="new"][data-value="note"]');await a.set('#edit-form [name="title"]',title);await a.set('[data-rich="body"] textarea',body);assert.equal(await a.evaluate("document.querySelectorAll('[data-action=persistDraft]').length"),0);assert.equal(await a.evaluate("document.querySelector('#nav').hidden"),false);await a.click('#edit-form button[type=submit]');await a.ready("!document.querySelector('#edit-form')&&document.querySelector('#view').textContent.includes("+JSON.stringify(title)+")")});
  const b=await tab(debug);await b.role("member");
