@@ -16,7 +16,7 @@ const drive={folder:id=>folders.get(id),empty:id=>![...files.values()].some(x=>x
 const lock={tryLock(){if(held)return false;held=true;return true},releaseLock(){assert.ok(held);held=false}},userLock={tryLock(){if(userHeld)return false;userHeld=true;return true},releaseLock(){assert.ok(userHeld);userHeld=false}};
 const d={rootId:root,mode:"LIVE_PRIVATE",nativeOriginals:true,ownerEmail:email,uuid,hash,hashBytes:hash,byteSize,properties,drive,lock,nowMs:()=>t,binaryTransfer:{encode:b=>Buffer.from(b).toString("base64"),decode:s=>new Uint8Array(Buffer.from(s,"base64"))}};
 const ctx={DriveApp:{createFolder:name=>({getId:()=>createFolder(name)})},LockService:{getUserLock:()=>userLock},Uint8Array,console};
-const owner=runInNewContext(body+"\n({step:liveRecordTrialStep_,finish:liveRecordTrialFinish_,resume:liveRecordTrialResume_,migrate:liveRecordMigration_})",ctx);
+const owner=runInNewContext(body+"\n({step:liveRecordTrialStep_,finish:liveRecordTrialFinish_,resume:liveRecordTrialResume_,migrate:liveRecordMigration_,pause:liveFreshBackupPause_,fresh:liveFreshBackupStep_})",ctx);
 assert.equal(owner.migrate(d).code,"HTTP_MUST_BE_DISABLED");
 properties.set("P03L_HTTP_ENABLE","0");assert.equal(owner.migrate(d).code,"TRIAL_NOT_PASSED");properties.set("P03L_HTTP_ENABLE","LIVE_PRIVATE");
 let r=owner.step(d,{create:true});assert.ok(r.ok,r.code);let steps=0;
@@ -35,3 +35,21 @@ assert.equal(r.data.functionalPassed,true);assert.equal(r.data.meetsTarget,true)
 assert.ok(r.data.measurements.record.attachmentSaveMs>=0);assert.notEqual(properties.get("P03L_RECORD_TRIAL_ROOT_ID"),root);
 assert.ok([...files.values()].every(x=>!x.meta.parents.includes(root)));
 console.log("Owner trial: isolated private root, legacy to record migration, authenticated visit update/create, native attachment round trip, source HEAD/auth/HTTP untouched.");
+
+const backupRoot=createFolder("NyanzManager-P03l-Backup-LIVE");
+properties.set("P03L_BACKUP_ROOT_ID",backupRoot);
+const oldPartial=createFile(backupRoot,"p03l-backup-old.json","application/json","{}");
+const oldStage=JSON.stringify({generation:1,manifest:{key:oldPartial.id,sha256:hash("{}"),bytes:2}});
+properties.set("P03L_BACKUP_STAGE_HEAD",oldStage);
+assert.equal(owner.pause(d).code,"BACKUP_SOURCE_PINNED");
+assert.equal(properties.get("P03L_HTTP_ENABLE"),"0");
+assert.equal(properties.get("P03L_LEGACY_BACKUP_PAUSED"),"YES");
+assert.equal(properties.get("P03L_HEAD"),raw);
+assert.equal(properties.get("P03L_AUTH"),"unchanged");
+assert.equal(properties.get("P03L_BACKUP_STAGE_HEAD"),oldStage);
+assert.ok(files.has(oldPartial.id));
+assert.equal(owner.pause(d).code,"BACKUP_SOURCE_PINNED");
+properties.set("P03L_HEAD",JSON.stringify({...sentinel,generation:100}));
+assert.equal(owner.fresh(d).code,"BACKUP_SOURCE_CHANGED");
+assert.equal(owner.pause(d).code,"BACKUP_SOURCE_CHANGED");
+console.log("Fresh backup switch: freeze exact HEAD, preserve old partial archive and auth, reject changed source.");

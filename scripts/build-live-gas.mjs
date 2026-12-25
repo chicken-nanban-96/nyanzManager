@@ -7,6 +7,7 @@ function buildLiveGas(base,owner,verify,portable=read("src/p03e/portable-archive
  let s=base.replaceAll("P03G_","P03L_").replaceAll("NyanzManager-P03g-SYNTHETIC","NyanzManager-P03l-LIVE").replaceAll("NyanzManager-P03g-Backup-SYNTHETIC","NyanzManager-P03l-Backup-LIVE").replaceAll("NyanzManager-P03g-Restore-SYNTHETIC","NyanzManager-P03l-Restore-LIVE").replaceAll("p03g-","p03l-").replaceAll("-SYNTHETIC$/","-LIVE$/").replaceAll('"SYNTHETIC_ONLY"','"LIVE_PRIVATE"');
  s=must(s,'["1","LIVE_PRIVATE"].includes(p.get("P03L_HTTP_ENABLE"))','p.get("P03L_HTTP_ENABLE")==="LIVE_PRIVATE"');
  s=must(s,'cacheAuth:true,cacheHead:true,deltaViews:true,...p03gCapacityProfile_(p)','cacheAuth:true,cacheHead:true,deltaViews:true,recordOriented:p.get("P03L_RECORD_FORMAT")==="8",...p03gCapacityProfile_(p)');
+ s=must(s,'function p03gBackupStepInternal_(d){\n const p=d.properties,archiveId=p.get("P03L_BACKUP_ROOT_ID");','function p03gBackupStepInternal_(d){\n const p=d.properties,archiveId=p.get("P03L_BACKUP_ROOT_ID");if(p.get("P03L_LEGACY_BACKUP_PAUSED")==="YES")return {ok:false,code:"BACKUP_PAUSED"};');
  s=must(s,'https://chicken-nanban-96.github.io/nyanzManager-test/connected/','https://chicken-nanban-96.github.io/nyanzManager-test/connected/live/');
  s=must(s,'p03gDirectExchange_({fetch:d.fetch,decode:d.decode},config,code,verifier)','liveVerifiedExchange_(d,config,code,verifier)');
  const a=s.indexOf("function p03gInitialize_(d){"),b=s.indexOf("function p03gRequest_(d,e){",a);if(a<0||b<0)throw Error("LIVE_ADAPTER_SOURCE_CHANGED: initializer");

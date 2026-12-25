@@ -135,6 +135,7 @@ function liveBackupBatch_(d,step=p03gBackupStep_,budgetMs=150000,maxSteps=8){
   const elapsed=d.nowMs()-started;
   // Keep a safety margin for a slower next original and GAS's six-minute ceiling.
   if(count>0&&(elapsed>=budgetMs||budgetMs-elapsed<Math.max(15000,Math.ceil(longest*1.5))))break;
+  if(d.properties?.get("P03L_LEGACY_BACKUP_PAUSED")==="YES")return {...(result??{ok:false,code:"BACKUP_PAUSED"}),batchSteps:count,elapsedMs:d.nowMs()-started};
   const before=d.nowMs(),previous=result;
   result=step(d);count++;longest=Math.max(longest,d.nowMs()-before);
   if(!result?.ok||result.data?.complete===true)break;
@@ -145,6 +146,7 @@ function liveBackupBatch_(d,step=p03gBackupStep_,budgetMs=150000,maxSteps=8){
 }
 function tickNyanzLiveBackup(){
  const d=p03gLiveDeps_(),p=d.properties;
+ if(p.get("P03L_LEGACY_BACKUP_PAUSED")==="YES")return {ok:false,code:"BACKUP_PAUSED"};
  if(!p03gBackupConfigured_(d)||p.get("P03L_INIT")!=="COMPLETE"||!p03gHttpEnabled_(p))return {ok:false,code:"DISABLED"};
  if(!liveBackupDue_(p03gReadBackupStatus_(p),d.nowMs()))return {ok:true,code:"NOT_DUE"};
  const r=liveBackupBatch_(d);console.log(JSON.stringify(r));return r;
@@ -157,7 +159,7 @@ function installNyanzLiveMaintenance(){
    p.set("P03L_BACKUP_ENABLE","LIVE_PRIVATE");return true
   });if(!ready)return {ok:false,code:"NOT_READY"};
   const names=ScriptApp.getProjectTriggers().map(x=>x.getHandlerFunction());
-  if(!names.includes("tickNyanzLiveBackup"))ScriptApp.newTrigger("tickNyanzLiveBackup").timeBased().everyMinutes(5).create();
+  if(p.get("P03L_LEGACY_BACKUP_PAUSED")!=="YES"&&!names.includes("tickNyanzLiveBackup"))ScriptApp.newTrigger("tickNyanzLiveBackup").timeBased().everyMinutes(5).create();
   if(!names.includes("runP03gNotifications"))ScriptApp.newTrigger("runP03gNotifications").timeBased().everyMinutes(15).create();
   return {ok:true,code:"MAINTENANCE_INSTALLED"};
  }catch{return {ok:false,code:"MAINTENANCE_SETUP_FAILED"}}
@@ -478,4 +480,62 @@ function resumeNyanzRecordTrial(){
  if(keep&&!ScriptApp.getProjectTriggers().some(t=>t.getHandlerFunction()==="resumeNyanzRecordTrial"))
   ScriptApp.newTrigger("resumeNyanzRecordTrial").timeBased().everyMinutes(1).create();
  console.log(JSON.stringify(r));return r;
+}
+
+
+// One explicit owner action replaces the *incomplete job*, not its files.
+// Freeze HTTP to pin the exact migration source. Never remove a valid backup,
+// delete any original, change auth, or activate a new record schema here.
+function liveFreshBackupPause_(d){
+ const p=d.properties,no=code=>({ok:false,code});
+ if(d.mode!=="LIVE_PRIVATE"||p.get("P03L_INIT")!=="COMPLETE"||!["0","LIVE_PRIVATE"].includes(p.get("P03L_HTTP_ENABLE")))return no("NOT_READY");
+ try{return createDrivePort({...d,fastGuard:true,reuseCreatedMeta:true}).withLock(()=>{
+  const h=JSON.parse(p.get("P03L_HEAD")||"null");
+  if(!h||!Number.isSafeInteger(h.generation)||!h.manifest)return no("NOT_READY");
+  const saved=p.get("P03L_FRESH_BACKUP_SOURCE");
+  if(saved!==null&&saved!==JSON.stringify(h))return no("BACKUP_SOURCE_CHANGED");
+  p.set("P03L_FRESH_BACKUP_SOURCE",JSON.stringify(h));
+  p.set("P03L_LEGACY_BACKUP_PAUSED","YES");
+  p.set("P03L_HTTP_ENABLE","0");
+  return {ok:true,code:"BACKUP_SOURCE_PINNED",data:{sourceGeneration:h.generation}};
+ })}catch(e){return no(e?.message==="BUSY"?"BUSY":"BACKUP_SETUP_FAILED")}
+}
+function liveFreshBackupStep_(d,{create=false}={}){
+ const p=d.properties,no=code=>({ok:false,code});
+ if(p.get("P03L_LEGACY_BACKUP_PAUSED")!=="YES"||p.get("P03L_HTTP_ENABLE")!=="0")return no("HTTP_MUST_BE_DISABLED");
+ const pinned=p.get("P03L_FRESH_BACKUP_SOURCE");
+ if(!pinned||pinned!==p.get("P03L_HEAD"))return no("BACKUP_SOURCE_CHANGED");
+ const r=livePortableCaptureStep_(d,{create});
+ if(!r.ok||!r.data?.complete)return r;
+ try{
+  const {service,archiveId,sourceId}=livePortableService_(d,{restore:true}),plan=service.openReadPort().plan;
+  if(sourceId!==d.rootId||JSON.stringify(plan.head)!==pinned||pinned!==p.get("P03L_HEAD"))return no("BACKUP_SOURCE_CHANGED");
+  const verified=service.verify({makeJournal:port=>livePortableJournal_(d,port)});
+  if(!verified.ok)return verified;
+  if(verified.data.sourceGeneration!==plan.head.generation||verified.data.snapshotHash!==plan.snapshotHash||verified.data.mediaHash!==plan.mediaHash)return no("INTEGRITY_ERROR");
+  p.set("P03L_RECORD_ARCHIVE_VERIFIED",JSON.stringify({release:NYANZ_RECORD_RELEASE_,archiveId,sourceId,head:plan.head,snapshotHash:plan.snapshotHash,mediaHash:plan.mediaHash}));
+  return {ok:true,code:"FRESH_BACKUP_VERIFIED",data:{...r.data,originals:verified.data.originals,verified:true}};
+ }catch(e){return no(e?.message==="BUSY"?"BUSY":"BACKUP_VERIFY_FAILED")}
+}
+function liveFreshBackupLog_(r){
+ const x=r.data||{};console.log(JSON.stringify({ok:r.ok,code:r.code,complete:x.complete??false,verified:x.verified??false,progress:x.progress??null,total:x.total??null,originals:x.originals??null,sourceGeneration:x.sourceGeneration??null}));return r;
+}
+function tickNyanzFreshBackup(){
+ const r=liveFreshBackupStep_(p03gLiveDeps_(),{create:true});
+ if(r.code==="FRESH_BACKUP_VERIFIED"||!r.ok&&r.code!=="BUSY")for(const t of ScriptApp.getProjectTriggers())if(t.getHandlerFunction()==="tickNyanzFreshBackup")ScriptApp.deleteTrigger(t);
+ return liveFreshBackupLog_(r);
+}
+function startNyanzFreshBackup(){
+ const d=p03gLiveDeps_(),p=liveFreshBackupPause_(d);if(!p.ok)return liveFreshBackupLog_(p);
+ for(const t of ScriptApp.getProjectTriggers())if(["tickNyanzLiveBackup","tickNyanzPortableBackup"].includes(t.getHandlerFunction()))ScriptApp.deleteTrigger(t);
+ // Install the retry before the first potentially long copy invocation.
+ if(!ScriptApp.getProjectTriggers().some(t=>t.getHandlerFunction()==="tickNyanzFreshBackup"))ScriptApp.newTrigger("tickNyanzFreshBackup").timeBased().everyMinutes(1).create();
+ return tickNyanzFreshBackup();
+}
+// The old copy is deliberately retained. This operation can be invoked if
+// the owner chooses to postpone migration and return to normal service.
+function resumeNyanzLegacyBackup(){
+ const d=p03gLiveDeps_(),p=d.properties;
+ for(const t of ScriptApp.getProjectTriggers())if(t.getHandlerFunction()==="tickNyanzFreshBackup")ScriptApp.deleteTrigger(t);
+ try{createDrivePort(d).withLock(()=>{p.remove("P03L_LEGACY_BACKUP_PAUSED");p.remove("P03L_FRESH_BACKUP_SOURCE")});const r=enableNyanzLive();if(!r.ok)return r;return installNyanzLiveMaintenance()}catch(e){return {ok:false,code:e?.message==="BUSY"?"BUSY":"MAINTENANCE"}}
 }

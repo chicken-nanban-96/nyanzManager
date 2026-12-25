@@ -12,3 +12,6 @@ OwnerSeed.gs の tickNyanzLiveBackup を最大8ステップ、150秒目安、直
 `startNyanzPortableBackup` は専用非公開フォルダを初回のみ作成・設定し、最大16ファイルを時間予算内でDriveサーバー側makeCopy、退避側のSHA照合で確定。既存のバックアップや本番HEADに触れない。`verifyNyanzPortableBackup` は完了マーカーと論理snapshotを照合。`startNyanzPortableRestore` は別の新規非公開rootに復元し、本番root・認証・デプロイ切替を行わない。ZIP再アップロード時には退避ファイル名とmanifestを維持し、専用rootとして設定する。合成アダプタ試験追加。実Driveでの権限・性能・復元検証は所有者のGASで未実施。
 
 2026-12-25: 独立退避・ID復元の合成試験 CI 51703839467 成功、所有者GAS接続・Driveコピーアダプタを含む CI 51704095345 全工程成功。実データの退避は未実行。現行GAS・公開画面は変更していない。
+
+## 2026-12-25 旧バックアップから独立一括退避へ
+`startNyanzFreshBackup` は所有者の明示実行時に本番HTTPを停止し、正確なHEADを固定して旧バックアップの定期処理を停止する。元データ、既存バックアップのファイル・チェックポイント、認証は消さない。新しい非公開フォルダで到達可能な不変JSON・原本を一括退避し、1分トリガーでBUSYを再試行。コピー時のSHA照合と論理snapshotの検証完了で `FRESH_BACKUP_VERIFIED`。新旧データ形式の切替は別操作。性能試験と並行可能だがUserLock競合時は再試行する。旧不完全コピーは独立退避の確認と移行準備後に整理する。既存画面の旧バックアップ状態は新しい退避表示に未接続。
