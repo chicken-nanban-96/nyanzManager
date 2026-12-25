@@ -144,9 +144,10 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
      const z=journal.readOperationCurrent(actor,p.operationId);if(z.ok)return ok({operationId:p.operationId,result:resultOf(z.data.entry),generation:z.data.generation});if(z.code!=="NOT_IMPLEMENTED")return z;
     }
     const currentOnly=typeof journal.tryRecordWrite==="function"&&["record.list","record.page","record.searchPage","settings.get","trash.list","relation.list","tags.get","benefit.list","notification.list","notification.settings.get","draft.list","draft.get","storage.usage"].includes(r.action);
-    const read=(currentOnly||r.action==="view.load"&&p.historyMode==="paged"&&p.includeDrafts===true)&&typeof journal.readViewCurrent==="function"&&deferMedia?journal.readViewCurrent():journal.readCurrent(deferMedia?{metadataOnly:true}:undefined);if(!read.ok)return read;
+    const inventoryOnly=typeof journal.readMediaInventoryCurrent==="function"&&["storage.usage","media.upload","media.begin","media.chunk","media.finish","media.discard"].includes(r.action);
+    const read=inventoryOnly?journal.readMediaInventoryCurrent():(currentOnly||r.action==="view.load"&&p.historyMode==="paged"&&p.includeDrafts===true)&&typeof journal.readViewCurrent==="function"&&deferMedia?journal.readViewCurrent():journal.readCurrent(deferMedia?{metadataOnly:true}:undefined);if(!read.ok)return read;
     const {snapshot:s,generation,media=[]}=read.data,committed=new Map(media.map(m=>[m.id,m])),t=now();
-    const draftState=s.drafts||{generation:0,owners:{"fixture-admin":{},"fixture-member":{}}};
+    const draftState=s?.drafts||{generation:0,owners:{"fixture-admin":{},"fixture-member":{}}};
     function refs(x,out){if(!x||typeof x!=="object")return;if(own(x,"attachmentId"))out.add(x.attachmentId);for(const v of Object.values(x))refs(v,out)}
     if(r.action==="view.load"){
      const paged=p.historyMode==="paged",keys=Object.keys(p).filter(k=>k!=="historyMode");if(Object.hasOwn(p,"historyMode")&&(!paged||p.includeDrafts!==true))return no("VALIDATION_ERROR");
@@ -188,13 +189,13 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
     const sharedRefs=new Set(),ownRefs=new Set();
     // Only formally shared records and their history grant household access.
     // Conflict copies and operation results are not published records.
-    for(const [k,records] of [["domain","shards"],["medical","records"],["notes","records"]]){
+    if(!inventoryOnly){for(const [k,records] of [["domain","shards"],["medical","records"],["notes","records"]]){
      refs(s[k][records],sharedRefs);refs(s[k].history,sharedRefs);
      for(const c of s[k].conflicts)if((c.actor??c.createdBy)===actor)refs(c,ownRefs);
      for(const e of Object.values(s[k][k==="domain"?"operations":"ops"]))if(JSON.parse(e.signature).actor===actor)refs(e.result,ownRefs);
     }
     for(const setting of Object.values(s.notes.settings))refs(setting.userProfile,sharedRefs);
-    refs(draftState.owners[actor],ownRefs);
+    refs(draftState.owners[actor],ownRefs);}
     const allowed=key=>sharedRefs.has(key)||ownRefs.has(key);
     const ownPending=key=>{const m=openPending().get(key);return m?.actor===actor?m:null};
     const lookup=key=>(allowed(key)?committed.get(key):null)||(ownPending(key)?.ready?ownPending(key):null);

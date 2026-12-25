@@ -15,9 +15,13 @@ for(const count of [100,1000]){
  const j=()=>createNativeFirestoreJournal({mode:"SYNTHETIC_ONLY",backend:port,store,hash,hashBytes:hash,byteSize,detectMedia});
  const snap=createDemoData({uuid,now:()=>new Date(now()).toISOString()}).snapshot(),v=snap.domain.shards.visit[0];for(let i=snap.domain.shards.visit.length;i<count;i++)snap.domain.shards.visit.push({...structuredClone(v),id:"test-visit-"+i});
  let z;for(let i=0;i<40;i++){z=j().initializeStep(snap,[],null,{emptyDestination:()=>!store.get("head")&&!store.get("restore")});assert.ok(z.ok,z.code);if(z.data.complete)break}assert.ok(z.data.complete);
- const server=()=>createNativeFirestoreCandidate({mode:"SYNTHETIC_ONLY",project:"nyanz-fs-fixture",namespace:"native_123456789abc",request:f.request,port,hash,hashBytes:hash,byteSize,uuid,now,authEnv:{hash,equal:(a,b)=>a===b,derive:()=>token,exchange:()=>{throw Error("NO_AUTH")}}}).server;
+ const server=()=>createNativeFirestoreCandidate({mode:"SYNTHETIC_ONLY",project:"nyanz-fs-fixture",namespace:"native_123456789abc",request:f.request,port,hash,hashBytes:hash,byteSize,uuid,now,allowVolatileMedia:true,authEnv:{hash,equal:(a,b)=>a===b,derive:()=>token,exchange:()=>{throw Error("NO_AUTH")}}}).server;
  const send=(action,payload={},extra={})=>JSON.parse(server().handle(JSON.stringify({apiVersion:1,requestId:uuid(),action,auth:token,payload,...extra})));
  const run=(action,payload,extra={})=>{f.reset();const r=send(action,payload,extra);assert.ok(r.ok,r.code);return {data:r.data,metrics:structuredClone(f.stats),view:r.view,viewDelta:r.viewDelta}};
+ const stageServer=server(),stage=(action,payload)=>{f.reset();const r=JSON.parse(stageServer.handle(JSON.stringify({apiVersion:1,requestId:uuid(),action,auth:token,payload})));assert.ok(r.ok,r.code);assert.equal(f.stats.reads,1,JSON.stringify(f.stats));assert.equal(f.stats.query,1);return r.data};
+ const upload=stage("media.begin",{uploadId:"bounded-test",name:"test.jpg",mime:"image/jpeg",size:6});
+ stage("media.chunk",{id:upload.id,offset:0,hex:"ffd8ff00ffd9"});stage("media.finish",{id:upload.id});stage("media.discard",{id:upload.id});
+ stage("storage.usage",{});
  const view=run("view.load",{includeDrafts:true,historyMode:"paged"});assert.equal(view.metrics.query,1);assert.equal(view.data.shared.domain.shards.visit.length,count);
  const detail=run("record.get",{target:{type:"visit",id:v.id}});assert.equal(detail.metrics.batchGet,1);assert.equal(detail.metrics.query,0);
  const fields={date:v.date.value,hospitalId:v.hospitalId,doctorKind:v.doctor.kind,doctorName:v.doctor.nameSnapshot??"",cats:v.cats.map(c=>({catId:c.catId,weightGrams:c.weightGrams,body:{value:c.body,attachments:c.attachments},regularCheck:c.regularCheck??null})),commonBody:"変更後"};

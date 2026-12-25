@@ -34,3 +34,6 @@ The first full regression identified a genuine dependency: large multi-attachmen
 
 ### CSS and trigger cleanup
 Removed 12 obsolete CSS rules (old fixed cat IDs, unused buttons/labels and attachment selectors), preserving dynamic color, shape, photo positioning and indentation classes. The owner-only quick rehearsal now removes superseded and duplicate rehearsal triggers even after completion/error and exposes a read-only trigger inventory. The old live maintenance installer reconciles only its own known backup/notification trigger names; paused legacy backup triggers self-remove. Other handlers are never deleted by these functions. Actual installed GAS triggers have not been inspected because the runtime is not connected.
+
+### Attachment transport isolation
+Native upload staging, chunk/finish/discard and capacity checks now query only HEAD and committed media metadata; no records, histories, operations or unrelated private data are reconstructed. The quota inventory is internal, hash-checked, and staged uploads remain actor-owned. Tests assert one document read per staging API with no committed media at both 100 and 1000 visit records. Record saves that change attachments still use the safe full validation path until bounded attachment mutation is separately verified.
