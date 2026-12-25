@@ -1,0 +1,30 @@
+name: Firestore candidate focused checks
+on:
+  push:
+    branches: [firestore-migration-20261225]
+permissions:
+  contents: read
+concurrency:
+  group: nyanz-firestore-focused
+  cancel-in-progress: true
+jobs:
+  firestore:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node tests/firestore-port-checks.mjs
+      - run: node tests/firestore-integration-checks.mjs
+      - run: node tests/firestore-command-checks.mjs
+      - run: node scripts/build-firestore-candidate.mjs --out "$RUNNER_TEMP/firestore-owner-smoke"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firestore-owner-smoke-${{ github.sha }}
+          path: ${{ runner.temp }}/firestore-owner-smoke/
+          if-no-files-found: error
+          retention-days: 14

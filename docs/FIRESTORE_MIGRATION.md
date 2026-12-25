@@ -16,3 +16,6 @@
 
 ## 追加の業務回帰
 既存commandChecksを保存backend差替えで再利用し、全業務操作・失敗注入をFirestore模擬REST上で再検証する。既存の認証済みAPI回帰にはネイティブDrive原本のstaging、別実行、下書きの本人限定、共有確定、ゴミ箱・復元を追加。合成テストであり実環境未検証。
+
+## 無料枠と保存容量の制約
+公式仕様 (https://firebase.google.com/docs/firestore/quotas?hl=ja) 無料1GiB、5万読取/2万書込/2万削除/日、10GiB送信/月。文書上限1MiB。今回のJSON field valueは検索に使わないため単一フィールド索引から除外する（https://firebase.google.com/docs/firestore/best-practices?hl=ja）。データの増加に伴う旧不変blobの累積は将来の容量警告・回収対象。到達可能性、最新/退避世代、途中の未完了処理の参照を照合し、独立バックアップ確認前は物理削除しない。無料枠の実使用量と実速度は別の受入ゲートであり未確認。
