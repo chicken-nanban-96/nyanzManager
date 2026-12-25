@@ -2665,15 +2665,15 @@ function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,n
  function runScheduledNotifications(){
   try{return withRequest(()=>{
    checkAuth(port.readAuth());let bounded=false,current;if(typeof journal.readScheduledCurrent==="function"&&typeof journal.commitScheduledNotifications==="function"){current=journal.readScheduledCurrent();bounded=current.ok;if(!bounded&&current.code!=="NOT_IMPLEMENTED")return current}if(!bounded)current=journal.readCurrent({metadataOnly:deferMedia});if(!current.ok)return current;
-   const {snapshot,generation,media}=current.data,originals=new Map(media.map(m=>[m.id,m]));
+   const {snapshot,generation,media,mediaQuota=null}=current.data,originals=new Map(media.map(m=>[m.id,m]));
    const model=createDemoData({initialState:snapshot,actor:"fixture-admin",mediaLookup:id=>originals.get(id),uuid,now:()=>new Date(now()).toISOString()});
    const z=model.notificationPreview();if(!z.ok)return z;
    // Operational alerts use the same per-recipient preferences and daily JST deduplication.
    // Optional quota/status failures must not interrupt appointment notifications.
    const at=now(),dayKey=t=>Number.isSafeInteger(t)&&t>=0&&t<=at?new Date(t+9*3600000).toISOString().slice(0,10):null,day=dayKey(at),events=[];
    const add=kind=>events.push({kind,occurrenceId:day,at,recipients:["fixture-admin","fixture-member"],target:null});
-   const bytes=media.reduce((n,m)=>n+(m.size??m.bytes?.length??0),0);
-   let warning=bytes>=maxCommittedBytes*0.8||media.length>=maxCommittedCount*0.8;
+   const bytes=mediaQuota?.bytes??media.reduce((n,m)=>n+(m.size??m.bytes?.length??0),0);
+   let warning=bytes>=maxCommittedBytes*0.8||(mediaQuota?.count??media.length)>=maxCommittedCount*0.8;
    if(typeof storageQuota==="function")try{const q=storageQuota();if(Number.isFinite(q?.used)&&Number.isFinite(q?.limit)&&q.limit>0&&q.used>=0)warning=warning||q.used>=q.limit*0.8}catch{}
    if(warning)add("storage_warning");
    if(typeof backupControl==="function")try{

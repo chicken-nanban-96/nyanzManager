@@ -10,6 +10,7 @@ function fakeNativeFirestore(project="nyanz-fs-fixture",namespace="native_123456
   assert.ok(path.endsWith(":commit"));stats.commit++;stats.writes+=body.writes.length;stats.writeIds.push(...body.writes.map(w=>(w.update?.name??w.delete).slice(prefix.length)));for(const w of body.writes){const n=w.update?.name??w.delete;assert.ok(n.startsWith(prefix));const old=docs.get(n),c=w.currentDocument;assert.ok(c);if(c.exists===false&&old||c.updateTime&&old?.updateTime!==c.updateTime)return response(409,{error:{status:"FAILED_PRECONDITION"}})}
   if(fault==="write"){fault=null;return response(500,{error:{status:"INTERNAL"}})}if(fault==="before"){fault=null;throw Error("TRANSPORT_LOST")}
   for(const w of body.writes){if(w.delete)docs.delete(w.delete);else docs.set(w.update.name,{...structuredClone(w.update),updateTime:"v"+ ++version})}
+  if(fault==="afterMismatch"){fault=null;const w=body.writes.find(x=>x.update?.name.includes("/r-note-"));assert.ok(w);const d=docs.get(w.update.name),value=JSON.parse(d.fields.value.stringValue);value.value.title="different concurrent value";d.fields.value.stringValue=JSON.stringify(value);throw Error("TRANSPORT_LOST")}
   if(fault==="after"){fault=null;throw Error("TRANSPORT_LOST")}return response(200,{writeResults:body.writes.map(()=>({}))})
  }
  return {request,docs,prefix,stats,reset,fail:v=>fault=v}

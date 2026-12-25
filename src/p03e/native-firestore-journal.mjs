@@ -127,13 +127,17 @@ function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSiz
  const readOriginalThumbnail=(key,g)=>original(key,g,m=>{if(typeof backend.getOriginalThumbnail!=="function")return no("THUMBNAIL_NOT_FOUND");const b=backend.getOriginalThumbnail(checkRaw(m),m),t=b&&detectMedia(b);return b&&t&&["image/jpeg","image/png"].includes(t.mime)?ok({bytes:b,mime:t.mime}):no("THUMBNAIL_NOT_FOUND")});
  function collect(s,prior,lookup){const needed=mediaRefs(s),out=[],old=new Map(prior.map(m=>[m.id,m]));for(const k of needed){const m=old.get(k);if(m)out.push(m);else{const v=lookup(k);assert(v&&v.id===k,"MEDIA_NOT_CONNECTED");out.push(storeOriginal(v))}}return out}
  function nextHead(s,media,generation,shape,rows,old=null,changes=[]){const format=old?.head.value.format??(leanHead?"native-v3":"native-v2"),base={kind:"head",format,generation,shape,...(format==="native-v3"?mediaStats(media):{mediaHash:hash(JSON.stringify(media.map(clean)))})};return format==="native-v1"?{...base,snapshotHash:hash(JSON.stringify(s))}:{...base,...(old?changedStats(old.head.value,changes,old.records):indexStats(rows,format==="native-v2"))}}
+ // v3 counters are not a unique commit receipt. On ambiguous transport failure,
+ // confirm the intended changed rows only, rather than assuming equal counters
+ // prove this request won. The successful path performs no additional reads.
+ function publish(changes,previous,next){try{store.commit(changes);return ok(true)}catch(e){if(e.message==="SIZE_LIMIT")throw e;const actual=store.get("head");if(!actual||!same(actual.value,next)){if(actual&&previous&&same(actual.value,previous.value))return no(e.message==="CONFLICT"?"STALE_GENERATION":e.message==="WRITE_FAILED"?"WRITE_FAILED":"OUTCOME_UNKNOWN");return no("OUTCOME_UNKNOWN")}if(next.format==="native-v3"){const targets=changes.filter(c=>c.id!=="head");for(let i=0;i<targets.length;i+=100){const batch=targets.slice(i,i+100),rows=store.getMany(batch.map(c=>c.id));if(!batch.every((c,k)=>c.value===null?rows[k]===null:rows[k]&&same(rows[k].value,c.value)))return no("OUTCOME_UNKNOWN")}}return ok(true)}}
  function write(s,media,old,generation){
   const prior=old?.records??new Map(),p=plan(s,media,prior),changes=[];
   for(const [k,v] of p.rows){const before=prior.get(k);if(!before||!same(before.value,v))changes.push({id:k,version:before?.version??null,value:v})}
   for(const [k,v] of prior)if(!p.rows.has(k))changes.push({id:k,version:v.version,value:null});
   const h=nextHead(s,media,generation,p.shape,p.rows,old,changes);changes.push({id:"head",version:old?.head.version??null,value:h});
   assert(changes.length<=450,"SIZE_LIMIT");
-  try{store.commit(changes)}catch(e){if(e.message==="SIZE_LIMIT")throw e;const actual=store.get("head");if(!actual||!same(actual.value,h)){if(actual&&old&&same(actual.value,old.head.value))return no(e.message==="CONFLICT"?"STALE_GENERATION":e.message==="WRITE_FAILED"?"WRITE_FAILED":"OUTCOME_UNKNOWN");return no("OUTCOME_UNKNOWN")}}
+  const published=publish(changes,old?.head??null,h);if(!published.ok)return published;
   // A Firestore atomic commit is the durability boundary. No reread of each
   // immutable row, no manifest graph, no second publication.
   headMemo=null;memo=null;mediaMemo=null;
@@ -146,13 +150,13 @@ function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSiz
  // The owner scheduler depends on cats, reservations, plans, memberships,
  // benefit uses, relations and notification state. It never needs old ledgers.
  function readScheduledCurrent(){return locked(()=>{
-  const docs=store.query({kinds:["head","notification","aux","setting","media"]}),h=docs.find(d=>d.id==="head");assert(validHead(h));if(!isIndexedHead(h.value)||!scope)return no("NOT_IMPLEMENTED");
+  const h=head();assert(validHead(h));if(!isIndexedHead(h.value)||!scope)return no("NOT_IMPLEMENTED");const compact=h.value.format==="native-v3",docs=store.query({kinds:["notification","aux","setting",...(!compact?["media"]:[])]});
   const types=["cat","appointment","examinationPlan","membership","benefitUse","relation"],rows=store.query({lookups:types.map(t=>"type:"+t)});
   for(const type of types)if(rows.filter(d=>d.value.type===type).length!==(h.value.recordCounts[type]??0))return no("NOT_IMPLEMENTED");
   assert(rows.every(d=>d.value.kind==="record"&&types.includes(d.value.type)&&d.id===recordId(d.value.type,d.value.value.id)&&d.value.value.type===d.value.type));
   const data=reconstruct(h.value.shape,[...docs,...rows],{paged:true}),media=data.media.map(m=>{checkRaw(m);return clean(m)});
-  verifyMediaHead(h.value,media);
-  scheduleMemo={head:h,before:copy(data.snapshot.notifications)};return ok({generation:h.value.generation,snapshot:data.snapshot,media})
+  if(!compact)verifyMediaHead(h.value,media);
+  scheduleMemo={head:h,before:copy(data.snapshot.notifications)};return ok({generation:h.value.generation,snapshot:data.snapshot,media,...(compact?{mediaQuota:{count:h.value.mediaCount,bytes:h.value.mediaBytes}}:{})})
  })}
  function commitScheduledNotifications(next,expected){return locked(()=>{
   const m=scheduleMemo;scheduleMemo=null;if(!m||m.head.value.generation!==expected)return no("STALE_GENERATION");
@@ -164,13 +168,14 @@ function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSiz
   const changes=additions.map(n=>{order+=1024;assert(gen(order));return {id:"n-"+n.userId+"-"+n.id,version:null,value:{kind:"notification",actor:n.userId,value:n,order}}});
   const generation=expected+1,shape=copy(h.value.shape);shape.notification.generation=next.generation;shape.notification.sequence=next.sequence;
   const headNext={...h.value,generation,shape,...changedStats(h.value,changes,new Map())};
-  try{store.commit([...changes,{id:"head",version:h.version,value:headNext}])}catch(e){const actual=store.get("head");if(!actual||!same(actual.value,headNext)){if(actual&&same(actual.value,h.value))return no(e.message==="CONFLICT"?"STALE_GENERATION":e.message==="WRITE_FAILED"?"WRITE_FAILED":"OUTCOME_UNKNOWN");return no("OUTCOME_UNKNOWN")}}
+  const published=publish([...changes,{id:"head",version:h.version,value:headNext}],h,headNext);if(!published.ok)return published;
   memo=null;headMemo=null;mediaMemo=null;return ok({generation})
  })}
  // Notifications need their own preferences/inbox only; never rebuild medical records or old ledgers.
  function tryNotificationCommand({actor,action,deltaBase=null,prepare}){
   return locked(()=>{
    assert(actors.includes(actor)&&typeof prepare==="function","INVALID_REFERENCE");
+   if(action==="notification.settings.get"){const [h,...prefs]=store.getMany(["head",...actors.map(a=>"ns-"+a)]);assert(validHead(h));const settings={};for(let i=0;i<actors.length;i++){const a=actors[i],d=prefs[i];assert(d?.value.kind==="aux"&&d.value.slot==="notification-setting"&&d.value.actor===a);settings[a]=copy(d.value.value)}const shape=h.value.shape.notification,before={generation:shape.generation,sequence:shape.sequence,settings,inbox:Object.fromEntries(actors.map(a=>[a,[]]))},prepared=prepare(before);if(!prepared?.ok)return prepared??no("INTEGRITY_ERROR");return ok({result:prepared.result,generation:h.value.generation,notificationGeneration:shape.generation})}
    const docs=store.query({kinds:["head","notification","aux"]}),h=docs.find(d=>d.id==="head");assert(validHead(h));
    if(!isIndexedHead(h.value)||h.value.format!=="native-v3"&&deltaBase!==null&&deltaBase!==h.value.generation)return no("NOT_IMPLEMENTED");
    const shape=h.value.shape.notification,settings={},inbox={};
@@ -193,7 +198,7 @@ function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSiz
    assert(next.generation>before.generation);if(changes.length>=450)return no("NOT_IMPLEMENTED");
    const generation=h.value.generation+1,nextShape=copy(h.value.shape);nextShape.notification.generation=next.generation;
    const headNext={...h.value,generation,shape:nextShape,...changedStats(h.value,changes,prior)};
-   try{store.commit([...changes,{id:"head",version:h.version,value:headNext}])}catch(e){const actual=store.get("head");if(!actual||!same(actual.value,headNext)){if(actual&&same(actual.value,h.value))return no(e.message==="CONFLICT"?"STALE_GENERATION":e.message==="WRITE_FAILED"?"WRITE_FAILED":"OUTCOME_UNKNOWN");return no("OUTCOME_UNKNOWN")}}
+   const published=publish([...changes,{id:"head",version:h.version,value:headNext}],h,headNext);if(!published.ok)return published;
    memo=null;headMemo=null;mediaMemo=null;
    return ok({result:prepared.result,generation,notificationGeneration:next.generation,delta:{baseGeneration:h.value.generation,generation,actor,shared:{},notification:{generation:next.generation,sequence:next.sequence,settings:next.settings[actor],inbox:next.inbox[actor]}}})
   })
@@ -220,7 +225,7 @@ function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSiz
    const changes=[{id:pref.id,version:pref.version,value:{...pref.value,value:updated}},{id:opId("notes",req.operationId),version:null,value:{kind:"operation",group:"notes",key:req.operationId,value:entry,order}}];
    const generation=h.value.generation+1,shape=copy(h.value.shape);shape.groups.notes.generation=next.notes.generation;
    const headNext={...h.value,generation,shape,...changedStats(h.value,changes,new Map([[pref.id,pref]]))};
-   try{store.commit([...changes,{id:"head",version:h.version,value:headNext}])}catch(e){const actual=store.get("head");if(!actual||!same(actual.value,headNext)){if(actual&&same(actual.value,h.value))return no(e.message==="CONFLICT"?"STALE_GENERATION":e.message==="WRITE_FAILED"?"WRITE_FAILED":"OUTCOME_UNKNOWN");return no("OUTCOME_UNKNOWN")}}
+   const published=publish([...changes,{id:"head",version:h.version,value:headNext}],h,headNext);if(!published.ok)return published;
    memo=null;headMemo=null;mediaMemo=null;
    return ok({entry,delta:{baseGeneration:h.value.generation,generation,actor,shared:{notes:{generation:next.notes.generation,rows:{},history:{unchanged:true}}},settings:updated}})
   })
@@ -322,7 +327,7 @@ function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSiz
    const nextShape=copy(shape);nextShape.groups[g].generation=next[g].generation;nextShape.notification.generation=afterN.generation;nextShape.notification.sequence=afterN.sequence;
    const generation=h.value.generation+1,headNext={...h.value,generation,shape:nextShape,...quota,...changedStats(h.value,changes,new Map(current?[[key,current]]:[]))};
    // After an attempted atomic commit never switch to the full mutation path.
-   try{store.commit([...changes,{id:"head",version:h.version,value:headNext}])}catch(e){const actual=store.get("head");if(!actual||!same(actual.value,headNext)){if(actual&&same(actual.value,h.value))return no(e.message==="CONFLICT"?"STALE_GENERATION":e.message==="WRITE_FAILED"?"WRITE_FAILED":"OUTCOME_UNKNOWN");return no("OUTCOME_UNKNOWN")}}
+   const published=publish([...changes,{id:"head",version:h.version,value:headNext}],h,headNext);if(!published.ok)return published;
    memo=null;headMemo=null;mediaMemo=null;
    if(committedFresh.length&&typeof backend.renameOriginal==="function")try{const names=originalNamePlan(next,committedFresh,hash);for(const m of committedFresh)backend.renameOriginal(m.raw,m,names.get(m.id))}catch{}
    const delta={baseGeneration:h.value.generation,generation,actor,...(removedIds.length?{mediaPrune:removedIds}:{}),...(committedFresh.length?{media:{upsert:committedFresh.map(({id,name,mime,ext,size})=>({id,name,mime,ext,size})),remove:[],append:true}}:{}),shared:{[g]:{generation:next[g].generation,rows:{[t]:{upsert:[item],remove:[],append:true}},history:statusEvent?{appendStatus:[{type:statusEvent.type,recordId:statusEvent.recordId,at:statusEvent.at,actor:statusEvent.actor,before:{status:statusEvent.before.status},after:{status:statusEvent.after.status,statusReason:statusEvent.after.statusReason??""}}]}:{unchanged:true}}},...(added.length?{notificationMeta:{generation:afterN.generation,sequence:afterN.sequence}}:{})};
