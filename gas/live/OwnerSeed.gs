@@ -387,7 +387,7 @@ function liveRecordTrialFinish_(d){
   // A tiny valid JPEG-like fixture exercises actual native media and journal
   // reference publication, not upload time of a real user's large file.
   const bytes=Uint8Array.from([255,216,255,0,255,217]),upload=send("media.upload",{uploadId:"record-trial-image",name:"fixture.jpg",mime:"image/jpeg",size:bytes.length,sha256:d.hashBytes(bytes),base64:d.binaryTransfer.encode(bytes)});
-  const media=upload.r.data,packet={value:"架空資料",attachments:[{attachmentId:media.id,kind:"image",caption:"架空試験"}]};
+  const media=upload.r.data,packet={value:{editorSchemaVersion:1,doc:{type:"doc",content:[{type:"paragraph",content:[{type:"text",text:"架空資料"}]}]}},attachments:[{id:"trial-use",attachmentId:media.id,placement:"standalone",displayMode:"card",previewSize:"medium",displayName:"fixture.jpg",rank:0}]};
   // Use the production rich codec's native attachment packet form.
   const note=send("record.create",{operationId:"trial-attachment-note",type:"note",fields:{title:"架空資料試験",scope:{mode:"none",catIds:[]},hospitalId:null,folderId:null,tagIds:[],body:packet}},{includeView:true,historyMode:"paged",deltaBase:view.r.data.generation});
   const verified=send("media.readNative",{id:media.id});
@@ -422,13 +422,24 @@ function liveRecordMigration_(d,activate=false){
   if(d.mode!=="LIVE_PRIVATE"||p.get("P03L_INIT")!=="COMPLETE"||p.get("P03L_HTTP_ENABLE")!=="0")return no("HTTP_MUST_BE_DISABLED");
   const trial=JSON.parse(p.get("P03L_RECORD_TRIAL_STATE")||"null");
   if(trial?.release!==NYANZ_RECORD_RELEASE_||!trial.functionalPassed||!trial.meetsTarget)return no("TRIAL_NOT_PASSED");
-  const {service}=livePortableService_(d,{restore:true});
-  const backup=service.verify({makeJournal:port=>livePortableJournal_(d,port)});if(!backup.ok)return backup;
-  const port=createDrivePort({...d,fastGuard:true,reuseCreatedMeta:true}),start=d.nowMs();
+  const {service,archiveId,sourceId}=livePortableService_(d,{restore:true});
+  if(sourceId!==d.rootId)return no("BACKUP_SOURCE_CHANGED");
+  const plan=service.openReadPort().plan,port=createDrivePort({...d,fastGuard:true,reuseCreatedMeta:true});
+  const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b),current=port.withLock(()=>port.readHead()),old=JSON.parse(p.get(oldKey)||"null");
+  if(!same(current,plan.head)&&!(activate&&same(old,plan.head)&&current.generation===plan.head.generation+1))return no("BACKUP_SOURCE_CHANGED");
+  // Verify the completed independent archive once per pinned immutable plan.
+  // Never accept an old archive or another root merely because its generation matches.
+  const receiptKey="P03L_RECORD_ARCHIVE_VERIFIED",receipt=JSON.stringify({release:NYANZ_RECORD_RELEASE_,archiveId,sourceId,head:plan.head,snapshotHash:plan.snapshotHash,mediaHash:plan.mediaHash});
+  if(p.get(receiptKey)!==receipt){
+   const backup=service.verify({makeJournal:port=>livePortableJournal_(d,port)});if(!backup.ok)return backup;
+   if(backup.data.sourceGeneration!==plan.head.generation||backup.data.snapshotHash!==plan.snapshotHash||backup.data.mediaHash!==plan.mediaHash)return no("INTEGRITY_ERROR");
+   p.set(receiptKey,receipt);
+  }
+  const start=d.nowMs();
   const backend={...port,withLock:fn=>port.withLock(()=>{
    if(p.get("P03L_HTTP_ENABLE")!=="0"||p.get("P03L_INIT")!=="COMPLETE")throw Error("DISABLED");
    const h=port.readHead(),old=JSON.parse(p.get(oldKey)||"null");
-   if(h.generation!==backup.data.sourceGeneration&&!(activate&&old?.generation===backup.data.sourceGeneration&&h.generation===old.generation+1))throw Error("BACKUP_SOURCE_CHANGED");
+   if(!same(h,plan.head)&&!(activate&&same(old,plan.head)&&h.generation===old.generation+1))throw Error("BACKUP_SOURCE_CHANGED");
    return fn();
   })};
   const journal=liveRecordJournal_(d,backend),getCheckpoint=()=>JSON.parse(p.get(key)||"null");
