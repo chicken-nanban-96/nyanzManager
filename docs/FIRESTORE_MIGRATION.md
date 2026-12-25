@@ -13,3 +13,6 @@
 
 ## 所有者向け候補（まだ実行しない）
 `scripts/build-firestore-candidate.mjs` は新規の独立したGASの所有者専用合成試験バンドルを生成する。既存の認証・staging・原本の14項目smokeをFirestore journalに接続する。別GCPプロジェクト・新規非公開Drive root・未使用namespaceを必須とし、認証と原本はDrive、journalのみFirestore。HTTP入口なし。既存本番への適用方法ではない。実際のGAS権限・API速度・無料枠・索引除外は未検証。
+
+## 追加の業務回帰
+既存commandChecksを保存backend差替えで再利用し、全業務操作・失敗注入をFirestore模擬REST上で再検証する。既存の認証済みAPI回帰にはネイティブDrive原本のstaging、別実行、下書きの本人限定、共有確定、ゴミ箱・復元を追加。合成テストであり実環境未検証。

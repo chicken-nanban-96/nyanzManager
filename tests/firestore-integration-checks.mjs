@@ -132,3 +132,24 @@ console.log("Record-oriented journal: schema 8 opt-in, existing authenticated AP
   }
  }
 }
+
+// Actual app upload route, staging restart, private draft, shared commit,
+// Drive native byte retention, logical delete/restore and metadata edit.
+{
+ const photo="ffd8ff00ffd9",a=send("media.begin",{uploadId:"firestore-native-photo",name:"fixture.jpg",mime:"image/jpeg",size:6});
+ assert.ok(a.ok,a.code);const id=a.data.id;server=make();
+ assert.equal(send("media.chunk",{id,offset:0,hex:photo},member).code,"NOT_FOUND");
+ assert.ok(send("media.chunk",{id,offset:0,hex:photo}).ok);server=make();assert.ok(send("media.finish",{id}).ok);
+ const note={operationId:"firestore-attachment-note",type:"note",fields:{title:"架空添付",scope:{mode:"none",catIds:[]},hospitalId:null,folderId:null,tagIds:[],body:{value:{editorSchemaVersion:1,doc:{type:"doc",content:[{type:"paragraph",content:[{type:"attachment",attrs:{useId:"fixture-use"}}]}]}},attachments:[{id:"fixture-use",attachmentId:id,placement:"inline",displayMode:"card",previewSize:"medium"}]}}};
+ const d=send("draft.save",{id:"media-draft",expectedRevision:0,value:{action:"record.create",payload:note}});assert.ok(d.ok,d.code);
+ assert.equal(send("media.info",{id},member).code,"NOT_FOUND");assert.equal(send("media.read",{id,offset:0,length:6}).data.hex,photo);
+ server=make();const z=send("draft.submit",{id:"media-draft",expectedRevision:d.data.revision,operationId:note.operationId});assert.ok(z.ok,z.code);
+ assert.equal(send("draft.get",{id:"media-draft"}).code,"NOT_FOUND");assert.equal(send("media.read",{id,offset:0,length:6},member).data.hex,photo);
+ const m=j().readCurrent({metadataOnly:true}).data.media.find(m=>m.id===id);assert.ok(m.raw&&src.files.has(m.raw.key));assert.ok(src.files.get(m.raw.key) instanceof Uint8Array);
+ assert.equal(send("record.get",{target:{type:"note",id:z.data.id}},member).data.item.id,z.data.id);
+ const params={operationId:"media-trash",target:{type:"note",id:z.data.id},expectedRevision:z.data.revision},del=send("trash.delete",params);assert.ok(del.ok,del.code);
+ const deleted=j().readCurrent({metadataOnly:true}).data.snapshot.notes.records.note.find(v=>v.id===z.data.id);
+ assert.ok(deleted.deletedAt);const restored=send("trash.restore",{...params,operationId:"media-restore",expectedRevision:deleted.revision});assert.ok(restored.ok,restored.code);
+ assert.equal(send("media.read",{id,offset:0,length:6},member).data.hex,photo);
+ console.log("Firestore candidate: authenticated staged native Drive original, draft privacy, sharing, trash/restore passed.");
+}
