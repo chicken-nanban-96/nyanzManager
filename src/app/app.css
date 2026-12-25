@@ -376,3 +376,8 @@ body[data-theme=dark] .calendar :is(.saturday .day-number,.weekday.saturday){col
  .feature-button{padding:7px 8px;gap:6px}
  .cat-checks .check{max-width:100%}
 }
+
+/* Signed-out screen uses the same brand and layout as login, without app navigation. */
+body[data-logged-out=true] #header,body[data-logged-out=true] #nav{display:none!important}
+.logout-panel .logout-message{font-weight:600;margin:18px 0 6px}
+.logout-panel .login-subtitle{margin:0 0 24px}

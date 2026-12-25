@@ -43,4 +43,11 @@ await test("同じタブの更新で有効なsessionを再取得・期限切れ�
  for(const code of ["BUSY","OUTCOME_UNKNOWN","MAINTENANCE","DISABLED"])assert.equal(sessionRejected({code}),false);
  for(const code of ["SESSION_EXPIRED","UNAUTHENTICATED","FORBIDDEN"])assert.equal(sessionRejected({code}),true);
 });
+await test("ログアウト画面は認可結果を区別しナビを隠す",()=>{
+ const source=readFileSync(new URL("../src/app/connected-google.mjs",import.meta.url),"utf8"),body=source.slice(source.indexOf("function showLoggedOut"),source.indexOf("const allowed="));assert.ok(body.startsWith("function showLoggedOut"));
+ const node=()=>({dataset:{},children:[],append(...v){this.children.push(...v)},replaceChildren(...v){this.children=v},addEventListener(k,f){this[k]=f}});const header=node(),nav=node(),view=node(),document={body:{dataset:{liveUi:"true"}},createElement:node};let redirected=false;
+ const render=new Function("document","$","msg","view","location","REDIRECT",body+";return showLoggedOut")(document,id=>({header,nav})[id],()=>{},view,{replace:u=>{redirected=u===REDIRECT}},REDIRECT);
+ render(true);assert.equal(document.body.dataset.loggedOut,"true");assert.ok(header.hidden&&nav.hidden);assert.equal(view.children[0].className,"login-panel logout-panel");assert.equal(view.children[0].children[0].src,"./icon-brand-192.png");assert.equal(view.children[0].children[2].textContent,"ログアウトしました。");view.children[0].children[4].click();assert.ok(redirected);
+ render(false);assert.match(view.children[0].children[2].textContent,/失効は未確認/);
+});
 console.table(rows);if(rows.some(x=>!x.ok))process.exitCode=1;

@@ -5,6 +5,18 @@ import {mountConnectedApp} from "./connected-start.mjs";
 const $=id=>document.getElementById(id),notice=$("notice"),view=$("view"),login=$("google-login"),logout=$("google-logout");
 let token=null,model=null,busy=false,leaving=false;
 const msg=s=>{notice.textContent=s};
+function showLoggedOut(confirmed){
+ document.body.dataset.loggedOut="true";
+ for(const id of ["header","nav"]){const el=$(id);if(el)el.hidden=true}
+ msg("");
+ const panel=document.createElement("section");panel.className="login-panel logout-panel";
+ const img=document.createElement("img");img.src=document.body.dataset.liveUi==="true"?"./icon-brand-192.png":"./icon-192.png";img.alt="";
+ const title=document.createElement("h1");title.textContent="にゃんまね";
+ const subtitle=document.createElement("p");subtitle.className="logout-message";subtitle.textContent=confirmed?"ログアウトしました。":"端末の認証情報を消去しました。サーバー側の失効は未確認です。";
+ const farewell=document.createElement("p");farewell.className="login-subtitle";farewell.textContent=confirmed?"またね、にゃん！ 🐾":"ログイン画面から再接続できます。";
+ const b=document.createElement("button");b.type="button";b.className="primary";b.textContent="ログイン画面に戻る";b.addEventListener("click",()=>location.replace(REDIRECT));
+ panel.append(img,title,subtitle,farewell,b);view.replaceChildren(panel);
+}
 const allowed=location.origin===new URL(REDIRECT).origin&&[new URL(REDIRECT).pathname,new URL(REDIRECT).pathname+"index.html"].includes(location.pathname);
 const search=location.search,callback=isGoogleCallback(search);
 let cleaned=!callback;
@@ -29,8 +41,7 @@ if(!allowed||!cleaned||!validGoogleConfig(config)){
  login.addEventListener("click",()=>run(async()=>{msg("");const prior=tab.read();if(prior){token=prior.session;const retired=await client.call("session.logout",{});if(!retired.ok&&!sessionRejected(retired)){token=null;msg("接続を確認できませんでした。更新で再試行してください。");return}clear()}const r=await flow.begin();if(!r.ok){msg("認証を開始できませんでした。");return}location.assign(r.url)}));
  logout.addEventListener("click",()=>run(async()=>{
   const r=await client.call("session.logout",{});clear();flow.clear();
-  view.textContent=r.ok?"ログアウトしました。":"端末の認証情報を消去しました。サーバー側の失効は未確認です。";
-  const b=document.createElement("button");b.type="button";b.textContent="ログイン画面に戻る";b.addEventListener("click",()=>location.replace(REDIRECT));view.append(b);
+  showLoggedOut(r.ok);
  }));
  window.addEventListener("pagehide",()=>{leaving=true;model?.disconnect();model=null;token=null;logout.hidden=true});
  window.addEventListener("pageshow",e=>{if(e.persisted)location.replace(REDIRECT)});
