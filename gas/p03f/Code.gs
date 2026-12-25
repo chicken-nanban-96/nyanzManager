@@ -616,6 +616,102 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
    clearCheckpoint();return ok({generation:next.generation,changed:true,complete:true,progress:total,total});
   })
  }
+
+ // Owner-only, bounded preparation of schema 8. The source HEAD is never
+ // replaced while rows, indexes and the compatibility view are prepared.
+ function recordMigrationStep({getCheckpoint,setCheckpoint,shouldYield=()=>false,maxWrites=12,maxVerify=12}={}){
+  return locked(()=>{
+   if(typeof getCheckpoint!=="function"||typeof setCheckpoint!=="function"||typeof shouldYield!=="function"||!gen(maxWrites)||maxWrites<1||maxWrites>32||!gen(maxVerify)||maxVerify<1||maxVerify>64)return no("VALIDATION_ERROR");
+   const {h,m}=manifestHead();if(m.schemaVersion===8)return no("ALREADY_INITIALIZED");
+   const old=load(true),s=old.snapshot,plan=graphPlan(s),sourceHash=hash(JSON.stringify(s)),mediaHash=hash(JSON.stringify(old.mediaIndex)),byBucket=new Map();
+   for(const [key,value] of plan.rows){const k=bucketOf(key);if(!byBucket.has(k))byBucket.set(k,[]);byBucket.get(k).push([key,value])}
+   const bucketKeys=[...byBucket.keys()].sort(),ordered=bucketKeys.flatMap(k=>byBucket.get(k));
+   const meta={layout:plan.layout,mediaIndex:old.mediaIndex,access:mediaAccess(s),concernHistory:concernHistory(s),relationTargets:relationTargets(s)};
+   for(const [k,v] of [...historyIndexes(s)].sort((a,b)=>a[0].localeCompare(b[0])))meta["history-"+k]=v;
+   for(const [k,v] of Object.entries(viewValues(s)))meta["view-"+k]=v;
+   const metaKeys=Object.keys(meta),same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+   const saved=getCheckpoint();
+   let st=saved===null?null:JSON.parse(read(saved));
+   if(st===null)st={schema:1,source:h,sourceHash,mediaHash,bucketKeys,metaKeys,rowsTotal:ordered.length,rowsDone:0,bucketDone:{},partialBucket:null,metaDone:{},partialMeta:null,candidate:null,verified:0,ready:false};
+   if(!exact(st,["schema","source","sourceHash","mediaHash","bucketKeys","metaKeys","rowsTotal","rowsDone","bucketDone","partialBucket","metaDone","partialMeta","candidate","verified","ready"])||st.schema!==1||!same(st.source,h)||st.sourceHash!==sourceHash||st.mediaHash!==mediaHash||!same(st.bucketKeys,bucketKeys)||!same(st.metaKeys,metaKeys)||st.rowsTotal!==ordered.length)return no("SOURCE_MISMATCH");
+   if(!plain(st.bucketDone)||!plain(st.metaDone)||!gen(st.rowsDone)||st.rowsDone>ordered.length||!gen(st.verified)||st.verified>ordered.length||typeof st.ready!=="boolean")throw Error("INTEGRITY_ERROR");
+   const done=Object.keys(st.bucketDone),metaDone=Object.keys(st.metaDone);
+   if(done.some((k,i)=>k!==bucketKeys[i])||metaDone.some((k,i)=>k!==metaKeys[i]))throw Error("INTEGRITY_ERROR");
+   if(st.rowsDone!==done.reduce((n,k)=>n+byBucket.get(k).length,0)+(st.partialBucket?.offset??0))throw Error("INTEGRITY_ERROR");
+   const persist=()=>{const ref=put(st);setCheckpoint(ref);if(!same(getCheckpoint(),ref))throw Error("WRITE_FAILED")};
+   const report=()=>ok({sourceGeneration:h.generation,complete:st.ready,phase:st.ready?"ready":st.candidate?"verify":Object.keys(st.bucketDone).length<bucketKeys.length?"records":"indexes",records:st.rowsDone,totalRecords:ordered.length,indexes:Object.keys(st.metaDone).length,totalIndexes:metaKeys.length,verified:st.verified,candidateGeneration:st.candidate?h.generation+1:null});
+   if(st.ready)return report();
+   let writes=0;
+   while(!st.candidate&&Object.keys(st.bucketDone).length<bucketKeys.length&&writes<maxWrites&&!shouldYield()){
+    const k=bucketKeys[Object.keys(st.bucketDone).length],rows=byBucket.get(k);
+    const p=st.partialBucket??{key:k,offset:0,rows:{}};
+    if(!exact(p,["key","offset","rows"])||p.key!==k||!gen(p.offset)||p.offset>rows.length||!plain(p.rows)||Object.keys(p.rows).length!==p.offset)throw Error("INTEGRITY_ERROR");
+    for(let i=0;i<p.offset;i++){const [key,value]=rows[i],d=p.rows[key];graphDescriptor(d);if(d.sha256!==hash(JSON.stringify(value)))throw Error("INTEGRITY_ERROR")}
+    if(p.offset<rows.length){
+     const [key,value]=rows[p.offset];p.rows[key]=putGraphValue(value);p.offset++;st.rowsDone++;st.partialBucket=p;writes++;
+    }else{st.bucketDone[k]=putSegments(p.rows);st.partialBucket=null;writes++}
+   }
+   // Reuse existing verified schema-7 segments wherever possible.
+   function priorFor(k){
+    if(k==="mediaIndex")return old.mediaIndexDescriptor;
+    if(k==="access"||k==="concernHistory")return old.selectiveParts?.[k]??null;
+    if(k.startsWith("view-"))return old.selectiveParts?.[k.slice(5)]??null;
+    return null;
+   }
+   while(!st.candidate&&Object.keys(st.bucketDone).length===bucketKeys.length&&Object.keys(st.metaDone).length<metaKeys.length&&writes<maxWrites&&!shouldYield()){
+    const k=metaKeys[Object.keys(st.metaDone).length],raw=JSON.stringify(meta[k]),sha256=hash(raw),prior=priorFor(k);
+    if(!raw.length||raw.length>segmentUnitLimit)throw Error("SIZE_LIMIT");
+    if(!st.partialMeta&&prior?.sha256===sha256&&prior.units===raw.length){st.metaDone[k]=prior;continue}
+    const p=st.partialMeta??{key:k,units:raw.length,sha256,at:0,segments:[]};
+    if(!exact(p,["key","units","sha256","at","segments"])||p.key!==k||p.units!==raw.length||p.sha256!==sha256||!gen(p.at)||p.at>=raw.length||!Array.isArray(p.segments))throw Error("INTEGRITY_ERROR");
+    let size=Math.min(segmentSize,raw.length-p.at),piece;for(;;){piece={offset:p.at,text:raw.slice(p.at,p.at+size)};if(byteSize(JSON.stringify(piece))<=maxBytes)break;if(size<=1)throw Error("SIZE_LIMIT");size=Math.floor(size/2)}
+    p.segments.push(put(piece));p.at+=size;writes++;
+    if(p.at===raw.length){st.metaDone[k]={units:p.units,sha256:p.sha256,segments:p.segments};st.partialMeta=null}else st.partialMeta=p;
+   }
+   if(!st.candidate&&Object.keys(st.bucketDone).length===bucketKeys.length&&Object.keys(st.metaDone).length===metaKeys.length&&writes<maxWrites&&!shouldYield()){
+    const historyBuckets={},viewBase={};
+    for(const k of metaKeys){const d=st.metaDone[k],raw=JSON.stringify(meta[k]);if(!d||d.units!==raw.length||d.sha256!==hash(raw))throw Error("INTEGRITY_ERROR");d.segments.forEach(checkRef);if(k.startsWith("history-"))historyBuckets[k.slice(8)]=d;if(k.startsWith("view-"))viewBase[k.slice(5)]=d}
+    const next={schemaVersion:8,generation:h.generation+1,historyBuckets,layout:st.metaDone.layout,rowBuckets:st.bucketDone,viewBase,viewOverlay:{},mediaIndex:st.metaDone.mediaIndex,access:st.metaDone.access,concernHistory:st.metaDone.concernHistory,relationTargets:st.metaDone.relationTargets,visitContext:visitContext(s),overlay:[],chunkBytes};
+    next.graphHash=graphHash(next);st.candidate=put(next);writes++;
+   }
+   // Re-read each individual record in bounded verification batches. Do not
+   // publish a candidate merely because its index was successfully written.
+   if(st.candidate&&!shouldYield()){
+    const next=JSON.parse(read(st.candidate)),cache=new Map();
+    if(next.schemaVersion!==8||next.generation!==h.generation+1||next.graphHash!==graphHash(next)||!same(Object.keys(next.rowBuckets).sort(),bucketKeys))throw Error("INTEGRITY_ERROR");
+    let count=0;
+    while(st.verified<ordered.length&&count<maxVerify&&!shouldYield()){
+     const [key,value]=ordered[st.verified],b=bucketOf(key),rows=graphBucket(next,b,cache),expected=byBucket.get(b);
+     if(Object.keys(rows).length!==expected.length||!Object.hasOwn(rows,key)||rows[key].sha256!==hash(JSON.stringify(value))||!same(graphValue(rows[key]),value))throw Error("INTEGRITY_ERROR");
+     st.verified++;count++;
+    }
+    if(st.verified===ordered.length&&!shouldYield()){
+     if(!same(readSegments(next.layout),plan.layout)||!same(indexedMedia(next),old.mediaIndex)||!same(readGraphView(next),snapshotView(s))||!same(readSegments(next.access),mediaAccess(s))||!same(readSegments(next.relationTargets),relationTargets(s)))throw Error("INTEGRITY_ERROR");
+     st.ready=true;
+    }
+   }
+   persist();return report();
+  })
+ }
+ // Kept owner-only and separate from preparation. The saved source HEAD must
+ // be retained for recovery before publication, and the generation pinned.
+ function activateRecordGraph({getCheckpoint,rememberSource}={}){
+  return locked(()=>{
+   if(typeof getCheckpoint!=="function"||typeof rememberSource!=="function")return no("VALIDATION_ERROR");
+   const saved=getCheckpoint();if(saved===null)return no("NOT_READY");
+   const st=JSON.parse(read(saved)),{h,m}=manifestHead(),same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+   if(m.schemaVersion===8)return same(h.manifest,st.candidate)?ok({generation:h.generation,changed:false}):no("SOURCE_MISMATCH");
+   if(st.schema!==1||!st.ready||st.verified!==st.rowsTotal||!st.candidate||!same(st.source,h))return no("NOT_READY");
+   const old=load(true);if(st.sourceHash!==hash(JSON.stringify(old.snapshot))||st.mediaHash!==hash(JSON.stringify(old.mediaIndex)))return no("SOURCE_MISMATCH");
+   const candidate=JSON.parse(read(st.candidate));
+   if(candidate.schemaVersion!==8||candidate.generation!==h.generation+1||candidate.graphHash!==graphHash(candidate)||!same(indexedMedia(candidate),old.mediaIndex))throw Error("INTEGRITY_ERROR");
+   rememberSource(clone(h));
+   const next={generation:candidate.generation,manifest:st.candidate};memoFull=null;
+   try{backend.writeHead(next)}catch{try{if(!same(backend.readHead(),next))return no("OUTCOME_UNKNOWN")}catch{return no("OUTCOME_UNKNOWN")}}
+   try{if(!same(backend.readHead(),next))return no("OUTCOME_UNKNOWN")}catch{return no("OUTCOME_UNKNOWN")}
+   return ok({generation:next.generation,changed:true});
+  })
+ }
  function readGeneration(){return locked(()=>ok(manifestHead().h.generation))}
  function readViewCurrent(){return locked(()=>{const cached=cachedFull();if(cached){const s={...cached.snapshot};for(const k of Object.keys(groups))s[k]={...s[k],history:k==="medical"?concernHistory(cached.snapshot):[],conflicts:[],[k==="domain"?"operations":"ops"]:{}};return ok(clone({generation:cached.generation,snapshot:s,media:cached.media}))}const {h,m}=manifestHead();if(m.schemaVersion===8)return ok({generation:h.generation,snapshot:readGraphView(m),media:indexedMedia(m).map(mediaMetadata)});if(m.schemaVersion!==7){const x=load(true);return ok({generation:x.generation,snapshot:x.snapshot,media:x.media})}const s={schemaVersion:2,mode:"SYNTHETIC_ONLY"};for(const k of Object.keys(groups))s[k]=selectBase(m,k,false);s.notifications=readSegments(m.parts.notifications);if(m.parts.drafts)s.drafts=readSegments(m.parts.drafts);return ok({generation:h.generation,snapshot:s,media:indexedMedia(m).map(mediaMetadata)})})}
  function readMediaCurrent(actor){return locked(()=>{if(!actors.includes(actor))return no("FORBIDDEN");const {h,m}=manifestHead();if(![7,8].includes(m.schemaVersion))return no("NOT_IMPLEMENTED");const index=indexedMedia(m),access=readSegments(m.schemaVersion===8?m.access:m.parts.access),ids=new Set(index.map(r=>r.id));if(!exact(access,actors)||actors.some(a=>!Array.isArray(access[a])||new Set(access[a]).size!==access[a].length||access[a].some(id=>!ids.has(id))))throw Error("INTEGRITY_ERROR");const allowed=new Set(access[actor]);return ok({generation:h.generation,media:index.filter(r=>allowed.has(r.id)).map(mediaMetadata)})})}
@@ -764,7 +860,7 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
  })}
  // Called only with trusted model-generated state, not a client-supplied snapshot.
  function commit(s,expectedGeneration,lookup=resolveMedia){return locked(()=>{const old=load(deferMedia);if(!gen(expectedGeneration)||old.generation!==expectedGeneration)return no("STALE_GENERATION");if(old.snapshot.drafts&&!s.drafts)s={...s,drafts:old.snapshot.drafts};if(s.drafts&&s.drafts.generation<(old.snapshot.drafts||emptyDrafts()).generation)return no("STALE_GENERATION");for(const k of kinds)if(s[k].generation<old.snapshot[k].generation)return no("STALE_GENERATION");if(JSON.stringify(s)===JSON.stringify(old.snapshot))return ok({generation:old.generation});return publish(s,old.generation+1,old,lookup)})}
- return {initialize,initializeStep,readCurrent,clearRequestCache,repartition,repartitionStep,readGeneration,readViewCurrent,readMediaCurrent,readRecordCurrent,readHistoryCurrent,readOperationCurrent,tryVisitUpdate,referenceInventory,portableInventory,readOriginal,readOriginalRange,readOriginalThumbnail,renameOriginals,commit,mediaLimits:Object.freeze({maxFile,maxCommittedBytes:maxTotal,maxCommittedCount:maxCount,fullReadLimit,...(native?{nativeOriginals:true}:{})})};
+ return {initialize,initializeStep,readCurrent,clearRequestCache,repartition,repartitionStep,recordMigrationStep,activateRecordGraph,readGeneration,readViewCurrent,readMediaCurrent,readRecordCurrent,readHistoryCurrent,readOperationCurrent,tryVisitUpdate,referenceInventory,portableInventory,readOriginal,readOriginalRange,readOriginalThumbnail,renameOriginals,commit,mediaLimits:Object.freeze({maxFile,maxCommittedBytes:maxTotal,maxCommittedCount:maxCount,fullReadLimit,...(native?{nativeOriginals:true}:{})})};
 }
 
 return {validateSnapshot,createSnapshotJournal,originalNamePlan};
