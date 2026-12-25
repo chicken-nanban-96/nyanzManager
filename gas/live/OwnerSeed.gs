@@ -609,8 +609,9 @@ function liveThumbnailBatch_(d,port,journal,{reset=false,maxFiles=4,budgetMs=400
  const rows=[...all.values()].filter(eligible).sort((x,y)=>x.id.localeCompare(y.id)),catalogue=d.hash(JSON.stringify(rows.map(m=>[m.id,m.sha256])));
  let s=null;try{s=JSON.parse(p.get(key)||"null")}catch{}
  const valid=n=>Number.isSafeInteger(n)&&n>=0;
- if(reset||!s||s.catalogue!==catalogue||s.generation!==generation||s.total!==rows.length||![s.checked,s.cached,s.native,s.unavailable].every(valid)||s.checked!==s.cached+s.native+s.unavailable||s.checked>s.total)
+ if(reset||!s||s.catalogue!==catalogue||s.total!==rows.length||![s.checked,s.cached,s.native,s.unavailable].every(valid)||s.checked!==s.cached+s.native+s.unavailable||s.checked>s.total)
   s={generation,catalogue,total:rows.length,checked:0,cached:0,native:0,unavailable:0,excluded:all.size-rows.length,at:started};
+ s.generation=generation;s.excluded=all.size-rows.length;
  const summary=()=>({generation:s.generation,total:s.total,checked:s.checked,cached:s.cached,native:s.native,unavailable:s.unavailable,excluded:s.excluded,complete:s.checked===s.total,at:s.at});
  const save=()=>{s.at=d.nowMs();p.set(key,JSON.stringify(s))};
  const hex=bytes=>Array.from(bytes,x=>x.toString(16).padStart(2,"0")).join("");
@@ -621,7 +622,7 @@ function liveThumbnailBatch_(d,port,journal,{reset=false,maxFiles=4,budgetMs=400
   return true;
  }
  try{
-  save();
+  save();if(reset)p.remove("P03L_THUMBNAIL_WARMUP_RESCAN");
   for(let count=0;s.checked<rows.length&&count<maxFiles&&(count===0||d.nowMs()-started<budgetMs);count++){
    const m=rows[s.checked],name=d.hash(JSON.stringify([m.id,m.sha256]));
    const cached=port.withLock(()=>{if(port.readHead().generation!==generation)throw Error("STALE_GENERATION");return checkCached(port.readDerived(name),m)});
@@ -644,14 +645,15 @@ function liveThumbnailBatch_(d,port,journal,{reset=false,maxFiles=4,budgetMs=400
 function liveThumbnailWarmup_(d,{reset=false}={}){
  const p=d.properties;
  if(d.mode!=="LIVE_PRIVATE"||p.get("P03L_INIT")!=="COMPLETE"||p.get("P03L_HTTP_ENABLE")!=="LIVE_PRIVATE"||d.nativeOriginals!==true)return {ok:false,code:"NOT_READY"};
+ if(reset)p.set("P03L_THUMBNAIL_WARMUP_RESCAN","YES");
  const lock=LockService.getUserLock();if(!lock.tryLock(1000))return {ok:false,code:"BUSY"};
- try{const port=createDrivePort({...d,fastGuard:true,reuseCreatedMeta:true});return liveThumbnailBatch_(d,port,liveRecordJournal_(d,port),{reset})}
+ try{const port=createDrivePort({...d,fastGuard:true,reuseCreatedMeta:true});return liveThumbnailBatch_(d,port,liveRecordJournal_(d,port),{reset:p.get("P03L_THUMBNAIL_WARMUP_RESCAN")==="YES"})}
  finally{lock.releaseLock()}
 }
 function stopNyanzThumbnailWarmup(){for(const t of ScriptApp.getProjectTriggers())if(t.getHandlerFunction()==="tickNyanzThumbnailWarmup")ScriptApp.deleteTrigger(t)}
 function tickNyanzThumbnailWarmup(){
- const r=liveThumbnailWarmup_(p03gLiveDeps_());
- if(r.data?.complete||!r.ok&&!["BUSY","STALE_GENERATION"].includes(r.code))stopNyanzThumbnailWarmup();
+ const d=p03gLiveDeps_(),r=liveThumbnailWarmup_(d);
+ if((r.data?.complete&&d.properties.get("P03L_THUMBNAIL_WARMUP_RESCAN")!=="YES")||!r.ok&&!["BUSY","STALE_GENERATION"].includes(r.code))stopNyanzThumbnailWarmup();
  console.log(JSON.stringify(r));return r;
 }
 function startNyanzThumbnailWarmup(){
@@ -659,7 +661,10 @@ function startNyanzThumbnailWarmup(){
  if((r.ok&&!r.data?.complete||["BUSY","STALE_GENERATION"].includes(r.code))&&!ScriptApp.getProjectTriggers().some(t=>t.getHandlerFunction()==="tickNyanzThumbnailWarmup"))ScriptApp.newTrigger("tickNyanzThumbnailWarmup").timeBased().everyMinutes(5).create();
  console.log(JSON.stringify(r));return r;
 }
-function showNyanzThumbnailWarmup(){
- let s=null;try{s=JSON.parse(p03gLiveDeps_().properties.get("P03L_THUMBNAIL_WARMUP_STATUS")||"null")}catch{}
- if(s)delete s.catalogue;console.log(JSON.stringify(s));return s;
+function liveThumbnailStatus_(d){
+ const p=d.properties,num=n=>Number.isSafeInteger(n)&&n>=0;
+ let s=null,h=null;try{s=JSON.parse(p.get("P03L_THUMBNAIL_WARMUP_STATUS")||"null");h=JSON.parse(p.get("P03L_HEAD")||"null")}catch{}
+ if(!s||![s.generation,s.total,s.checked,s.cached,s.native,s.unavailable,s.excluded,s.at].every(num)||s.checked!==s.cached+s.native+s.unavailable||s.checked>s.total)return null;
+ return {generation:s.generation,total:s.total,checked:s.checked,cached:s.cached,native:s.native,unavailable:s.unavailable,excluded:s.excluded,at:s.at,complete:s.checked===s.total,current:h?.generation===s.generation};
 }
+function showNyanzThumbnailWarmup(){const s=liveThumbnailStatus_(p03gLiveDeps_());console.log(JSON.stringify(s));return s}
