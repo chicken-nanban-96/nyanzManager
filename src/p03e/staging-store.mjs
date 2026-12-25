@@ -37,6 +37,7 @@ function createStagingStore({port,mode,hash,hashBytes,byteSize,detectMedia,maxOr
     if(x.ready){const t=detectMedia(bytes,x.mime);if(!t||t.mime!==x.mime||t.ext!==x.ext)fail("INTEGRITY_ERROR")}
     p.materialized=bytes;return bytes;
    }});
+   if(raw)Object.defineProperty(x,"verifiedOriginal",{enumerable:false,value:()=>({bytes:x.bytes,raw:p.raw})});
    return x;
   }
   function piece(x,index){
