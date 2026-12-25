@@ -6,7 +6,9 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {setTimeout as sleep} from "node:timers/promises";
 import {startConnectedHost} from "./local-connected-host.mjs";
-const host=await startConnectedHost();
+const recordOriented=process.env.NYANZ_BROWSER_LEGACY!=="1";
+const host=await startConnectedHost({recordOriented});
+console.log("Browser storage: "+(recordOriented?"schema 8 record graph":"legacy"));
 let dir=null,chrome=null,launchError=null,stderr="";const sockets=[],rows=[];
 async function stopChrome(){
  if(chrome&&chrome.exitCode===null&&chrome.signalCode===null){const done=new Promise(ok=>chrome.once("exit",ok));chrome.kill();await Promise.race([done,sleep(2000)])}
@@ -240,6 +242,28 @@ try{
   await h.click('#edit-form button[type=submit]');await h.ready("document.querySelector('#form-error')?.textContent.includes('CONFLICT')&&!document.querySelector('#view').inert");await h.evaluate("window.confirm=()=>true");await h.click('[data-action="go"][data-value="menu"]');await h.click('[data-action="go"][data-value="conflicts"]');await h.click('[data-action="loadConflicts"]');await h.click('[data-action="showConflict"]');
   await h.ready("document.querySelector('#view').textContent.includes('管理者の更新')&&document.querySelector('textarea[aria-label=保存できなかった入力]').value.includes('共有者の入力')");await h.click('[data-action="adoptConflict"][data-value="mine"]');await h.ready("document.querySelector('#notice').textContent.includes('自分の入力を採用しました')&&document.querySelector('#view').textContent.includes('共有者の入力')");
   await h.click('[data-action="openHistory"]');await h.ready("document.querySelector('#view').textContent.includes('管理者の更新')");assert.deepEqual([...g.errors,...h.errors],[]);
+ });
+ await test("担当医一括変更の実画面・対象限定・本文と履歴保持",async()=>{
+  const post=async(path,payload)=>{const z=await fetch(host.origin+path,{method:"POST",headers:{Origin:host.origin,"Content-Type":"application/json"},body:JSON.stringify(payload)});assert.equal(z.status,200);return z.json()};
+  const session=await post("/fixture/session",{role:"admin"});assert.ok(session.ok);
+  let n=0;const api=async(action,payload={})=>{const z=await post("/fixture/command",{apiVersion:1,requestId:"doctor-browser-req-"+ ++n,auth:session.token,action,payload});assert.ok(z.ok,z.code);return z.data};
+  const create=async(type,fields)=>(await api("record.create",{operationId:"doctor-browser-op-"+ ++n,type,fields})).id;
+  const h=await create("hospital",{name:"ALL動物病院 行徳",isPrimary:true,primaryDoctorName:"荻野先生",memo:"架空病院"});
+  const fields={date:"2026-12-25",hospitalId:h,doctorKind:"other",doctorName:"",cats:[{catId:"cat-a",weightGrams:4500,regularCheck:"爪切り",body:"架空猫別本文\n【ソレンシア実施】"}],commonBody:"架空共通本文"};
+  const ids=[await create("visit",fields),await create("visit",{...fields,doctorName:"架空の別医師"})];
+  const get=id=>api("record.get",{target:{type:"visit",id}});
+  const before=await get(ids[0]),untouched=await get(ids[1]);
+  const g=await tab(debug);await g.role("admin");await g.click('[data-action="go"][data-value="menu"]');
+  await g.click('[data-action="go"][data-value="doctorBatch"]');
+  await g.ready("document.querySelector('#view').textContent.includes('変更対象：診察記録 1 件')");
+  await g.click('[data-action="doctorBatchApply"]');await g.click('[data-trash-confirm]');
+  await g.ready("document.querySelector('#notice').textContent.includes('変更確認済み 1 / 1 件')&&!document.querySelector('#view').inert");
+  const after=await get(ids[0]);assert.equal(after.item.doctor.kind,"primary");assert.equal(after.item.doctor.nameSnapshot,"荻野先生");
+  assert.deepEqual(after.item.cats,before.item.cats);assert.deepEqual(after.item.commonBody,before.item.commonBody);assert.deepEqual(after.item.commonAttachments,before.item.commonAttachments);
+  assert.deepEqual((await get(ids[1])).item,untouched.item);
+  const history=await api("record.historyPage",{target:{type:"visit",id:ids[0]},offset:0,limit:10,generation:null});assert.equal(history.total,1);
+  await g.click('[data-action="go"][data-value="menu"]');assert.equal(await g.evaluate("!!document.querySelector('[data-value=doctorBatch]')"),false);
+  assert.deepEqual(g.errors,[]);
  });
  console.table(rows);console.log("Connected browser checks: "+rows.length+" checks passed");
 }catch(e){console.error(e.message);process.exitCode=1}
