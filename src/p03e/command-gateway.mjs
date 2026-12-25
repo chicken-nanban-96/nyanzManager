@@ -212,7 +212,8 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
     const currentOnly=typeof journal.tryRecordWrite==="function"&&["record.list","record.page","record.searchPage","settings.get","trash.list","relation.list","tags.get","benefit.list","notification.list","notification.settings.get","draft.list","draft.get","storage.usage"].includes(r.action);
     const conflictOnly=typeof journal.readConflictsCurrent==="function"&&["conflict.list","conflict.get"].includes(r.action);
     const inventoryOnly=typeof journal.readMediaInventoryCurrent==="function"&&["storage.usage","media.upload","media.begin","media.chunk","media.finish","media.discard"].includes(r.action);
-    const read=conflictOnly?journal.readConflictsCurrent(actor):inventoryOnly?journal.readMediaInventoryCurrent({compact:true}):(currentOnly||r.action==="view.load"&&p.historyMode==="paged"&&p.includeDrafts===true)&&typeof journal.readViewCurrent==="function"&&deferMedia?journal.readViewCurrent():journal.readCurrent(deferMedia?{metadataOnly:true}:undefined);if(!read.ok)return read;
+    const scoped=typeof journal.readScopedCommand==="function"?journal.readScopedCommand(actor,r.action,p):null;if(scoped&&!scoped.ok&&scoped.code!=="NOT_IMPLEMENTED")return scoped;
+    const read=scoped?.ok?scoped:conflictOnly?journal.readConflictsCurrent(actor):inventoryOnly?journal.readMediaInventoryCurrent({compact:true}):(currentOnly||r.action==="view.load"&&p.historyMode==="paged"&&p.includeDrafts===true)&&typeof journal.readViewCurrent==="function"&&deferMedia?journal.readViewCurrent():journal.readCurrent(deferMedia?{metadataOnly:true}:undefined);if(!read.ok)return read;
     const {snapshot:s,generation,media=[],mediaQuota=null}=read.data,committed=new Map(media.map(m=>[m.id,m])),t=now();
     const draftState=s?.drafts||{generation:0,owners:{"fixture-admin":{},"fixture-member":{}}};
     function refs(x,out){if(!x||typeof x!=="object")return;if(own(x,"attachmentId"))out.add(x.attachmentId);for(const v of Object.values(x))refs(v,out)}
@@ -444,7 +445,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
      // Bind the compound operation to the source reservation and prevent
      // its internal link ID from being replayed as an independent command.
      entry.entry.signature=signature;link.entry.signature=JSON.stringify({actor,internalFor:op});
-     consumeDraft(next,result);const write=journal.commit(next,generation,lookup);return write.ok?resultOf(entry.entry):no(write.code||"MAINTENANCE");
+     consumeDraft(next,result);const write=read.data.scoped?journal.commitScopedCommand(next,generation,read.data.scoped):journal.commit(next,generation,lookup);return write.ok?resultOf(entry.entry):no(write.code||"MAINTENANCE");
     }
     if(!["record.create","record.update","settings.update"].includes(r.action)){
      if(!id(p.operationId))return no("VALIDATION_ERROR");
@@ -529,7 +530,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
      }
      const next=api.snapshot(),entry=locate(next,op);
      if(!entry||entry.kind!==kind||entry.entry.signature!==signature)return no("INTEGRITY_ERROR");
-     consumeDraft(next,result);const write=journal.commit(next,generation,lookup);return write.ok?resultOf(entry.entry):no(write.code||"MAINTENANCE");
+     consumeDraft(next,result);const write=read.data.scoped?journal.commitScopedCommand(next,generation,read.data.scoped):journal.commit(next,generation,lookup);return write.ok?resultOf(entry.entry):no(write.code||"MAINTENANCE");
     }
     let req,kind,old=null,initialTags=null;
     if(r.action==="settings.update"){

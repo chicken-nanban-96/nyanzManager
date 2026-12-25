@@ -360,7 +360,8 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
     const currentOnly=typeof journal.tryRecordWrite==="function"&&["record.list","record.page","record.searchPage","settings.get","trash.list","relation.list","tags.get","benefit.list","notification.list","notification.settings.get","draft.list","draft.get","storage.usage"].includes(r.action);
     const conflictOnly=typeof journal.readConflictsCurrent==="function"&&["conflict.list","conflict.get"].includes(r.action);
     const inventoryOnly=typeof journal.readMediaInventoryCurrent==="function"&&["storage.usage","media.upload","media.begin","media.chunk","media.finish","media.discard"].includes(r.action);
-    const read=conflictOnly?journal.readConflictsCurrent(actor):inventoryOnly?journal.readMediaInventoryCurrent({compact:true}):(currentOnly||r.action==="view.load"&&p.historyMode==="paged"&&p.includeDrafts===true)&&typeof journal.readViewCurrent==="function"&&deferMedia?journal.readViewCurrent():journal.readCurrent(deferMedia?{metadataOnly:true}:undefined);if(!read.ok)return read;
+    const scoped=typeof journal.readScopedCommand==="function"?journal.readScopedCommand(actor,r.action,p):null;if(scoped&&!scoped.ok&&scoped.code!=="NOT_IMPLEMENTED")return scoped;
+    const read=scoped?.ok?scoped:conflictOnly?journal.readConflictsCurrent(actor):inventoryOnly?journal.readMediaInventoryCurrent({compact:true}):(currentOnly||r.action==="view.load"&&p.historyMode==="paged"&&p.includeDrafts===true)&&typeof journal.readViewCurrent==="function"&&deferMedia?journal.readViewCurrent():journal.readCurrent(deferMedia?{metadataOnly:true}:undefined);if(!read.ok)return read;
     const {snapshot:s,generation,media=[],mediaQuota=null}=read.data,committed=new Map(media.map(m=>[m.id,m])),t=now();
     const draftState=s?.drafts||{generation:0,owners:{"fixture-admin":{},"fixture-member":{}}};
     function refs(x,out){if(!x||typeof x!=="object")return;if(own(x,"attachmentId"))out.add(x.attachmentId);for(const v of Object.values(x))refs(v,out)}
@@ -592,7 +593,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
      // Bind the compound operation to the source reservation and prevent
      // its internal link ID from being replayed as an independent command.
      entry.entry.signature=signature;link.entry.signature=JSON.stringify({actor,internalFor:op});
-     consumeDraft(next,result);const write=journal.commit(next,generation,lookup);return write.ok?resultOf(entry.entry):no(write.code||"MAINTENANCE");
+     consumeDraft(next,result);const write=read.data.scoped?journal.commitScopedCommand(next,generation,read.data.scoped):journal.commit(next,generation,lookup);return write.ok?resultOf(entry.entry):no(write.code||"MAINTENANCE");
     }
     if(!["record.create","record.update","settings.update"].includes(r.action)){
      if(!id(p.operationId))return no("VALIDATION_ERROR");
@@ -677,7 +678,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
      }
      const next=api.snapshot(),entry=locate(next,op);
      if(!entry||entry.kind!==kind||entry.entry.signature!==signature)return no("INTEGRITY_ERROR");
-     consumeDraft(next,result);const write=journal.commit(next,generation,lookup);return write.ok?resultOf(entry.entry):no(write.code||"MAINTENANCE");
+     consumeDraft(next,result);const write=read.data.scoped?journal.commitScopedCommand(next,generation,read.data.scoped):journal.commit(next,generation,lookup);return write.ok?resultOf(entry.entry):no(write.code||"MAINTENANCE");
     }
     let req,kind,old=null,initialTags=null;
     if(r.action==="settings.update"){
@@ -2326,6 +2327,47 @@ function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSiz
  // same business model validates a mini snapshot of just the required rows.
  // All cases not proven independent fall back BEFORE any write.
  // Ordinary soft delete and restore: preserve all old history and originals, only append a new event.
+ // Scope current types and dependencies for commands whose business models never consult old history.
+ function readScopedCommand(actor,action,p){return locked(()=>{
+  const writable={"folder.remove":["folder","note"],"template.remove":["template"],"tags.set":["tagAssignment"],"tags.merge":["tag","tagAssignment","note"],"tags.remove":["tag","tagAssignment","note"],"note.duplicate":["note"],"relation.link":["relation"],"relation.unlink":["relation"],"benefit.use":["benefitUse"],"cat.appearance":["cat"],"record.move":[p.target?.type]};
+  const readonly=action==="tags.get"||action==="benefit.list",writeTypes=readonly?[]:Object.hasOwn(writable,action)?writable[action]:null;
+  if(!actors.includes(actor)||!writeTypes||!readonly&&!id(p.operationId)||writeTypes.some(t=>!["folder","note","template","tag","tagAssignment","relation","benefitUse","cat","medicine"].includes(t)))return no("NOT_IMPLEMENTED");
+  const h=head();assert(validHead(h));if(h.value.format!=="native-v3")return no("NOT_IMPLEMENTED");
+  const other=actors.find(a=>a!==actor),typeSet=new Set(writeTypes),keys=new Set(actors.flatMap(a=>["s-"+a,"ns-"+a])),add=(t,k)=>{if(id(t)&&id(k)&&groups.some(g=>h.value.shape.groups[g].types.includes(t)))keys.add(recordId(t,k))};
+  if(!readonly)for(const g of groups)keys.add(opId(g,p.operationId));
+  if(["tags.set","tags.get"].includes(action)){typeSet.add("tagAssignment");if(action==="tags.set")typeSet.add("tag");add(p.target?.type,p.target?.id)}
+  if(action==="benefit.use"||action==="benefit.list"){typeSet.add("benefitUse");add("membership",p.membershipId)}
+  if(action==="relation.link"){typeSet.add("cat");add(p.from?.type,p.from?.id);add(p.to?.type,p.to?.id)}
+  const rows=typeSet.size?store.query({lookups:[...typeSet].map(t=>"type:"+t)}):[];
+  for(const t of typeSet)if(rows.filter(d=>d.value.type===t).length!==(h.value.recordCounts[t]??0))return no("NOT_IMPLEMENTED");
+  assert(rows.every(d=>d.value.kind==="record"&&typeSet.has(d.value.type)&&d.id===recordId(d.value.type,d.value.value.id)));
+  if(["tags.merge","tags.remove"].includes(action)){const source=action==="tags.merge"?p.sourceId:p.id;for(const d of rows)if(d.value.type==="tagAssignment"&&d.value.value.tagIds.includes(source))add(d.value.value.target.type,d.value.value.target.id)}
+  if(action==="relation.unlink"){const rel=rows.find(d=>d.value.type==="relation"&&d.value.value.id===p.id)?.value.value;if(rel)add(rel.from.type,rel.from.id)}
+  const prior=new Map(rows.map(d=>[d.id,d]));
+  const fetch=()=>{const pending=[...keys].filter(k=>!prior.has(k));if(pending.length>100)return false;const found=store.getMany(pending);for(let i=0;i<pending.length;i++)prior.set(pending[i],found[i]);return true};
+  if(!fetch())return no("NOT_IMPLEMENTED");
+  if(action==="relation.link"){const a=prior.get(recordId(p.from?.type,p.from?.id))?.value.value;if(a?.type==="benefitUse"){add("membership",a.membershipId);if(!fetch())return no("NOT_IMPLEMENTED")}}
+  if(!readonly){const notifications=store.query({lookups:["notify:"+other+":other_update:"+p.operationId]});assert(notifications.length<=1&&notifications.every(d=>d.value.kind==="notification"&&d.value.actor===other&&d.value.value.dedupeKey==="other_update:"+p.operationId));for(const d of notifications)prior.set(d.id,d)}
+  const docs=[...prior.values()].filter(Boolean),snapshot=reconstruct(h.value.shape,docs,{paged:true}).snapshot;
+  return ok({generation:h.value.generation,snapshot,media:[],scoped:{head:h,prior,snapshot:copy(snapshot),writeTypes,action,operationId:p.operationId,actor}})
+ })}
+ function commitScopedCommand(next,expected,c){return locked(()=>{
+  if(!c||c.head.value.format!=="native-v3"||c.head.value.generation!==expected)return no("STALE_GENERATION");
+  const h=c.head,before=c.snapshot,prior=c.prior,changes=[],changedRecords=new Map(),createdIds=[],writeTypes=new Set(c.writeTypes);let cursor=h.value.maxOrder;const pos=()=>{cursor+=1024;assert(gen(cursor));return cursor};
+  const known=mediaRefs(before);if([...mediaRefs(next)].some(k=>!known.has(k)))return no("MEDIA_NOT_CONNECTED");
+  for(const g of groups){const a=before[g],b=next[g];assert(gen(b.generation)&&b.generation>=a.generation&&same(a.conflicts,b.conflicts),"INTEGRITY_ERROR");
+   for(const t of h.value.shape.groups[g].types){const x=a[rowKey(g)][t],y=b[rowKey(g)][t];if(same(x,y))continue;assert(writeTypes.has(t)&&x.every(r=>y.some(z=>z.id===r.id))&&new Set(y.map(r=>r.id)).size===y.length,"INTEGRITY_ERROR");const old=new Map(x.map(r=>[r.id,r])),ids=y.map(r=>recordId(t,r.id)),positions=orders(ids,prior);for(let i=0;i<y.length;i++){const r=y[i],k=ids[i],d=prior.get(k),prev=old.get(r.id);if(!prev){assert(r.revision===1&&!d,"INTEGRITY_ERROR");createdIds.push(r.id)}else if(!same(prev,r)){assert(r.revision===prev.revision+1,"INTEGRITY_ERROR")}const value={kind:"record",group:g,type:t,value:r,order:positions[i]};if(!d||!same(d.value,value))changes.push({id:k,version:d?.version??null,value});if(!prev||!same(prev,r))changedRecords.set(k,{before:prev??null,after:r})}}
+   const oldOps=a[opKey(g)],newOps=b[opKey(g)];assert(Object.entries(oldOps).every(([k,x])=>same(newOps[k],x)));for(const [k,x] of Object.entries(newOps)){if(Object.hasOwn(oldOps,k))continue;assert(k===c.operationId&&JSON.parse(x.signature).actor===c.actor&&x.result.ok,"INTEGRITY_ERROR");changes.push({id:opId(g,k),version:null,value:{kind:"operation",group:g,key:k,value:x,order:pos()}})}
+   assert(!a.history.length);for(const event of b.history){const k=recordId(event.type,event.recordId),r=changedRecords.get(k);assert(r&&event.actor===c.actor&&same(event.before,r.before)&&same(event.after,r.after),"INTEGRITY_ERROR");changedRecords.delete(k);changes.push({id:"h-"+g+"-"+event.recordId+"-"+event.after.revision+"-0",version:null,value:{kind:event.type==="concern"&&event.before&&event.before.status!==event.after.status?"concernHistory":"history",group:g,target:event.recordId,value:event,order:pos()}})}
+  }
+  assert(changedRecords.size===0&&createdIds.length<=100&&new Set(createdIds).size===createdIds.length,"INTEGRITY_ERROR");
+  const collisionKeys=createdIds.flatMap(k=>groups.flatMap(g=>h.value.shape.groups[g].types.map(t=>recordId(t,k))));for(let i=0;i<collisionKeys.length;i+=100)if(store.getMany(collisionKeys.slice(i,i+100)).some(Boolean))return no("STALE_GENERATION");
+  for(const a of actors){const old=before.notes.settings[a],value=next.notes.settings[a];if(!same(old,value)){assert(["tags.merge","tags.remove"].includes(c.action)&&same(old.userProfile??null,value.userProfile??null)&&value.revision===old.revision+1,"INTEGRITY_ERROR");const d=prior.get("s-"+a);changes.push({id:d.id,version:d.version,value:{...d.value,value}})}}
+  const a=before.notifications,b=next.notifications,other=actors.find(x=>x!==c.actor),added=b.inbox[other].slice(a.inbox[other].length);assert(same(a.settings,b.settings)&&same(a.inbox[c.actor],b.inbox[c.actor])&&same(a.inbox[other],b.inbox[other].slice(0,a.inbox[other].length))&&added.length<=1&&b.generation===a.generation+added.length&&b.sequence===a.sequence+added.length&&added.every(n=>n.userId===other&&n.dedupeKey==="other_update:"+c.operationId));
+  for(const n of added)changes.push({id:"n-"+other+"-"+n.id,version:null,value:{kind:"notification",actor:other,value:n,order:pos()}});
+  assert(changes.filter(x=>x.value.kind==="operation").length===1&&changes.length<450,"SIZE_LIMIT");const shape=copy(h.value.shape);for(const g of groups)shape.groups[g].generation=next[g].generation;shape.notification.generation=b.generation;shape.notification.sequence=b.sequence;const generation=expected+1,headNext={...h.value,generation,shape,...changedStats(h.value,changes,prior)};
+  const published=publish([...changes,{id:"head",version:h.version,value:headNext}],h,headNext);if(!published.ok)return published;memo=null;headMemo=null;mediaMemo=null;return ok({generation})
+ })}
  function tryTrashWrite({actor,type,key,revision,operationId,restore,prepare}){return locked(()=>{
   const allowed=["visit","chartNumber","examination","concern","appointment","examinationPlan","calendarEvent","medicine","benefitUse","note"];
   if(!actors.includes(actor)||!allowed.includes(type)||!id(key)||!id(operationId)||!gen(revision)||typeof restore!=="boolean"||typeof prepare!=="function")return no("NOT_IMPLEMENTED");
@@ -2486,7 +2528,7 @@ function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSiz
  function readPortableCurrent(){return locked(()=>{const x=full();return ok({inventory:portableOf(x),generation:x.generation,snapshot:copy(x.snapshot),media:x.media.map(clean)})})}
  function upgradeLeanHead(){return locked(()=>{assert(leanHead,"INVALID_REFERENCE");const x=full(),h=x.head;if(h.value.format==="native-v3")return ok({changed:false,generation:h.value.generation});assert(h.value.format==="native-v2","SCHEMA_MISMATCH");const {rowDigest,mediaHash,...rest}=h.value,next={...rest,format:"native-v3",...mediaStats(x.media)};try{store.commit([{id:"head",version:h.version,value:next}])}catch(e){const actual=store.get("head");if(!actual||!same(actual.value,next))return no("OUTCOME_UNKNOWN")}clearRequestCache();return ok({changed:true,generation:next.generation})})}
  function empty(){return locked(()=>ok(!store.get("head")&&!store.get("restore")))}
- return {localSearchHistory:leanHead,initialize,initializeStep,upgradeLeanHead,readCurrent,readViewCurrent,prefetchForDelta,readGeneration,readSettingsCurrent,readDraftsCurrent,readTypeCurrent,readRelationsCurrent,readRecordCurrent,readHistoryCurrent,readConflictsCurrent,readOperationCurrent,readMediaInventoryCurrent,readCommittedIdsCurrent,readMediaCurrent,readMediaItemCurrent,readOriginal,readOriginalForDisplay,readOriginalRange,readOriginalThumbnail,commit,tryTrashWrite,tryRecordWrite,trySettingsWrite,tryNotificationCommand,readScheduledCurrent,commitScheduledNotifications,portableInventory,readPortableCurrent,clearRequestCache,empty,mediaLimits:{maxFile,maxCommittedBytes,maxCommittedCount,fullReadLimit:24*1024*1024,nativeOriginals:native}}
+ return {localSearchHistory:leanHead,initialize,initializeStep,upgradeLeanHead,readCurrent,readViewCurrent,prefetchForDelta,readGeneration,readSettingsCurrent,readDraftsCurrent,readTypeCurrent,readRelationsCurrent,readRecordCurrent,readHistoryCurrent,readConflictsCurrent,readOperationCurrent,readMediaInventoryCurrent,readCommittedIdsCurrent,readMediaCurrent,readMediaItemCurrent,readOriginal,readOriginalForDisplay,readOriginalRange,readOriginalThumbnail,commit,readScopedCommand,commitScopedCommand,tryTrashWrite,tryRecordWrite,trySettingsWrite,tryNotificationCommand,readScheduledCurrent,commitScheduledNotifications,portableInventory,readPortableCurrent,clearRequestCache,empty,mediaLimits:{maxFile,maxCommittedBytes,maxCommittedCount,fullReadLimit:24*1024*1024,nativeOriginals:native}}
 }
 return {createNativeFirestoreJournal};
 
