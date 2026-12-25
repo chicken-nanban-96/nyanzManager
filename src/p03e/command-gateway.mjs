@@ -7,7 +7,7 @@ const core=["cat","hospital","visit","chartNumber"],medical=["medicine","examina
 const ok=data=>({ok:true,code:"OK",data}),no=code=>({ok:false,code});
 const clone=x=>JSON.parse(JSON.stringify(x));
 function safe(x,depth=0){if(depth>40)return false;if(x===null||typeof x==="boolean")return true;if(typeof x==="number")return Number.isFinite(x);if(typeof x==="string")return x.length<=262144;if(Array.isArray(x))return x.length<=10000&&x.every(v=>safe(v,depth+1));return plain(x)&&Object.keys(x).length<=1000&&Object.keys(x).every(k=>!["__proto__","prototype","constructor"].includes(k)&&safe(x[k],depth+1))}
-function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSize,detectMedia,staging=null,now=()=>Date.now(),deferMedia=false,storageQuota=null,deltaViews=false,backupControl=null,thumbnailStore=null,hashBytes=null,binaryTransfer=null}){
+function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSize,detectMedia,staging=null,now=()=>Date.now(),deferMedia=false,storageQuota=null,deltaViews=false,backupControl=null,thumbnailStore=null,hashBytes=null,binaryTransfer=null,prepareVisit=null}){
  if(mode!=="SYNTHETIC_ONLY"||typeof withRequestLock!=="function")throw Error("DISABLED");
  // Private staging is deliberately volatile until a record commits the original.
  const volatilePending=new Map(),chunkLimit=65536,uploadChunkLimit=131072,fileLimit=journal.mediaLimits?.maxFile??12*1024*1024,stageLimit=24*1024*1024,totalLimit=journal.mediaLimits?.maxCommittedBytes??stageLimit,countLimit=journal.mediaLimits?.maxCommittedCount??100;
@@ -66,16 +66,10 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
     if(!((actor==="fixture-admin"&&u.role==="admin")||(actor==="fixture-member"&&u.role==="member")))return no("FORBIDDEN");
     let p=r.payload,submitted=null;
     if(options.fastOnly){
-     if(r.action!=="record.update"||p.target?.type!=="visit"||typeof journal.tryVisitUpdate!=="function")return no("FAST_PATH_UNAVAILABLE");
+     if(r.action!=="record.update"||p.target?.type!=="visit"||typeof journal.tryVisitUpdate!=="function"||typeof prepareVisit!=="function")return no("FAST_PATH_UNAVAILABLE");
      if(!exact(p,["operationId","target","expectedRevision","fields"])||!target(p.target)||!revision(p.expectedRevision)||p.expectedRevision<1||!id(p.operationId)||!plain(p.fields)||own(p.fields,"primaryDoctorSnapshot"))return no("VALIDATION_ERROR");
      const req={type:"visit",id:p.target.id,revision:p.expectedRevision,operationId:p.operationId,payload:p.fields},t=now();
-     const fast=journal.tryVisitUpdate({actor,req,deltaBase:options.deltaBase??null,prepare:(snapshot,lookup)=>{
-      const api=makeData(snapshot,actor,lookup),old=api.get("visit",req.id);if(!old)return no("NOT_FOUND");
-      const result=api.save("visit",req.payload,{...old,revision:req.revision},req.operationId);if(!result.ok)return result;
-      const n=api.notifications.generate([{kind:"other_update",occurrenceId:req.operationId,at:t,recipients:["fixture-admin","fixture-member"],actor,target:{type:"visit",id:req.id}}]);if(!n.ok)return n;
-      const next=api.snapshot(),entry=locate(next,req.operationId);
-      return entry?.kind==="domain"?{ok:true,snapshot:next,entry:entry.entry}:no("INTEGRITY_ERROR");
-     }});
+     const fast=journal.tryVisitUpdate({actor,req,deltaBase:options.deltaBase??null,prepare:(snapshot,lookup)=>prepareVisit(snapshot,actor,req,lookup,t)});
      if(fast.code==="NOT_IMPLEMENTED")return no("FAST_PATH_UNAVAILABLE");if(!fast.ok)return fast;
      return {...resultOf(fast.data.entry),...(options.deltaBase!==null&&options.deltaBase!==undefined?{viewDelta:fast.data.delta}:{})};
     }

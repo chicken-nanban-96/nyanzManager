@@ -229,6 +229,13 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
  }
  function relationTargets(s){return [...new Set((s.medical.records.relation||[]).filter(r=>!r.deletedAt).flatMap(r=>[graphKey(r.from.type,r.from.id),graphKey(r.to.type,r.to.id)]))].sort()}
  function graphHash(m){const {graphHash,...body}=m;return hash(JSON.stringify(body))}
+ // Small validation context, derived from the same authoritative records.
+ // No personal settings, record bodies or photos are copied to this index.
+ function visitContext(s){
+  const cats=s.domain.shards.cat.map(r=>({id:r.id,type:r.type,deletedAt:r.deletedAt??null,rank:r.rank??0})),hospitals=s.domain.shards.hospital.map(r=>({id:r.id,type:r.type,deletedAt:r.deletedAt??null,name:r.name,primaryDoctorName:r.primaryDoctorName??null}));
+  const v={cats,hospitals,relations:relationTargets(s)};
+  return byteSize(JSON.stringify(v))<=128*1024?v:null;
+ }
  function putGraph(s,generation,old,media){
   const prior=old?.recordGraph,plan=graphPlan(s),buckets=new Map(),rowRefs=[];
   for(const [key,value] of plan.rows){
@@ -240,7 +247,7 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
   const historyBuckets={};
   for(const [k,rows] of [...historyIndexes(s)].sort((a,b)=>a[0].localeCompare(b[0])))historyBuckets[k]=putSegments(rows,prior?.manifest.historyBuckets[k]??null,true);
   const m={schemaVersion:8,generation,historyBuckets,layout:putSegments(plan.layout,prior?.manifest.layout??null,true),rowBuckets,
-   mediaIndex:putSegments(media,old?.mediaIndexDescriptor??null,true),access:putSegments(mediaAccess(s),prior?.manifest.access??null,true),concernHistory:putSegments(concernHistory(s),prior?.manifest.concernHistory??null,true),relationTargets:putSegments(relationTargets(s),prior?.manifest.relationTargets??null,true),chunkBytes};
+   mediaIndex:putSegments(media,old?.mediaIndexDescriptor??null,true),access:putSegments(mediaAccess(s),prior?.manifest.access??null,true),concernHistory:putSegments(concernHistory(s),prior?.manifest.concernHistory??null,true),relationTargets:putSegments(relationTargets(s),prior?.manifest.relationTargets??null,true),visitContext:visitContext(s),chunkBytes};
   m.graphHash=graphHash(m);const manifest=put(m);
   return {manifest,state:{generation,snapshot:clone(s),media:media.map(mediaMetadata),mediaIndex:clone(media),parts:{},segmentedParts:null,selectiveParts:null,recordGraph:{manifest:m,buckets,rowRefs},manifestRef:manifest,mediaIndexSegments:m.mediaIndex.segments,mediaIndexDescriptor:m.mediaIndex}};
  }
@@ -248,7 +255,7 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
   const h=backend.readHead();if(!exact(h,["generation","manifest"])||!gen(h.generation))throw Error("INTEGRITY_ERROR");
   const m=JSON.parse(read(h.manifest));if(!plain(m)||m.generation!==h.generation||m.chunkBytes!==chunkBytes||![3,4,5,6,7,8].includes(m.schemaVersion))throw Error("INTEGRITY_ERROR");
   if(m.schemaVersion===7&&(!exact(m,["schemaVersion","generation","parts","mediaIndex","chunkBytes"])||!(exact(m.parts,selectiveKeys)||exact(m.parts,[...selectiveKeys,"drafts"]))))throw Error("INTEGRITY_ERROR");
-  if(m.schemaVersion===8&&(!exact(m,["schemaVersion","generation","graphHash","layout","rowBuckets","mediaIndex","access","concernHistory","relationTargets","historyBuckets","chunkBytes"])||!plain(m.historyBuckets)||Object.keys(m.historyBuckets).some(k=>!/^[a-f0-9]{2}$/.test(k))||!digest(m.graphHash)||m.graphHash!==graphHash(m)||!plain(m.rowBuckets)||Object.keys(m.rowBuckets).some(k=>!/^[a-f0-9]{2}$/.test(k))))throw Error("INTEGRITY_ERROR");
+  if(m.schemaVersion===8&&(!exact(m,["schemaVersion","generation","graphHash","layout","rowBuckets","mediaIndex","access","concernHistory","relationTargets","historyBuckets","visitContext","chunkBytes"])||!plain(m.historyBuckets)||Object.keys(m.historyBuckets).some(k=>!/^[a-f0-9]{2}$/.test(k))||!digest(m.graphHash)||m.graphHash!==graphHash(m)||!plain(m.rowBuckets)||Object.keys(m.rowBuckets).some(k=>!/^[a-f0-9]{2}$/.test(k))))throw Error("INTEGRITY_ERROR");
   return {h,m};
  }
  function selectBase(m,k,full){
@@ -269,7 +276,7 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
   const {h,m}=manifestHead();let s,parts={},segmentedParts=null,selectiveParts=null,recordGraph=null,mediaIndex=m.media;
   if(m.schemaVersion===8){
    const g=readGraph(m);s=g.snapshot;recordGraph={manifest:m,buckets:g.buckets,rowRefs:g.rowRefs};mediaIndex=indexedMedia(m);
-   if(JSON.stringify(readSegments(m.access))!==JSON.stringify(mediaAccess(s))||JSON.stringify(readSegments(m.concernHistory))!==JSON.stringify(concernHistory(s))||JSON.stringify(readSegments(m.relationTargets))!==JSON.stringify(relationTargets(s)))throw Error("INTEGRITY_ERROR");
+   if(JSON.stringify(readSegments(m.access))!==JSON.stringify(mediaAccess(s))||JSON.stringify(readSegments(m.concernHistory))!==JSON.stringify(concernHistory(s))||JSON.stringify(readSegments(m.relationTargets))!==JSON.stringify(relationTargets(s))||JSON.stringify(m.visitContext)!==JSON.stringify(visitContext(s)))throw Error("INTEGRITY_ERROR");
    verifyHistoryIndexes(m,s);
   }else if(m.schemaVersion===7){
    selectiveParts=m.parts;s={schemaVersion:2,mode:"SYNTHETIC_ONLY"};for(const k of Object.keys(groups))s[k]=selectBase(m,k,true);s.notifications=readSegments(m.parts.notifications);if(m.parts.drafts)s.drafts=readSegments(m.parts.drafts);mediaIndex=indexedMedia(m);
@@ -473,26 +480,23 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
    if(old.revision!==req.revision)return no("NOT_IMPLEMENTED");
    const p=req.payload;
    if(!Array.isArray(p.cats)||p.hospitalId!==old.hospitalId||!same(p.cats.map(c=>c?.catId).sort(),old.cats.map(c=>c.catId).sort()))return no("NOT_IMPLEMENTED");
-   if(readSegments(m.relationTargets).includes(graphKey("visit",req.id)))return no("NOT_IMPLEMENTED");
+   if((m.visitContext?.relations??readSegments(m.relationTargets)).includes(graphKey("visit",req.id)))return no("NOT_IMPLEMENTED");
    function refs(x){const out=new Set();function walk(v){if(!v||typeof v!=="object")return;if(typeof v.attachmentId==="string"&&v.attachmentId.startsWith("local-"))out.add(v.attachmentId);for(const a of Object.values(v))walk(a)}walk(x);return [...out].sort()}
    const oldRefs=refs(old);if(refs(p).some(x=>!oldRefs.includes(x)))return no("NOT_IMPLEMENTED");
-   const media=indexedMedia(m),mediaById=new Map(media.map(x=>[x.id,mediaMetadata(x)]));
+   const media=oldRefs.length?indexedMedia(m):[],mediaById=new Map(media.map(x=>[x.id,mediaMetadata(x)]));
    const lookup=k=>oldRefs.includes(k)?mediaById.get(k)??null:null;
-   function find(type,key){const k=graphKey(type,key),b=graphBucket(m,bucketOf(k),cache);return Object.hasOwn(b,k)?graphLookup(m,type,key,cache):null}
+   function find(type,key){
+    if(m.visitContext)return m.visitContext[type==="cat"?"cats":"hospitals"].find(x=>x.id===key)??null;
+    const k=graphKey(type,key),b=graphBucket(m,bucketOf(k),cache);return Object.hasOwn(b,k)?graphLookup(m,type,key,cache):null;
+   }
    const cats=old.cats.map(c=>find("cat",c.catId)),hospital=old.hospitalId?find("hospital",old.hospitalId):null;
    if(cats.some(x=>!x||x.deletedAt)||old.hospitalId&&(!hospital||hospital.deletedAt))return no("NOT_IMPLEMENTED");
-   const mini={schemaVersion:2,mode:"SYNTHETIC_ONLY"};
-   for(const [group,types] of Object.entries(groups)){
-    const rowKey=group==="domain"?"shards":"records",ops=group==="domain"?"operations":"ops",generation=unpack(at(group,"generation"));
-    mini[group]={generation,[rowKey]:Object.fromEntries(types.map(t=>[t,[]])),history:[],conflicts:[],[ops]:{}};
-   }
-   mini.domain.shards.cat=cats;mini.domain.shards.hospital=hospital?[hospital]:[];mini.domain.shards.visit=[old];
-   mini.notes.settings=unpack(at("notes","settings"));mini.notifications=unpack(at("notifications"));
+   const mini={domain:{generation:unpack(at("domain","generation")),shards:{cat:cats,hospital:hospital?[hospital]:[],visit:[old],chartNumber:[]},history:[],conflicts:[],operations:{}},notifications:unpack(at("notifications"))};
    const prepared=prepare(clone(mini),lookup);
    if(!prepared?.ok)return no("NOT_IMPLEMENTED");
    const {snapshot:next,entry}=prepared,item=entry?.result?.item??entry?.result?.data;
    if(!next||!entry?.result?.ok||entry.signature!==signature||!item||item.id!==old.id||item.type!=="visit"||item.revision!==old.revision+1||!same(refs(item),oldRefs)||!same(item.cats.map(c=>c.catId).sort(),old.cats.map(c=>c.catId).sort())||item.hospitalId!==old.hospitalId)return no("NOT_IMPLEMENTED");
-   if(next.domain.generation!==mini.domain.generation+1||!same(next.medical,mini.medical)||!same(next.notes,mini.notes)||next.domain.history.length!==1||Object.keys(next.domain.operations).length!==1||!same(next.domain.shards.cat,mini.domain.shards.cat)||!same(next.domain.shards.hospital,mini.domain.shards.hospital)||!same(next.domain.shards.visit,[item]))return no("NOT_IMPLEMENTED");
+   if(next.domain.generation!==mini.domain.generation+1||next.domain.history.length!==1||Object.keys(next.domain.operations).length!==1||!same(next.domain.shards.cat,mini.domain.shards.cat)||!same(next.domain.shards.hospital,mini.domain.shards.hospital)||!same(next.domain.shards.visit,[item]))return no("NOT_IMPLEMENTED");
    const event=next.domain.history[0];if(!same(event.before,old)||!same(event.after,item)||event.recordId!==old.id||event.actor!==actor)return no("NOT_IMPLEMENTED");
    const expected=new Set(oldRefs);for(const a of [...refs(entry),...refs(event),...refs(next.notifications)])if(!expected.has(a))return no("NOT_IMPLEMENTED");
    // No fallback after this point. Immutable files are verified before the

@@ -319,6 +319,13 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
  }
  function relationTargets(s){return [...new Set((s.medical.records.relation||[]).filter(r=>!r.deletedAt).flatMap(r=>[graphKey(r.from.type,r.from.id),graphKey(r.to.type,r.to.id)]))].sort()}
  function graphHash(m){const {graphHash,...body}=m;return hash(JSON.stringify(body))}
+ // Small validation context, derived from the same authoritative records.
+ // No personal settings, record bodies or photos are copied to this index.
+ function visitContext(s){
+  const cats=s.domain.shards.cat.map(r=>({id:r.id,type:r.type,deletedAt:r.deletedAt??null,rank:r.rank??0})),hospitals=s.domain.shards.hospital.map(r=>({id:r.id,type:r.type,deletedAt:r.deletedAt??null,name:r.name,primaryDoctorName:r.primaryDoctorName??null}));
+  const v={cats,hospitals,relations:relationTargets(s)};
+  return byteSize(JSON.stringify(v))<=128*1024?v:null;
+ }
  function putGraph(s,generation,old,media){
   const prior=old?.recordGraph,plan=graphPlan(s),buckets=new Map(),rowRefs=[];
   for(const [key,value] of plan.rows){
@@ -330,7 +337,7 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
   const historyBuckets={};
   for(const [k,rows] of [...historyIndexes(s)].sort((a,b)=>a[0].localeCompare(b[0])))historyBuckets[k]=putSegments(rows,prior?.manifest.historyBuckets[k]??null,true);
   const m={schemaVersion:8,generation,historyBuckets,layout:putSegments(plan.layout,prior?.manifest.layout??null,true),rowBuckets,
-   mediaIndex:putSegments(media,old?.mediaIndexDescriptor??null,true),access:putSegments(mediaAccess(s),prior?.manifest.access??null,true),concernHistory:putSegments(concernHistory(s),prior?.manifest.concernHistory??null,true),relationTargets:putSegments(relationTargets(s),prior?.manifest.relationTargets??null,true),chunkBytes};
+   mediaIndex:putSegments(media,old?.mediaIndexDescriptor??null,true),access:putSegments(mediaAccess(s),prior?.manifest.access??null,true),concernHistory:putSegments(concernHistory(s),prior?.manifest.concernHistory??null,true),relationTargets:putSegments(relationTargets(s),prior?.manifest.relationTargets??null,true),visitContext:visitContext(s),chunkBytes};
   m.graphHash=graphHash(m);const manifest=put(m);
   return {manifest,state:{generation,snapshot:clone(s),media:media.map(mediaMetadata),mediaIndex:clone(media),parts:{},segmentedParts:null,selectiveParts:null,recordGraph:{manifest:m,buckets,rowRefs},manifestRef:manifest,mediaIndexSegments:m.mediaIndex.segments,mediaIndexDescriptor:m.mediaIndex}};
  }
@@ -338,7 +345,7 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
   const h=backend.readHead();if(!exact(h,["generation","manifest"])||!gen(h.generation))throw Error("INTEGRITY_ERROR");
   const m=JSON.parse(read(h.manifest));if(!plain(m)||m.generation!==h.generation||m.chunkBytes!==chunkBytes||![3,4,5,6,7,8].includes(m.schemaVersion))throw Error("INTEGRITY_ERROR");
   if(m.schemaVersion===7&&(!exact(m,["schemaVersion","generation","parts","mediaIndex","chunkBytes"])||!(exact(m.parts,selectiveKeys)||exact(m.parts,[...selectiveKeys,"drafts"]))))throw Error("INTEGRITY_ERROR");
-  if(m.schemaVersion===8&&(!exact(m,["schemaVersion","generation","graphHash","layout","rowBuckets","mediaIndex","access","concernHistory","relationTargets","historyBuckets","chunkBytes"])||!plain(m.historyBuckets)||Object.keys(m.historyBuckets).some(k=>!/^[a-f0-9]{2}$/.test(k))||!digest(m.graphHash)||m.graphHash!==graphHash(m)||!plain(m.rowBuckets)||Object.keys(m.rowBuckets).some(k=>!/^[a-f0-9]{2}$/.test(k))))throw Error("INTEGRITY_ERROR");
+  if(m.schemaVersion===8&&(!exact(m,["schemaVersion","generation","graphHash","layout","rowBuckets","mediaIndex","access","concernHistory","relationTargets","historyBuckets","visitContext","chunkBytes"])||!plain(m.historyBuckets)||Object.keys(m.historyBuckets).some(k=>!/^[a-f0-9]{2}$/.test(k))||!digest(m.graphHash)||m.graphHash!==graphHash(m)||!plain(m.rowBuckets)||Object.keys(m.rowBuckets).some(k=>!/^[a-f0-9]{2}$/.test(k))))throw Error("INTEGRITY_ERROR");
   return {h,m};
  }
  function selectBase(m,k,full){
@@ -359,7 +366,7 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
   const {h,m}=manifestHead();let s,parts={},segmentedParts=null,selectiveParts=null,recordGraph=null,mediaIndex=m.media;
   if(m.schemaVersion===8){
    const g=readGraph(m);s=g.snapshot;recordGraph={manifest:m,buckets:g.buckets,rowRefs:g.rowRefs};mediaIndex=indexedMedia(m);
-   if(JSON.stringify(readSegments(m.access))!==JSON.stringify(mediaAccess(s))||JSON.stringify(readSegments(m.concernHistory))!==JSON.stringify(concernHistory(s))||JSON.stringify(readSegments(m.relationTargets))!==JSON.stringify(relationTargets(s)))throw Error("INTEGRITY_ERROR");
+   if(JSON.stringify(readSegments(m.access))!==JSON.stringify(mediaAccess(s))||JSON.stringify(readSegments(m.concernHistory))!==JSON.stringify(concernHistory(s))||JSON.stringify(readSegments(m.relationTargets))!==JSON.stringify(relationTargets(s))||JSON.stringify(m.visitContext)!==JSON.stringify(visitContext(s)))throw Error("INTEGRITY_ERROR");
    verifyHistoryIndexes(m,s);
   }else if(m.schemaVersion===7){
    selectiveParts=m.parts;s={schemaVersion:2,mode:"SYNTHETIC_ONLY"};for(const k of Object.keys(groups))s[k]=selectBase(m,k,true);s.notifications=readSegments(m.parts.notifications);if(m.parts.drafts)s.drafts=readSegments(m.parts.drafts);mediaIndex=indexedMedia(m);
@@ -563,26 +570,23 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
    if(old.revision!==req.revision)return no("NOT_IMPLEMENTED");
    const p=req.payload;
    if(!Array.isArray(p.cats)||p.hospitalId!==old.hospitalId||!same(p.cats.map(c=>c?.catId).sort(),old.cats.map(c=>c.catId).sort()))return no("NOT_IMPLEMENTED");
-   if(readSegments(m.relationTargets).includes(graphKey("visit",req.id)))return no("NOT_IMPLEMENTED");
+   if((m.visitContext?.relations??readSegments(m.relationTargets)).includes(graphKey("visit",req.id)))return no("NOT_IMPLEMENTED");
    function refs(x){const out=new Set();function walk(v){if(!v||typeof v!=="object")return;if(typeof v.attachmentId==="string"&&v.attachmentId.startsWith("local-"))out.add(v.attachmentId);for(const a of Object.values(v))walk(a)}walk(x);return [...out].sort()}
    const oldRefs=refs(old);if(refs(p).some(x=>!oldRefs.includes(x)))return no("NOT_IMPLEMENTED");
-   const media=indexedMedia(m),mediaById=new Map(media.map(x=>[x.id,mediaMetadata(x)]));
+   const media=oldRefs.length?indexedMedia(m):[],mediaById=new Map(media.map(x=>[x.id,mediaMetadata(x)]));
    const lookup=k=>oldRefs.includes(k)?mediaById.get(k)??null:null;
-   function find(type,key){const k=graphKey(type,key),b=graphBucket(m,bucketOf(k),cache);return Object.hasOwn(b,k)?graphLookup(m,type,key,cache):null}
+   function find(type,key){
+    if(m.visitContext)return m.visitContext[type==="cat"?"cats":"hospitals"].find(x=>x.id===key)??null;
+    const k=graphKey(type,key),b=graphBucket(m,bucketOf(k),cache);return Object.hasOwn(b,k)?graphLookup(m,type,key,cache):null;
+   }
    const cats=old.cats.map(c=>find("cat",c.catId)),hospital=old.hospitalId?find("hospital",old.hospitalId):null;
    if(cats.some(x=>!x||x.deletedAt)||old.hospitalId&&(!hospital||hospital.deletedAt))return no("NOT_IMPLEMENTED");
-   const mini={schemaVersion:2,mode:"SYNTHETIC_ONLY"};
-   for(const [group,types] of Object.entries(groups)){
-    const rowKey=group==="domain"?"shards":"records",ops=group==="domain"?"operations":"ops",generation=unpack(at(group,"generation"));
-    mini[group]={generation,[rowKey]:Object.fromEntries(types.map(t=>[t,[]])),history:[],conflicts:[],[ops]:{}};
-   }
-   mini.domain.shards.cat=cats;mini.domain.shards.hospital=hospital?[hospital]:[];mini.domain.shards.visit=[old];
-   mini.notes.settings=unpack(at("notes","settings"));mini.notifications=unpack(at("notifications"));
+   const mini={domain:{generation:unpack(at("domain","generation")),shards:{cat:cats,hospital:hospital?[hospital]:[],visit:[old],chartNumber:[]},history:[],conflicts:[],operations:{}},notifications:unpack(at("notifications"))};
    const prepared=prepare(clone(mini),lookup);
    if(!prepared?.ok)return no("NOT_IMPLEMENTED");
    const {snapshot:next,entry}=prepared,item=entry?.result?.item??entry?.result?.data;
    if(!next||!entry?.result?.ok||entry.signature!==signature||!item||item.id!==old.id||item.type!=="visit"||item.revision!==old.revision+1||!same(refs(item),oldRefs)||!same(item.cats.map(c=>c.catId).sort(),old.cats.map(c=>c.catId).sort())||item.hospitalId!==old.hospitalId)return no("NOT_IMPLEMENTED");
-   if(next.domain.generation!==mini.domain.generation+1||!same(next.medical,mini.medical)||!same(next.notes,mini.notes)||next.domain.history.length!==1||Object.keys(next.domain.operations).length!==1||!same(next.domain.shards.cat,mini.domain.shards.cat)||!same(next.domain.shards.hospital,mini.domain.shards.hospital)||!same(next.domain.shards.visit,[item]))return no("NOT_IMPLEMENTED");
+   if(next.domain.generation!==mini.domain.generation+1||next.domain.history.length!==1||Object.keys(next.domain.operations).length!==1||!same(next.domain.shards.cat,mini.domain.shards.cat)||!same(next.domain.shards.hospital,mini.domain.shards.hospital)||!same(next.domain.shards.visit,[item]))return no("NOT_IMPLEMENTED");
    const event=next.domain.history[0];if(!same(event.before,old)||!same(event.after,item)||event.recordId!==old.id||event.actor!==actor)return no("NOT_IMPLEMENTED");
    const expected=new Set(oldRefs);for(const a of [...refs(entry),...refs(event),...refs(next.notifications)])if(!expected.has(a))return no("NOT_IMPLEMENTED");
    // No fallback after this point. Immutable files are verified before the
@@ -687,7 +691,7 @@ const core=["cat","hospital","visit","chartNumber"],medical=["medicine","examina
 const ok=data=>({ok:true,code:"OK",data}),no=code=>({ok:false,code});
 const clone=x=>JSON.parse(JSON.stringify(x));
 function safe(x,depth=0){if(depth>40)return false;if(x===null||typeof x==="boolean")return true;if(typeof x==="number")return Number.isFinite(x);if(typeof x==="string")return x.length<=262144;if(Array.isArray(x))return x.length<=10000&&x.every(v=>safe(v,depth+1));return plain(x)&&Object.keys(x).length<=1000&&Object.keys(x).every(k=>!["__proto__","prototype","constructor"].includes(k)&&safe(x[k],depth+1))}
-function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSize,detectMedia,staging=null,now=()=>Date.now(),deferMedia=false,storageQuota=null,deltaViews=false,backupControl=null,thumbnailStore=null,hashBytes=null,binaryTransfer=null}){
+function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSize,detectMedia,staging=null,now=()=>Date.now(),deferMedia=false,storageQuota=null,deltaViews=false,backupControl=null,thumbnailStore=null,hashBytes=null,binaryTransfer=null,prepareVisit=null}){
  if(mode!=="SYNTHETIC_ONLY"||typeof withRequestLock!=="function")throw Error("DISABLED");
  // Private staging is deliberately volatile until a record commits the original.
  const volatilePending=new Map(),chunkLimit=65536,uploadChunkLimit=131072,fileLimit=journal.mediaLimits?.maxFile??12*1024*1024,stageLimit=24*1024*1024,totalLimit=journal.mediaLimits?.maxCommittedBytes??stageLimit,countLimit=journal.mediaLimits?.maxCommittedCount??100;
@@ -746,16 +750,10 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
     if(!((actor==="fixture-admin"&&u.role==="admin")||(actor==="fixture-member"&&u.role==="member")))return no("FORBIDDEN");
     let p=r.payload,submitted=null;
     if(options.fastOnly){
-     if(r.action!=="record.update"||p.target?.type!=="visit"||typeof journal.tryVisitUpdate!=="function")return no("FAST_PATH_UNAVAILABLE");
+     if(r.action!=="record.update"||p.target?.type!=="visit"||typeof journal.tryVisitUpdate!=="function"||typeof prepareVisit!=="function")return no("FAST_PATH_UNAVAILABLE");
      if(!exact(p,["operationId","target","expectedRevision","fields"])||!target(p.target)||!revision(p.expectedRevision)||p.expectedRevision<1||!id(p.operationId)||!plain(p.fields)||own(p.fields,"primaryDoctorSnapshot"))return no("VALIDATION_ERROR");
      const req={type:"visit",id:p.target.id,revision:p.expectedRevision,operationId:p.operationId,payload:p.fields},t=now();
-     const fast=journal.tryVisitUpdate({actor,req,deltaBase:options.deltaBase??null,prepare:(snapshot,lookup)=>{
-      const api=makeData(snapshot,actor,lookup),old=api.get("visit",req.id);if(!old)return no("NOT_FOUND");
-      const result=api.save("visit",req.payload,{...old,revision:req.revision},req.operationId);if(!result.ok)return result;
-      const n=api.notifications.generate([{kind:"other_update",occurrenceId:req.operationId,at:t,recipients:["fixture-admin","fixture-member"],actor,target:{type:"visit",id:req.id}}]);if(!n.ok)return n;
-      const next=api.snapshot(),entry=locate(next,req.operationId);
-      return entry?.kind==="domain"?{ok:true,snapshot:next,entry:entry.entry}:no("INTEGRITY_ERROR");
-     }});
+     const fast=journal.tryVisitUpdate({actor,req,deltaBase:options.deltaBase??null,prepare:(snapshot,lookup)=>prepareVisit(snapshot,actor,req,lookup,t)});
      if(fast.code==="NOT_IMPLEMENTED")return no("FAST_PATH_UNAVAILABLE");if(!fast.ok)return fast;
      return {...resultOf(fast.data.entry),...(options.deltaBase!==null&&options.deltaBase!==undefined?{viewDelta:fast.data.delta}:{})};
     }
@@ -2234,6 +2232,12 @@ const {createDemoData}=M5;
 
 const {detectMedia}=M7;
 
+const {createP03}=M9;
+
+const {createNotifications}=M12;
+
+const {createRichCodec}=M6;
+
 const plain=x=>!!x&&typeof x==="object"&&!Array.isArray(x);
 const own=(x,k)=>Object.hasOwn(x,k);
 const ident=x=>typeof x==="string"&&/^[A-Za-z0-9_-]{1,100}$/.test(x);
@@ -2296,7 +2300,15 @@ function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,n
  }});
  const journal=createSnapshotJournal({backend,mode,hash,hashBytes,byteSize,detectMedia,reuseParts,compact,deferMedia,recordOriented,requestScope:()=>requestHeld?requestToken:null,maxCommittedBytes,maxCommittedCount,maxOriginalBytes});
  const staging=typeof port.readStageHead==="function"&&typeof port.writeStageHead==="function"?createStagingStore({port,mode,hash,hashBytes,byteSize,detectMedia,maxOriginalBytes}):null;
- const gateway=createCommandGateway({auth,journal,mode,byteSize,detectMedia,staging,now,hashBytes,binaryTransfer,deferMedia,storageQuota,deltaViews,backupControl,thumbnailStore:deferMedia&&typeof port.readDerived==="function"&&typeof port.writeDerived==="function"?{hash,read:port.readDerived,write:port.writeDerived}:null,withRequestLock(fn){requireRequest();return fn()},makeData:(initialState,actor,mediaLookup)=>createDemoData({initialState,actor,mediaLookup,uuid,now:()=>new Date(now()).toISOString()})});
+ function prepareVisit(snapshot,actor,req,lookup,t){
+  const domain=createP03({initialState:snapshot.domain,actor,uuid,now:()=>new Date(t).toISOString(),richCodec:createRichCodec(lookup)});
+  const z=domain.save(req);if(!z.ok)return z;
+  const notifications=createNotifications({initialState:snapshot.notifications,now:()=>t});
+  const n=notifications.generate([{kind:"other_update",occurrenceId:req.operationId,at:t,recipients:["fixture-admin","fixture-member"],actor,target:{type:"visit",id:req.id}}]);if(!n.ok)return n;
+  const next={domain:domain.snapshot(),notifications:notifications.snapshot()},entry=next.domain.operations[req.operationId];
+  return entry?{ok:true,snapshot:next,entry}:no("INTEGRITY_ERROR");
+ }
+ const gateway=createCommandGateway({auth,journal,prepareVisit,mode,byteSize,detectMedia,staging,now,hashBytes,binaryTransfer,deferMedia,storageQuota,deltaViews,backupControl,thumbnailStore:deferMedia&&typeof port.readDerived==="function"&&typeof port.writeDerived==="function"?{hash,read:port.readDerived,write:port.writeDerived}:null,withRequestLock(fn){requireRequest();return fn()},makeData:(initialState,actor,mediaLookup)=>createDemoData({initialState,actor,mediaLookup,uuid,now:()=>new Date(now()).toISOString()})});
  // Owner-only method. Never exposed through the request router.
  function initializeFixtures(){try{return withRequest(()=>{checkAuth(port.readAuth());const data=createDemoData({uuid,now:()=>new Date(now()).toISOString()});return journal.initialize(data.snapshot())})}catch(e){return no(e.message==="BUSY"?"BUSY":"MAINTENANCE")}}
  // Owner-only tick, suitable for a time-driven GAS trigger. No HTTP route.
