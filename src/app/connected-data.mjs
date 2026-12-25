@@ -80,7 +80,7 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
  function acceptDelta(p){
   try{
    if(!plain(p)||!projection||!deltaView||p.actor!==projection.actor||p.baseGeneration!==projection.generation||!Number.isSafeInteger(p.generation)||p.generation<p.baseGeneration||!plain(p.shared))throw Error("INVALID_DELTA");
-   if(Object.keys(p).some(k=>!["baseGeneration","generation","actor","shared","settings","notification","notificationMeta","drafts","media","mediaLimits","publicProfiles"].includes(k)))throw Error("INVALID_DELTA");
+   if(Object.keys(p).some(k=>!["baseGeneration","generation","actor","shared","settings","notification","notificationMeta","drafts","media","mediaPrune","mediaLimits","publicProfiles"].includes(k)))throw Error("INVALID_DELTA");
    function patchRows(rows,patch){
     if(!Array.isArray(rows)||!plain(patch)||!Array.isArray(patch.upsert)||!Array.isArray(patch.remove)||Object.keys(patch).some(k=>!["upsert","remove","order","append"].includes(k)))throw Error("INVALID_DELTA");
     const map=new Map(rows.map(r=>[r.id,r])),ids=new Set();
@@ -105,6 +105,14 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
    for(const k of ["settings","notification","drafts","mediaLimits","publicProfiles"])if(Object.hasOwn(p,k))v[k]=p[k];
    if(Object.hasOwn(p,"notificationMeta")){const n=p.notificationMeta;if(projection.compactDelta!==true||Object.hasOwn(p,"notification")||!plain(n)||Object.keys(n).length!==2||!Number.isSafeInteger(n.generation)||n.generation<v.notification.generation||!Number.isSafeInteger(n.sequence)||n.sequence<v.notification.sequence)throw Error("INVALID_DELTA");v.notification={...v.notification,generation:n.generation,sequence:n.sequence}}
    if(Object.hasOwn(p,"media"))v.media=patchRows(v.media,p.media);
+   if(Object.hasOwn(p,"mediaPrune")){
+    const candidates=p.mediaPrune;if(projection.compactDelta!==true||projection.historyMode!=="paged"||!Array.isArray(candidates)||candidates.length>100||new Set(candidates).size!==candidates.length||candidates.some(k=>typeof k!=="string"||!/^local-[A-Za-z0-9_-]+$/.test(k)||!projection.media.some(m=>m.id===k)))throw Error("INVALID_DELTA");
+    // Match the server's paged projection. Other current records, public
+    // profiles and private recovery/checkpoints may still refer to this file.
+    const referenced=new Set(),walk=x=>{if(!x||typeof x!=="object")return;if(Object.hasOwn(x,"attachmentId"))referenced.add(x.attachmentId);for(const y of Object.values(x))walk(y)};
+    walk(v.shared);walk(v.publicProfiles);walk(v.drafts.items);
+    const remove=new Set(candidates.filter(k=>!referenced.has(k)));v.media=v.media.filter(m=>!remove.has(m.id))
+   }
    return acceptInline(v);
   }catch{media.clear();model=null;projection=null;draftRows=[];status("stale","INVALID_DELTA");return no("INVALID_DELTA")}
  }

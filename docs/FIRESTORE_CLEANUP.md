@@ -40,3 +40,6 @@ Native upload staging, chunk/finish/discard and capacity checks now query only H
 
 ### Bounded linked-record validation
 For ordinary edits with indexed active relations, load their actual partner documents and required cat/member records and run the existing business model against those dependencies. Limit relation fan-out to 30; unsupported/inconsistent dependencies, validation failures and genuinely compound actions retain the safe full path. Regression covers a linked visit/concern edit at 100 and 1000 visits and verifies the original relation survives the commit.
+
+### Attachment removal and replacement
+Bounded ordinary edits can now remove or replace attachments without reading the full journal. The verified history before-image retains every removed original and its shared access. New originals alone extend the inventory; a compact client media-prune hint removes metadata only when no current projection or private recovery reference remains. Regression checks preservation of all original bytes and visibility of current metadata after replacement/removal at 100/1000 records. No physical deletion is performed.
