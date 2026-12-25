@@ -126,6 +126,25 @@ function createRecordStore({port,hash,byteSize,project,maxBytes=2*1024*1024,page
   if(p.complete)return ok(clone(p));p.complete=true;m.generation++;
   return publish(m)?ok(clone(p)):no("OUTCOME_UNKNOWN");
  })}
- return {initialize,get,list,save,history,startImport,importBatch,importStatus,finishImport};
+ // Internal typed update: prepare under the same physical lock using only explicit related lookups.
+ // Authenticated caller binds actor and original request to a stable signature.
+ function updateWith({type,key,expectedRevision,operationId,signature}={},prepare){return lock(()=>{
+  if(!id(type)||!id(key)||!int(expectedRevision)||expectedRevision<1||!id(operationId)||typeof signature!=="string"||byteSize(signature)>524288||typeof prepare!=="function")return no("VALIDATION_ERROR");
+  const {m}=current();if(!ready(m))return no("IMPORT_IN_PROGRESS");
+  const sig=hash(JSON.stringify({type,key,expectedRevision,signature})),ob=opBucket(operationId),ops=mapAt(m.ops,ob),replay=ops[operationId];
+  if(replay){if(!exact(replay,["signature","ref","id","type","revision"])||replay.signature!==sig)return no("OPERATION_MISMATCH");return ok({generation:m.generation,record:payload(replay).record,replayed:true})}
+  const k=bucket(type,key),index=mapAt(m.lookup,k),old=index[key];if(!old)return no("NOT_FOUND");checkEntry(old,type,key);
+  if(old.revision!==expectedRevision)return no("CONFLICT");
+  const original=payload(old).record;if(original.deletedAt)return no("NOT_FOUND");
+  const cache=new Map([[type+"/"+key,original]]);
+  function lookup(t,i){if(!id(t)||!id(i))return null;const k=t+"/"+i;if(cache.has(k))return clone(cache.get(k));const e=mapAt(m.lookup,bucket(t,i))[i];if(!e)return null;checkEntry(e,t,i);const value=payload(e).record;cache.set(k,value);return clone(value)}
+  const z=prepare(clone(original),lookup);if(!z?.ok)return no(z?.code??"VALIDATION_ERROR");
+  const record=z.item;if(record?.type!==type||record?.id!==key||record?.revision!==expectedRevision+1)return no("VALIDATION_ERROR");
+  const row=rowOf(record),ref=put({schema:1,record:clone(record),previous:old.ref});
+  index[key]={id:key,type,revision:record.revision,sort:row.key,ref};m.lookup[k]=put(index);
+  changeList(m,type,old.sort,row);ops[operationId]={signature:sig,ref,id:key,type,revision:record.revision};m.ops[ob]=put(ops);m.generation++;
+  return publish(m)?ok({generation:m.generation,record:clone(record),replayed:false}):no("OUTCOME_UNKNOWN");
+ })}
+ return {initialize,get,list,save,history,startImport,importBatch,importStatus,finishImport,updateWith};
 }
 export {createRecordStore};
