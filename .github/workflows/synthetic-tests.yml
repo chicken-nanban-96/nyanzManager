@@ -39,7 +39,9 @@ jobs:
       - name: Check isolated live candidate
         run: node tests/live-candidate-checks.mjs
       - name: Check native live candidate
-        run: node tests/native-live-candidate-checks.mjs
+        run: |
+          node scripts/build-native-live-gas.mjs --check
+          node tests/native-live-candidate-checks.mjs
 
       - name: Run connected Chrome DOM checks
         run: node tests/connected-browser-checks.mjs

@@ -76,7 +76,7 @@ function nfRecoveryState_(d){const raw=d.properties.get("P03L_FS_RECOVERY_STATE"
 function nfPrepareRecovery_(d,selected=false){
  return nfLock_(d.lock,()=>{const p=d.properties,s=nfState_(d),old=nfRecoveryState_(d);nfAssert_(nfRoute_(d)&&(!old||old.phase==="complete"||old.phase==="cancelled"),"NOT_READY");
  const backup=JSON.parse(p.get("P03L_FS_BACKUP_STATE")||"null");nfAssert_(backup&&Array.isArray(backup.history)&&backup.history.length,"BACKUP_REQUIRED");
- const plan=selected?backup.restorePlan:null,last=selected?backup.history.find(h=>h.run===plan?.run&&h.backupGeneration===plan.backupGeneration):backup.history.at(-1);
+ const plan=backup.restorePlan??null;nfAssert_(!plan||(selected?Array.isArray(plan.selection)&&plan.selection.length>0:plan.selection===null),"RESTORE_PLAN_EXISTS");const last=plan?backup.history.find(h=>h.run===plan.run&&h.backupGeneration===plan.backupGeneration):selected?null:backup.history.at(-1);
  nfAssert_(last&&(!selected||Array.isArray(plan.selection)&&plan.selection.length>0),"BACKUP_REQUIRED");
  const state={phase:"restore",namespace:"native_"+nfUid_(d),project:s.project,run:last.run,backupGeneration:last.backupGeneration,selection:selected?plan.selection:null,root:null,proof:null};
  nfAssert_(state.namespace!==s.namespace&&state.namespace!==s.restoreNamespace,"UNSAFE_ROOT");
@@ -89,10 +89,14 @@ function nfRecoveryStep_(d){
  nfAssert_(![s.archiveId,s.restoreId,s.sourceId].includes(root)&&(!r.root||r.root===root),"UNSAFE_ROOT");r.root=root;
  nfLock_(d.lock,()=>{p.set("P03L_FS_RECOVERY_ENABLE","LIVE_PRIVATE");p.set("P03L_FS_RECOVERY_STATE",JSON.stringify(r))});
  const port=nfDrive_(d,{restoreId:root,recovery:true}),store=nfStore_(d,s,r.namespace),journal=nfJournal_(d,s,port,store),z=archive.restoreStep({run:r.run,destinationId:root,destinationJournal:journal,emptyDestination:()=>store.query().length===0&&d.drive.empty(root),selection:r.selection});
- if(!z.ok)return z;if(z.data.complete){const actual=journal.readPortableCurrent();nfAssert_(actual.ok&&actual.data.inventory.snapshotHash===z.data.snapshotHash,"RESTORE_MISMATCH");r.phase="complete";r.proof={snapshotHash:actual.data.inventory.snapshotHash,mediaHash:actual.data.inventory.mediaHash};nfLock_(d.lock,()=>p.set("P03L_FS_RECOVERY_STATE",JSON.stringify(r)))}
+ if(!z.ok)return z;if(z.data.complete){const actual=journal.readPortableCurrent();nfAssert_(actual.ok&&actual.data.inventory.snapshotHash===z.data.snapshotHash,"RESTORE_MISMATCH");r.phase="complete";r.proof={snapshotHash:actual.data.inventory.snapshotHash,mediaHash:actual.data.inventory.mediaHash};nfLock_(d.lock,()=>{p.set("P03L_FS_RECOVERY_STATE",JSON.stringify(r));const backup=JSON.parse(p.get("P03L_FS_BACKUP_STATE")||"null"),plan=backup?.restorePlan;if(plan&&plan.run===r.run&&plan.backupGeneration===r.backupGeneration&&nfSame_(plan.selection,r.selection)){backup.restorePlan=null;p.set("P03L_FS_BACKUP_STATE",JSON.stringify(backup))}})}
  return nfOk_({phase:r.phase,complete:r.phase==="complete",progress:z.data.progress??null,total:z.data.total??null,recordsDone:z.data.recordsDone??null,recordsTotal:z.data.recordsTotal??null})
 }
 function prepareNyanzFirestoreFullRecovery(){return nfOwner_(d=>nfPrepareRecovery_(d,false))}
 function prepareNyanzFirestoreSelectedRecovery(){return nfOwner_(d=>nfPrepareRecovery_(d,true))}
 function stepNyanzFirestoreRecovery(){return nfOwner_(nfRecoveryStep_)}
 function showNyanzFirestoreRecovery(){return nfOwner_(d=>{const r=nfRecoveryState_(d);return nfOk_({phase:r?.phase??"not_started",backupGeneration:r?.backupGeneration??null,complete:r?.phase==="complete"})})}
+
+// Reopen the existing native store after an intentional pause, not the old Drive HEAD.
+function nfResumeNative_(d){const p=d.properties,s=nfState_(d);nfAssert_(nfRoute_(d)&&p.get("P03L_HTTP_ENABLE")==="0","NOT_READY");const port=nfDrive_(d),current=nfJournal_(d,s,port).readPortableCurrent();if(!current.ok)return current;return nfLock_(d.lock,()=>{nfAssert_(nfSame_(nfState_(d),s)&&p.get(NYANZ_FS_LIVE_BACKEND_)==="NATIVE"&&p.get("P03L_HTTP_ENABLE")==="0","STALE_GENERATION");p.set("P03L_HTTP_ENABLE","LIVE_PRIVATE");return nfOk_({phase:"active",generation:current.data.generation})})}
+function resumeNyanzFirestoreLive(){const r=nfOwner_(nfResumeNative_);if(!r.ok)return r;return {...r,maintenance:installNyanzLiveMaintenance()}}

@@ -24,5 +24,6 @@ function buildNativeLiveGas(){
  base+=wrap("nyanzLiveBackup_","src/p03e/logical-backup-control.mjs","createLogicalBackupController");
  base+="\n"+read("gas/live/NativeLive.gs")+"\n";new Function(base);return base;
 }
+if(process.argv.includes("--check")&&buildNativeLiveGas()!==read("gas/live-native/Code.gs"))throw Error("STALE_NATIVE_LIVE_BUNDLE");
 if(process.argv[2]==="--native-out"){const out=process.argv[3];mkdirSync(out,{recursive:true});writeFileSync(join(out,"Code.gs"),buildNativeLiveGas());const manifest=JSON.parse(read("gas/p03g/appsscript.json"));manifest.oauthScopes.push("https://www.googleapis.com/auth/script.scriptapp","https://www.googleapis.com/auth/datastore");writeFileSync(join(out,"appsscript.json"),JSON.stringify(manifest,null,2)+"\n")}
 export {buildNativeLiveGas};
