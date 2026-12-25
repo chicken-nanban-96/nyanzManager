@@ -114,3 +114,17 @@ Owner GAS screenshot, source e8de41197b5ab06753c68697a5e142f574858f5f. complete=
 | visitAttach | 12836 | 19 | 6 | 1012 |
 
 Functionality passes; ordinary text update/removal with existing attachment fast, new upload+save remains slow (1MiB note 14185ms, addition 12835ms, 5MiB replacement 33739ms, 1MiB visit 22568ms). Distinct newly uploaded attachment on visit takes bounded 19 reads, not the previous cross-record reuse case. Cross-record reuse optimization excluded per owner. Next: instrument Drive operations, SHA, base64, JSON serialization and naming individually before choosing further changes. Keep original integrity/access checks. Single-run variance and differing attachment inventories prevent causal timing claims. No production deployment.
+
+## 2026-12-25 22:05 JST Native attachment profiler V1 (1000 visits)
+Owner GAS screenshot, source ff6f3e50bb5ef6ec9674055bc860dbeeb1a634e6. complete=true, error=null. Synthetic 1 and 5 MiB PDF, one sample each. Measured totals exclude client preparation/verification and actual HTTP/browser network/rendering. 
+
+| phase | total ms | Firestore ms | SHA calls/ms (reported) | Drive createBinary ms | Drive readBinary ms | Drive file metadata calls/ms | Base64 ms |
+|---|---:|---:|---|---:|---:|---|---:|
+| upload1 | 10178 | 278 | 3/2120 | 2604 | 730 | 1/798 | 414 decode |
+| save1 | 6793 | 1490 | 1/702 | 0 | 760 | 4/2435 | 0 |
+| read1 | 3616 | 206 | 2/1484* | 0 | 590 | 1/629 | 737 encode |
+| upload5 | 27056 | 223 | 3/11574 | 6246 | 2011 | 1/706 | 2089 decode |
+| save5 | 18864 | 3030 | 1/7223 | 0 | 3355 | 4/3179 | 0 |
+| read5 | 20509 | 414 | 2/13782* | 0 | 3333 | 1/714 | 8140 encode |
+
+*Profiler defect: parts shallow copy retains mutable [calls,ms] arrays; post-timing client SHA verification mutates the read hash entry, so reported read hash times include extra work outside total. Deep-copy arrays before returning from measure; use upload/save timing for SHA priority. Upload performs three hashes, two of input and one readback. Preserve independent readback verification but remove redundant input digest at a validated internal boundary. Benchmark alternative byte conversion paths for Apps Script SHA/base64 against identical bytes (including 0x80..0xff); do not assume native typed array support. Drive metadata retrieval and creation next; do not relax owner/access/integrity checks. No live deployment.
