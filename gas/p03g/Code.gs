@@ -2524,27 +2524,29 @@ const authActions=["session.challenge","session.login","session.me","session.log
 const anonymous=["session.challenge","session.login"];
 const volatileMedia=["media.begin","media.chunk","media.finish","media.discard","media.upload"];
 const inlineActions=["session.login","record.create","record.update","settings.update","trash.delete","trash.restore","trash.purge","relation.link","relation.unlink","tags.set","tags.merge","tags.remove","settings.mark","folder.remove","template.remove","concern.append","concern.editEntry","benefit.use","plan.createRecord","appointment.createVisit","notification.settings.update","notification.settings.reset","notification.mark","notification.markAll","draft.save","draft.remove","draft.submit","note.duplicate","record.move","settings.moveFavorite","settings.rememberSearch","cat.appearance"];
-function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,now=()=>Date.now(),allowVolatileMedia=false,authPolicy="FIXTURE",reuseParts=false,compact=false,deferMedia=false,cacheAuth=false,cacheHead=false,maxCommittedBytes=24*1024*1024,maxCommittedCount=100,maxOriginalBytes=12*1024*1024,storageQuota=null,deltaViews=false,backupControl=null,binaryTransfer=null,recordOriented=false}){
+function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,now=()=>Date.now(),allowVolatileMedia=false,authPolicy="FIXTURE",reuseParts=false,compact=false,deferMedia=false,cacheAuth=false,cacheHead=false,maxCommittedBytes=24*1024*1024,maxCommittedCount=100,maxOriginalBytes=12*1024*1024,storageQuota=null,deltaViews=false,backupControl=null,binaryTransfer=null,recordOriented=false,journalPort=null}){
  if(mode!=="SYNTHETIC_ONLY"||!["FIXTURE","GOOGLE_BOUND"].includes(authPolicy)||!port||!authEnv||[hash,hashBytes,byteSize,uuid,now,authEnv.hash,authEnv.equal].some(f=>typeof f!=="function"))throw Error("DISABLED");
+ const dataPort=journalPort??port;
+ if(journalPort&&[dataPort.withLock,dataPort.readHead,dataPort.writeHead,dataPort.putBlob,dataPort.getBlob].some(f=>typeof f!=="function"))throw Error("DISABLED");
  let requestHeld=false,journalHeld=false,requestCache=null,cachedUnits=0,requestAuth=null,requestHead=undefined,requestToken=null;
  const requireRequest=()=>{if(!requestHeld)throw Error("LOCK_REQUIRED")};
  function withRequest(fn){
   if(requestHeld)throw Error("BUSY");
-  return port.withLock(()=>{requestHeld=true;requestToken={};requestCache=new Map();cachedUnits=0;requestAuth=null;requestHead=undefined;try{return fn()}finally{journal.clearRequestCache();requestToken=null;requestCache.clear();requestCache=null;cachedUnits=0;requestAuth=null;requestHead=undefined;requestHeld=false}});
+  return dataPort.withLock(()=>{requestHeld=true;requestToken={};requestCache=new Map();cachedUnits=0;requestAuth=null;requestHead=undefined;try{return fn()}finally{journal.clearRequestCache();requestToken=null;requestCache.clear();requestCache=null;cachedUnits=0;requestAuth=null;requestHead=undefined;requestHeld=false}});
  }
  const backend={
   withLock(fn){requireRequest();if(journalHeld)throw Error("BUSY");journalHeld=true;try{return fn()}finally{journalHeld=false}},
-  ...(typeof port.putOriginal==="function"&&typeof port.getOriginal==="function"?{putOriginal(m,b){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return port.putOriginal(m,b)},getOriginal(r,m){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return port.getOriginal(r,m)}}:{}),
-  ...(typeof port.getOriginalThumbnail==="function"?{getOriginalThumbnail(r,m){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return port.getOriginalThumbnail(r,m)}}:{}),
-  ...(typeof port.renameOriginal==="function"?{renameOriginal(r,m,n){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return port.renameOriginal(r,m,n)}}:{}),
-  putBlob(v){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return port.putBlob(v)},
+  ...(typeof dataPort.putOriginal==="function"&&typeof dataPort.getOriginal==="function"?{putOriginal(m,b){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return dataPort.putOriginal(m,b)},getOriginal(r,m){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return dataPort.getOriginal(r,m)}}:{}),
+  ...(typeof dataPort.getOriginalThumbnail==="function"?{getOriginalThumbnail(r,m){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return dataPort.getOriginalThumbnail(r,m)}}:{}),
+  ...(typeof dataPort.renameOriginal==="function"?{renameOriginal(r,m,n){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return dataPort.renameOriginal(r,m,n)}}:{}),
+  putBlob(v){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return dataPort.putBlob(v)},
   // Immutable JSON blobs: reuse only within the same physical lock. Every request starts cold.
   // New writes still require an actual Drive read-back; never cache an unverified put.
-  getBlob(k){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");if(requestCache.has(k))return requestCache.get(k);const raw=port.getBlob(k);if(typeof raw==="string"&&cachedUnits+raw.length<=8*1024*1024){requestCache.set(k,raw);cachedUnits+=raw.length}return raw},
-  readHead(){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");if(cacheHead&&requestHead!==undefined)return clone(requestHead);const h=port.readHead();if(cacheHead)requestHead=clone(h);return h},
+  getBlob(k){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");if(requestCache.has(k))return requestCache.get(k);const raw=dataPort.getBlob(k);if(typeof raw==="string"&&cachedUnits+raw.length<=8*1024*1024){requestCache.set(k,raw);cachedUnits+=raw.length}return raw},
+  readHead(){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");if(cacheHead&&requestHead!==undefined)return clone(requestHead);const h=dataPort.readHead();if(cacheHead)requestHead=clone(h);return h},
   // Port still checks prior generation. Invalidate BEFORE write, including ambiguous failures;
   // the next read is always a real persisted head read-back, never the proposed value.
-  writeHead(v){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");requestHead=undefined;return port.writeHead(v)}
+  writeHead(v){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");requestHead=undefined;return dataPort.writeHead(v)}
  };
  // GOOGLE_BOUND is a dedicated synthetic-only OAuth integration candidate:
  // unlike the owner smoke, every active principal must have a verified subject.

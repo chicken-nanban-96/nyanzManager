@@ -69,7 +69,7 @@ function createFirestoreJournalPort({store,drivePort,hash,byteSize,enabled}){
  }
  function validateHead(v){assert(plain(v)&&Object.keys(v).length===2&&Number.isSafeInteger(v.generation)&&v.generation>=0&&plain(v.manifest)&&/^fs-[a-f0-9]{64}$/.test(v.manifest.key)&&hashId(v.manifest.sha256)&&v.manifest.key==="fs-"+v.manifest.sha256&&Number.isSafeInteger(v.manifest.bytes)&&v.manifest.bytes>=0&&v.manifest.bytes<=max)}
  function readHead(){requireLock();const d=store.get("head");if(!d){assert(store.get("initialized")===null);observed=null;return null}validateHead(d.value);observed=d;return clone(d.value)}
- function writeHead(v){requireLock();validateHead(v);if(observed===undefined)readHead();const old=observed;assert(v.generation===(old?old.value.generation+1:0));assert(getBlob(v.manifest.key).length>=0);
+ function writeHead(v){requireLock();validateHead(v);if(observed===undefined)readHead();const old=observed;assert(v.generation===(old?old.value.generation+1:0));assert(byteSize(getBlob(v.manifest.key))===v.manifest.bytes);
   const rows=[{id:"head",value:clone(v),version:old?.version??null}];if(!old)rows.push({id:"initialized",value:{format:1},version:null});
   observed=undefined;store.commit(rows)
  }

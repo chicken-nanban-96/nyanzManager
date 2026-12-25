@@ -31,6 +31,8 @@ jobs:
         run: node scripts/build-p03f.mjs --check
       - name: Check isolated HTTP candidate bundle
         run: node scripts/build-p03g.mjs --check
+      - name: Check owner-only Firestore candidate bundle
+        run: node scripts/build-firestore-candidate.mjs
       - name: Run synthetic regression suite
         run: node tests/run-synthetic.mjs
 
@@ -52,6 +54,7 @@ jobs:
           cp gas/p03g/Code.gs gas/p03g/appsscript.json "$RUNNER_TEMP/nyanz-release/gas/"
           node scripts/build-live-gas.mjs --out "$RUNNER_TEMP/nyanz-release/live-gas"
           cp gas/live/README.md "$RUNNER_TEMP/nyanz-release/live-gas/"
+          node scripts/build-firestore-candidate.mjs --out "$RUNNER_TEMP/nyanz-release/firestore-owner-smoke"
           node scripts/build-live-pages.mjs "$RUNNER_TEMP/nyanz-release/live-pages-disabled"
           cp docs/RELEASE_CANDIDATE_CHECKLIST.md "$RUNNER_TEMP/nyanz-release/README.md"
           cp docs/02_ACCEPTANCE_REVIEW.md "$RUNNER_TEMP/nyanz-release/02_ACCEPTANCE_REVIEW.md"
