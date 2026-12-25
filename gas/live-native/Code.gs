@@ -4753,7 +4753,7 @@ function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSiz
  }
  // Rehearsal/migration uses bounded atomic batches in an unused namespace.
  // The application cannot read this namespace until the final head exists.
- function initializeStep(s,expected,original=null,{emptyDestination}={}){
+ function initializeStep(s,expected,original=null,{emptyDestination,reuseRaw=false,providerChecksum=false}={}){
   return locked(()=>{
    assert(typeof emptyDestination==="function"&&Array.isArray(expected),"UNSAFE_ROOT");const expectedIds=new Set(expected.map(m=>m.id));for(const m of expected)verifyMeta(m);assert(expectedIds.size===expected.length&&expected.length<=maxCommittedCount&&expected.reduce((n,m)=>n+m.size,0)<=maxCommittedBytes,"SIZE_LIMIT");validateSnapshot(s,expectedIds);
    const snapshotHash=hash(JSON.stringify(s)),mediaHash=hash(JSON.stringify(expected)),h=head();
@@ -4761,7 +4761,7 @@ function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSiz
    let d=store.get("restore");if(!d){assert(emptyDestination()===true,"UNSAFE_ROOT");const v={kind:"restore",snapshotHash,mediaHash,completed:[],cursor:0};store.commit([{id:"restore",version:null,value:v}]);return ok({complete:false,progress:0,total:expected.length,next:expected[0]?.id??null})}
    const v=d.value;assert(v.kind==="restore"&&v.snapshotHash===snapshotHash&&v.mediaHash===mediaHash,"RESTORE_MISMATCH");
    assert(Array.isArray(v.completed)&&v.completed.length<=expected.length&&gen(v.cursor));for(let i=0;i<v.completed.length;i++){checkRaw(v.completed[i]);assert(same(clean(v.completed[i]),expected[i]))}
-   if(v.completed.length<expected.length){if(!original)return ok({complete:false,progress:v.completed.length,total:expected.length,next:expected[v.completed.length].id});const m=inspect(original);assert(same(m,expected[v.completed.length]),"RESTORE_MISMATCH");v.completed.push(storeOriginal(original));store.commit([{id:"restore",version:d.version,value:v}]);return ok({complete:false,progress:v.completed.length,total:expected.length,next:expected[v.completed.length]?.id??null})}
+   if(v.completed.length<expected.length){if(!original)return ok({complete:false,progress:v.completed.length,total:expected.length,next:expected[v.completed.length].id});let row;if(reuseRaw){const m=clean(original);assert(same(m,expected[v.completed.length])&&original.raw&&!Object.hasOwn(original,"bytes"),"RESTORE_MISMATCH");row={...m,raw:copy(original.raw)};const raw=checkRaw(row);if(!(typeof backend.verifyOriginal==="function"&&backend.verifyOriginal(raw,m)===true)){const b=backend.getOriginal(raw,m);assert(same(inspect({...m,bytes:b}),m),"RESTORE_MISMATCH")}}else{const m=inspect(original);assert(same(m,expected[v.completed.length]),"RESTORE_MISMATCH");if(providerChecksum&&!original.raw){row={...m,raw:backend.putOriginal(m,original.bytes)};const raw=checkRaw(row);if(!(typeof backend.verifyOriginal==="function"&&backend.verifyOriginal(raw,m)===true))readOriginalRow(row)}else row=storeOriginal(original,m)}v.completed.push(row);store.commit([{id:"restore",version:d.version,value:v}]);return ok({complete:false,progress:v.completed.length,total:expected.length,next:expected[v.completed.length]?.id??null})}
    assert(original===null,"RESTORE_MISMATCH");const p=plan(s,v.completed),rows=[...p.rows];assert(v.cursor<=rows.length);
    if(v.cursor<rows.length){const batch=[];let n=0;for(const [key,value] of rows.slice(v.cursor)){const size=byteSize(JSON.stringify(value));if(batch.length>=80||batch.length&&n+size>2*1024*1024)break;batch.push({id:key,version:null,value});n+=size}v.cursor+=batch.length;store.commit([...batch,{id:"restore",version:d.version,value:v}]);return ok({complete:false,progress:expected.length,total:expected.length,next:null,recordsDone:v.cursor,recordsTotal:rows.length})}
    const docs=store.query({kinds:allKinds.filter(k=>k!=="head")});assert(docs.length===p.rows.size&&docs.every(x=>same(x.value,p.rows.get(x.id))));
@@ -4873,12 +4873,23 @@ function createLogicalArchive({archive,sourceId,archiveId,hash,hashBytes,byteSiz
   return ok({csv:"\uFEFF"+lines.join("\r\n")+"\r\n",records:lines.length-1,sourceGeneration:x.manifest.sourceGeneration})
  })}
  function exportJson(run){return guard(()=>{const x=load(run);return ok({snapshot:x.snapshot,media:x.media,manifest:x.manifest})})}
- function restoreStep({run,destinationId,destinationJournal,emptyDestination,selection=null}={}){
+ // An already fully verified migration can resume from its immutable archive
+ // while the frozen source HEAD still matches the saved plan. Final checks
+ // still read the original source and verify every archive receipt.
+ function readPinnedMigration(run,plan){return guard(()=>{
+  const x=load(run),m=x.manifest,p=parse(name(run,"capture-plan")),receipt=parse(name(run,"integrity"));
+  assert(plan.run===run&&plan.sourceId===sourceId&&m.sourceId===sourceId&&m.sourceGeneration===plan.head.generation&&m.sourceHeadHash===hash(JSON.stringify(plan.head))&&m.snapshotHash===plan.snapshotHash&&m.mediaHash===plan.mediaHash,"BACKUP_SOURCE_MISMATCH");
+  assert(same(receipt,{manifestHash:x.manifestHash,originals:x.media.length}),"BACKUP_NOT_VERIFIED");
+  assert(p&&same(p.sourceHead,plan.head)&&Array.isArray(p.refs)&&p.refs.length===x.media.length,"BACKUP_SOURCE_MISMATCH");
+  for(let i=0;i<x.media.length;i++){const e=p.refs[i],v=x.media[i];assert(e&&same(e.meta,v)&&e.ref&&id(e.ref.key)&&e.ref.sha256===v.sha256&&e.ref.bytes===v.size,"BACKUP_SOURCE_MISMATCH")}
+  return ok({snapshot:x.snapshot,media:x.media,entries:p.refs.map(e=>({kind:"original",meta:e.meta,ref:e.ref}))})
+ })}
+ function restoreStep({run,destinationId,destinationJournal,emptyDestination,selection=null,providerChecksum=false}={}){
   return guard(()=>{
    assert(id(destinationId)&&![sourceId,archiveId].includes(destinationId)&&destinationJournal&&typeof emptyDestination==="function","UNSAFE_ROOT");const x=load(run);assert(destinationId!==x.manifest.sourceId,"UNSAFE_ROOT");
    const y=selection===null?x:selectSnapshot(x,selection);const expected=y.media.map(clean);
    let z=destinationJournal.initializeStep(y.snapshot,expected,null,{emptyDestination});if(!z.ok)return z;
-   if(!z.data.complete&&z.data.next!==null){const m=expected.find(v=>v.id===z.data.next);assert(m);const b=original(m);assert(b,"MEDIA_NOT_CONNECTED");z=destinationJournal.initializeStep(y.snapshot,expected,b,{emptyDestination})}
+   if(!z.data.complete&&z.data.next!==null){const m=expected.find(v=>v.id===z.data.next);assert(m);const b=original(m);assert(b,"MEDIA_NOT_CONNECTED");z=destinationJournal.initializeStep(y.snapshot,expected,b,{emptyDestination,providerChecksum})}
    if(!z.ok||!z.data.complete)return z;
    const actual=destinationJournal.readCurrent({metadataOnly:true});if(!actual.ok)return actual;assert(same(actual.data.snapshot,y.snapshot)&&same(actual.data.media.map(clean),expected));
    return ok({...z.data,sourceGeneration:x.manifest.sourceGeneration,snapshotHash:hash(JSON.stringify(y.snapshot)),selected:selection===null?null:y.selected})
@@ -4894,7 +4905,7 @@ function createLogicalArchive({archive,sourceId,archiveId,hash,hashBytes,byteSiz
  function exportOriginal(run,key,offset){return guard(()=>{const {x}=browserExport(run),m=x.media.find(v=>v.id===key);assert(m,"NOT_FOUND");assert(int(offset)&&offset<m.size&&offset%(1024*1024)===0,"INVALID_REFERENCE");const o=original(m);assert(o,"MEDIA_NOT_CONNECTED");const end=Math.min(m.size,offset+1024*1024),hex=Array.from(o.bytes.subarray(offset,end),v=>v.toString(16).padStart(2,"0")).join("");return ok({id:key,offset,hex,eof:end===m.size})})}
  function catalogue(run,offset,limit){return guard(()=>{const x=load(run);assert(int(offset)&&int(limit)&&limit>=1&&limit<=30,"INVALID_REFERENCE");const types=new Set(["cat","hospital","visit","chartNumber","examination","concern","appointment","membership","examinationPlan","calendarEvent","medicine","folder","tag","template","note","examinationType","appointmentPurpose"]);const rows=[...Object.values(x.snapshot.domain.shards),...Object.values(x.snapshot.medical.records),...Object.values(x.snapshot.notes.records)].flat().filter(r=>types.has(r.type)).map(r=>({id:r.id,type:r.type,title:String(r.title||r.name||r.courseName||r.purposeText||r.typeNameSnapshot||r.hospitalNameSnapshot||r.type).slice(0,200),date:r.date?.value??r.scheduled?.date??r.plannedDate?.value??r.eventDate??"",deleted:!!r.deletedAt}));rows.sort((a,b)=>String(b.date).localeCompare(String(a.date))||a.type.localeCompare(b.type)||a.id.localeCompare(b.id));const items=rows.slice(offset,offset+limit);return ok({sourceGeneration:x.manifest.sourceGeneration,createdAt:x.manifest.createdAt,total:rows.length,offset,nextOffset:offset+items.length<rows.length?offset+items.length:null,items})})}
  function restorePreview(run,selection){return guard(()=>{const x=load(run),y=selection===null?x:selectSnapshot(x,selection),media=y.media;return ok({sourceGeneration:x.manifest.sourceGeneration,selected:selection===null?null:selection.length,dependencies:selection===null?null:y.dependencies.length,originals:media.length,originalBytes:media.reduce((n,m)=>n+m.size,0)})})}
- return {captureStep,verifyStep,verifyReady,exportJson,exportCsv,restoreStep,previewSelection,status,exportManifest,exportSnapshot,exportOriginal,catalogue,restorePreview}
+ return {captureStep,verifyStep,verifyReady,exportJson,readPinnedMigration,exportCsv,restoreStep,previewSelection,status,exportManifest,exportSnapshot,exportOriginal,catalogue,restorePreview}
 }
  function selectSnapshot(x,selection){
   if(!Array.isArray(selection)||!selection.length||new Set(selection).size!==selection.length||selection.some(v=>!id(v)))fail("INVALID_REFERENCE");
@@ -4925,27 +4936,40 @@ function createLogicalArchive({archive,sourceId,archiveId,hash,hashBytes,byteSiz
  }
 // Migration uses a pinned portable inventory and an already verified backup
 // receipt. The destination is independent and NEVER made active here.
-function createFirestoreMigration({sourceJournal,sourcePort,destinationJournal,sourceId,destinationId,archiveService,run,emptyDestination,hash,hashBytes,readPlan,writePlan}){
+function createFirestoreMigration({sourceJournal,sourcePort,destinationJournal,sourceId,destinationId,archiveService,run,emptyDestination,hash,hashBytes,readPlan,writePlan,readFrozenHead=null,reuseNativeOriginals=false}){
  assert(id(sourceId)&&id(destinationId)&&sourceId!==destinationId&&id(run)&&[hash,hashBytes,readPlan,writePlan,emptyDestination].every(f=>typeof f==="function"),"INVALID_CONFIG");
  function step(){
   try{
-   const data=readPortableSource(sourceJournal);if(!data.ok)return data;
-   const {inventory:inv,snapshot,media,generation}=data.data,expected=media.map(clean);assert(generation===inv.head.generation&&hash(JSON.stringify(snapshot))===inv.snapshotHash&&hash(JSON.stringify(expected))===inv.mediaHash,"STALE_GENERATION");
-   const backup=archiveService.exportJson(run);if(!backup.ok)return backup;
-   assert(backup.data.manifest.sourceId===sourceId&&backup.data.manifest.sourceHeadHash===hash(JSON.stringify(inv.head))&&same(backup.data.snapshot,snapshot)&&same(backup.data.media,expected),"BACKUP_SOURCE_MISMATCH");
-   const receipt=archiveService.verifyReady(run);if(!receipt.ok)return receipt;assert(receipt.data.snapshotHash===inv.snapshotHash&&receipt.data.mediaHash===inv.mediaHash,"BACKUP_SOURCE_MISMATCH");
-   const plan={sourceId,destinationId,run,head:inv.head,snapshotHash:inv.snapshotHash,mediaHash:inv.mediaHash};
-   const saved=readPlan();if(saved)assert(same(saved,plan),"STALE_GENERATION");else{writePlan(plan);assert(same(readPlan(),plan),"WRITE_FAILED")}
+   const saved=readPlan(),fast=!!saved&&typeof readFrozenHead==="function";
+   let inv,snapshot,expected,generation,plan;
+   if(fast){
+    assert(saved.sourceId===sourceId&&saved.destinationId===destinationId&&saved.run===run&&same(readFrozenHead(),saved.head),"STALE_GENERATION");
+    const pinned=archiveService.readPinnedMigration(run,saved);if(!pinned.ok)return pinned;
+    snapshot=pinned.data.snapshot;expected=pinned.data.media;generation=saved.head.generation;plan=saved;inv={head:saved.head,snapshotHash:saved.snapshotHash,mediaHash:saved.mediaHash,entries:pinned.data.entries};
+   }else{
+    const data=readPortableSource(sourceJournal);if(!data.ok)return data;
+    inv=data.data.inventory;snapshot=data.data.snapshot;generation=data.data.generation;expected=data.data.media.map(clean);
+    assert(generation===inv.head.generation&&hash(JSON.stringify(snapshot))===inv.snapshotHash&&hash(JSON.stringify(expected))===inv.mediaHash,"STALE_GENERATION");
+    const backup=archiveService.exportJson(run);if(!backup.ok)return backup;
+    assert(backup.data.manifest.sourceId===sourceId&&backup.data.manifest.sourceHeadHash===hash(JSON.stringify(inv.head))&&same(backup.data.snapshot,snapshot)&&same(backup.data.media,expected),"BACKUP_SOURCE_MISMATCH");
+    const receipt=archiveService.verifyReady(run);if(!receipt.ok)return receipt;assert(receipt.data.snapshotHash===inv.snapshotHash&&receipt.data.mediaHash===inv.mediaHash,"BACKUP_SOURCE_MISMATCH");
+    plan={sourceId,destinationId,run,head:inv.head,snapshotHash:inv.snapshotHash,mediaHash:inv.mediaHash};
+    if(saved)assert(same(saved,plan),"STALE_GENERATION");else{writePlan(plan);assert(same(readPlan(),plan),"WRITE_FAILED")}
+   }
    let z=destinationJournal.initializeStep(snapshot,expected,null,{emptyDestination});if(!z.ok)return z;
    if(!z.data.complete&&z.data.next!==null){
     const m=expected.find(v=>v.id===z.data.next),e=inv.entries.find(v=>v.kind==="original"&&v.meta.id===m?.id);assert(e&&same(e.meta,m),"NATIVE_ORIGINAL_REQUIRED");
-    const b=sourcePort.withLock(()=>sourcePort.getOriginal(e.ref,m));assert(b instanceof Uint8Array&&b.length===m.size&&hashBytes(b)===m.sha256);
-    // putMedia recognizes raw, verifies through destination port, and does not
-    // call putOriginal. A mismatched Drive root fails closed.
-    z=destinationJournal.initializeStep(snapshot,expected,{...m,bytes:b,raw:e.ref},{emptyDestination})
+    if(reuseNativeOriginals){
+     z=destinationJournal.initializeStep(snapshot,expected,{...m,raw:e.ref},{emptyDestination,reuseRaw:true})
+    }else{
+     const b=sourcePort.withLock(()=>sourcePort.getOriginal(e.ref,m));assert(b instanceof Uint8Array&&b.length===m.size&&hashBytes(b)===m.sha256);
+     z=destinationJournal.initializeStep(snapshot,expected,{...m,bytes:b,raw:e.ref},{emptyDestination})
+    }
    }
    if(!z.ok||!z.data.complete)return z;
-   const after=sourceJournal.portableInventory();if(!after.ok)return after;assert(same(after.data.head,plan.head),"STALE_GENERATION");
+   const after=readPortableSource(sourceJournal);if(!after.ok)return after;assert(same(after.data.inventory.head,plan.head)&&same(after.data.snapshot,snapshot)&&same(after.data.media.map(clean),expected),"STALE_GENERATION");
+   if(fast){const receipt=archiveService.verifyReady(run);if(!receipt.ok)return receipt;assert(receipt.data.snapshotHash===plan.snapshotHash&&receipt.data.mediaHash===plan.mediaHash,"BACKUP_SOURCE_MISMATCH")}
+   inv=after.data.inventory;
    const actual=readPortableSource(destinationJournal);if(!actual.ok)return actual;assert(same(actual.data.snapshot,snapshot)&&same(actual.data.media.map(clean),expected));
    const sourceRefs=new Map(inv.entries.filter(e=>e.kind==="original").map(e=>[e.meta.id,e])),destinationRefs=new Map(actual.data.inventory.entries.filter(e=>e.kind==="original").map(e=>[e.meta.id,e]));
    for(const m of expected){const a=sourceRefs.get(m.id),b=destinationRefs.get(m.id);assert(a&&b&&same(a.ref,b.ref)&&same(a.meta,b.meta),"ORIGINAL_REF_CHANGED")}
@@ -5065,8 +5089,8 @@ function nfStep_(d){
  const archive=nfArchive_(d,s,true),archiveId=d.properties.get("P03L_FS_ARCHIVE_ROOT_ID");nfAssert_(!s.archiveId||s.archiveId===archiveId,"BACKUP_SOURCE_CHANGED");s.archiveId=archiveId;const port=nfDrive_(d),source=livePortableJournal_(d,port);let z;
  if(s.phase==="capture"){z=archive.captureStep({run:s.run,sourceJournal:source,sourcePort:port,maxFiles:2,offset:s.offset});if(z.ok){s.offset=z.data.progress;if(z.data.complete){s.phase="verify";s.offset=0}}}
  else if(s.phase==="verify"){z=archive.verifyStep(s.run,s.offset,2,{sequential:true});if(z.ok){s.offset=z.data.progress;if(z.data.complete)s.phase="migrate"}}
- else if(s.phase==="migrate"){const store=nfStore_(d,s),destination=nfJournal_(d,s,port,store),migration=nyanzLiveArchive_.createFirestoreMigration({sourceJournal:source,sourcePort:port,destinationJournal:destination,sourceId:s.sourceId,destinationId:s.namespace,archiveService:archive,run:s.run,emptyDestination:()=>store.query().length===0,hash:d.hash,hashBytes:d.hashBytes,readPlan:()=>s.plan,writePlan:v=>{s.plan=v;nfSave_(d,s)}});z=migration.step();if(z.ok&&z.data.complete){s.proof={snapshotHash:z.data.snapshotHash,mediaHash:z.data.mediaHash,sourceGeneration:z.data.sourceGeneration};s.phase="restore"}}
- else if(s.phase==="restore"){const restoreId=livePortableFolder_(d,"P03L_FS_RESTORE_ROOT_ID",true,"NyanzManager-FirestoreRestore-LIVE"),restorePort=nfDrive_(d,{restoreId}),store=nfStore_(d,s,s.restoreNamespace);nfAssert_(!s.restoreId||s.restoreId===restoreId,"RESTORE_MISMATCH");s.restoreId=restoreId;nfLock_(d.lock,()=>{const p=d.properties;for(const [k,v] of [["P03L_FS_RESTORE_ENABLE","LIVE_PRIVATE"],["P03L_FS_RESTORE_ROOT_ID",restoreId]]){const old=p.get(k);nfAssert_(old===null||old===v,"UNSAFE_ROOT");if(old===null)p.set(k,v)}});z=archive.restoreStep({run:s.run,destinationId:restoreId,destinationJournal:nfJournal_(d,s,restorePort,store),emptyDestination:()=>store.query().length===0&&d.drive.empty(restoreId)});if(z.ok&&z.data.complete){nfAssert_(z.data.snapshotHash===s.proof.snapshotHash);s.phase="ready"}}
+ else if(s.phase==="migrate"){const store=nfStore_(d,s),destination=nfJournal_(d,s,port,store),migration=nyanzLiveArchive_.createFirestoreMigration({sourceJournal:source,sourcePort:port,destinationJournal:destination,sourceId:s.sourceId,destinationId:s.namespace,archiveService:archive,run:s.run,emptyDestination:()=>store.query().length===0,hash:d.hash,hashBytes:d.hashBytes,readPlan:()=>s.plan,writePlan:v=>{s.plan=v;nfSave_(d,s)},readFrozenHead:()=>port.withLock(()=>port.readHead()),reuseNativeOriginals:true});z=migration.step();if(z.ok&&z.data.complete){s.proof={snapshotHash:z.data.snapshotHash,mediaHash:z.data.mediaHash,sourceGeneration:z.data.sourceGeneration};s.phase="restore"}}
+ else if(s.phase==="restore"){const restoreId=livePortableFolder_(d,"P03L_FS_RESTORE_ROOT_ID",true,"NyanzManager-FirestoreRestore-LIVE"),restorePort=nfDrive_(d,{restoreId}),store=nfStore_(d,s,s.restoreNamespace);nfAssert_(!s.restoreId||s.restoreId===restoreId,"RESTORE_MISMATCH");s.restoreId=restoreId;nfLock_(d.lock,()=>{const p=d.properties;for(const [k,v] of [["P03L_FS_RESTORE_ENABLE","LIVE_PRIVATE"],["P03L_FS_RESTORE_ROOT_ID",restoreId]]){const old=p.get(k);nfAssert_(old===null||old===v,"UNSAFE_ROOT");if(old===null)p.set(k,v)}});z=archive.restoreStep({run:s.run,destinationId:restoreId,destinationJournal:nfJournal_(d,s,restorePort,store),emptyDestination:()=>store.query().length===0&&d.drive.empty(restoreId),providerChecksum:true});if(z.ok&&z.data.complete){nfAssert_(z.data.snapshotHash===s.proof.snapshotHash);s.phase="ready"}}
  if(!z.ok)return z;nfSave_(d,s);return nfOk_({phase:s.phase,complete:s.phase==="ready",progress:z.data.progress??null,total:z.data.total??null,recordsDone:z.data.recordsDone??null,recordsTotal:z.data.recordsTotal??null})
 }
 function nfActivate_(d){
