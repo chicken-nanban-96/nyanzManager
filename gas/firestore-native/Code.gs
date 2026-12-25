@@ -348,8 +348,9 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
     }
     if(r.action==="relation.list"&&typeof journal.readRelationsCurrent==="function"){if(!exact(p,["target"])||!target(p.target))return no("VALIDATION_ERROR");const z=journal.readRelationsCurrent(p.target.type,p.target.id);if(z.ok)return ok(z.data);if(z.code!=="NOT_IMPLEMENTED")return z}
     const currentOnly=typeof journal.tryRecordWrite==="function"&&["record.list","record.page","record.searchPage","settings.get","trash.list","relation.list","tags.get","benefit.list","notification.list","notification.settings.get","draft.list","draft.get","storage.usage"].includes(r.action);
+    const conflictOnly=typeof journal.readConflictsCurrent==="function"&&["conflict.list","conflict.get"].includes(r.action);
     const inventoryOnly=typeof journal.readMediaInventoryCurrent==="function"&&["storage.usage","media.upload","media.begin","media.chunk","media.finish","media.discard"].includes(r.action);
-    const read=inventoryOnly?journal.readMediaInventoryCurrent({compact:true}):(currentOnly||r.action==="view.load"&&p.historyMode==="paged"&&p.includeDrafts===true)&&typeof journal.readViewCurrent==="function"&&deferMedia?journal.readViewCurrent():journal.readCurrent(deferMedia?{metadataOnly:true}:undefined);if(!read.ok)return read;
+    const read=conflictOnly?journal.readConflictsCurrent(actor):inventoryOnly?journal.readMediaInventoryCurrent({compact:true}):(currentOnly||r.action==="view.load"&&p.historyMode==="paged"&&p.includeDrafts===true)&&typeof journal.readViewCurrent==="function"&&deferMedia?journal.readViewCurrent():journal.readCurrent(deferMedia?{metadataOnly:true}:undefined);if(!read.ok)return read;
     const {snapshot:s,generation,media=[],mediaQuota=null}=read.data,committed=new Map(media.map(m=>[m.id,m])),t=now();
     const draftState=s?.drafts||{generation:0,owners:{"fixture-admin":{},"fixture-member":{}}};
     function refs(x,out){if(!x||typeof x!=="object")return;if(own(x,"attachmentId"))out.add(x.attachmentId);for(const v of Object.values(x))refs(v,out)}
@@ -365,12 +366,12 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
      const visibleMedia=new Set(),shared={domain:part(s.domain,"shards"),medical:part(s.medical,"records"),notes:part(s.notes,"records")};
      const publicProfiles=Object.fromEntries(Object.entries(s.notes.settings).map(([id,setting])=>[id,setting.userProfile??null]));
      refs(shared,visibleMedia);refs(publicProfiles,visibleMedia);refs(draftState.owners[actor],visibleMedia);
-     return ok(clone({generation,actor,shared,publicProfiles,...(paged?{historyMode:"paged"}:{}),settings:s.notes.settings[actor],notification:{generation:notification.generation,sequence:notification.sequence,settings:notification.settings[actor],inbox:notification.inbox[actor]},media:media.filter(m=>visibleMedia.has(m.id)).map(meta),...(p.includeDrafts===true?{drafts:{generation,items:Object.values(draftState.owners[actor])},inlineView:true,...(deltaViews?{deltaView:true,mediaLimits,...(typeof journal.tryRecordWrite==="function"?{compactDelta:true}:{})}:{})}:{})}));
+     return ok(clone({generation,actor,shared,publicProfiles,...(paged?{historyMode:"paged"}:{}),settings:s.notes.settings[actor],notification:{generation:notification.generation,sequence:notification.sequence,settings:notification.settings[actor],inbox:notification.inbox[actor]},media:media.filter(m=>visibleMedia.has(m.id)).map(meta),...(p.includeDrafts===true?{drafts:{generation,items:Object.values(draftState.owners[actor])},inlineView:true,...(journal.localSearchHistory?{localSearchHistory:true}:{}),...(deltaViews?{deltaView:true,mediaLimits,...(typeof journal.tryRecordWrite==="function"?{compactDelta:true}:{})}:{})}:{})}));
     }
     // Conflicts are private to the authenticated author. Shared projections
     // never include either user's attempted payload.
     if(r.action==="conflict.list"||r.action==="conflict.get"){
-     const rows=[...s.domain.conflicts,...s.medical.conflicts,...s.notes.conflicts].filter(c=>(c.actor??c.createdBy)===actor);
+     const rows=conflictOnly?read.data.conflicts:[...s.domain.conflicts,...s.medical.conflicts,...s.notes.conflicts].filter(c=>(c.actor??c.createdBy)===actor);
      const describe=c=>({id:c.id,type:c.type,recordId:c.recordId??c.current?.id??null,at:c.at??c.createdAt,baseRevision:c.baseRevision??null,currentRevision:c.current?.revision??null});
      if(r.action==="conflict.list"){
       if(!exact(p,["offset","limit"])||!revision(p.offset)||!Number.isSafeInteger(p.limit)||p.limit<1||p.limit>30)return no("VALIDATION_ERROR");
@@ -1887,14 +1888,16 @@ function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,n
    if(!unauth&&(typeof r.auth!=="string"||!/^[A-Za-z0-9_-]{43}$/.test(r.auth)))return reply(no("UNAUTHENTICATED"));
    const result=withRequest(()=>{
     let z,base=null;
+    // A different record changing the shared generation is not a conflict. A native bounded mutation can still succeed; refresh only the current projection after it.
+    const finishFast=fast=>{if(!compactReply||!inline||fast.viewDelta?.baseGeneration===deltaBase||!fast.ok&&!["STALE_REVISION","STALE_NOTIFICATION_GENERATION","STALE_GENERATION"].includes(fast.code))return fast;const {viewDelta,...result}=fast;try{const view=gateway.dispatch({apiVersion:1,requestId:r.requestId,action:"view.load",auth:r.auth,payload:{includeDrafts:true,historyMode:"paged"}});return view.ok?{...result,view:view.data}:{...result,viewCode:view.code}}catch{return {...result,viewCode:"MAINTENANCE"}}};
     if(typeof journal.trySettingsWrite==="function"&&["settings.update","settings.mark","settings.moveFavorite","settings.rememberSearch"].includes(r.action)&&(!inline||compactReply&&paged&&delta)){
-     const fast=gateway.dispatch(r,{nativeSettingsOnly:true,deltaBase:delta?deltaBase:null});if(fast.code!=="FAST_PATH_UNAVAILABLE")return fast;
+     const fast=gateway.dispatch(r,{nativeSettingsOnly:true,deltaBase:delta?deltaBase:null});if(fast.code!=="FAST_PATH_UNAVAILABLE")return finishFast(fast);
     }
     if(typeof journal.tryNotificationCommand==="function"&&["notification.settings.update","notification.settings.reset","notification.mark","notification.markAll"].includes(r.action)&&(!inline||compactReply&&paged&&delta)){
-     const fast=gateway.dispatch(r,{nativeNotificationOnly:true,deltaBase:delta?deltaBase:null});if(fast.code!=="FAST_PATH_UNAVAILABLE")return fast;
+     const fast=gateway.dispatch(r,{nativeNotificationOnly:true,deltaBase:delta?deltaBase:null});if(fast.code!=="FAST_PATH_UNAVAILABLE")return finishFast(fast);
     }
     if(typeof journal.tryRecordWrite==="function"&&["record.create","record.update","concern.append","concern.editEntry"].includes(r.action)&&(!inline||compactReply&&paged&&delta)){
-     const fast=gateway.dispatch(r,{nativeFastOnly:true,deltaBase:delta?deltaBase:null});if(fast.code!=="FAST_PATH_UNAVAILABLE")return fast;
+     const fast=gateway.dispatch(r,{nativeFastOnly:true,deltaBase:delta?deltaBase:null});if(fast.code!=="FAST_PATH_UNAVAILABLE")return finishFast(fast);
     }
     if(delta){if(!compactReply)try{const authorized=auth.dispatch({apiVersion:1,action:"session.me",auth:r.auth,payload:{}});if(!authorized.ok)return no(authorized.code||"UNAUTHENTICATED");if(typeof journal.prefetchForDelta==="function")journal.prefetchForDelta();const a=gateway.dispatch({apiVersion:1,requestId:r.requestId,action:"view.load",auth:r.auth,payload:{includeDrafts:true,...(paged?{historyMode:"paged"}:{})}});if(a.ok&&a.data.generation===deltaBase)base=a.data}catch{}}
     if(authActions.includes(r.action))z=auth.dispatch(r);
@@ -2191,6 +2194,7 @@ function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSiz
  })}
  function readRecordCurrent(type,key){return locked(()=>{assert(id(type)&&id(key),"INVALID_REFERENCE");if(!["cat","hospital","visit","chartNumber","medicine","examinationType","appointmentPurpose","examination","concern","appointment","membership","examinationPlan","calendarEvent","benefitUse","relation","folder","tag","template","note","tagAssignment"].includes(type))return no("VALIDATION_ERROR");const ds=store.getMany(["head",recordId(type,key)]),h=ds[0],d=ds[1];assert(validHead(h));headMemo=h;if(!d)return no("NOT_FOUND");assert(d.value.kind==="record"&&d.value.value.id===key&&d.value.value.type===type);return ok({generation:h.value.generation,item:copy(d.value.value)})})}
  function readHistoryCurrent({type,key,offset,limit,generation}){return locked(()=>{const h=head();assert(h);if(generation!==null&&generation!==h.value.generation)return no("STALE_GENERATION");const d=store.get(recordId(type,key));if(!d)return no("NOT_FOUND");const trash=["visit","examination","concern","appointment","examinationPlan","calendarEvent","note","chartNumber","medicine","benefitUse"];if(d.value.value.deletedAt&&!trash.includes(type))return no("NOT_FOUND");const rows=store.query({target:key}).filter(x=>["history","concernHistory"].includes(x.value.kind)&&x.value.value.type===type).sort((a,b)=>b.value.order-a.value.order).map(x=>x.value.value);const items=[];let bytes=0;for(const x of rows.slice(offset,offset+limit)){const n=byteSize(JSON.stringify(x));if(n>2*1024*1024)return no("PAGE_ITEM_TOO_LARGE");if(items.length&&bytes+n>2*1024*1024)break;items.push(x);bytes+=n}return ok({generation:h.value.generation,total:rows.length,offset,nextOffset:offset+items.length<rows.length?offset+items.length:null,items})})}
+ function readConflictsCurrent(actor){return locked(()=>{assert(actors.includes(actor),"INVALID_REFERENCE");const docs=store.query({kinds:["head","conflict"]}),h=docs.find(d=>d.id==="head");assert(validHead(h));const rows=docs.filter(d=>d.value.kind==="conflict").map(d=>{assert(groups.includes(d.value.group)&&plain(d.value.value));return d.value.value}).filter(c=>(c.actor??c.createdBy)===actor).map(copy);return ok({generation:h.value.generation,snapshot:null,conflicts:rows})})}
  function readOperationCurrent(actor,key){return locked(()=>{const ds=store.getMany(["head",...groups.map(g=>opId(g,key))]),h=ds[0],rows=ds.slice(1).filter(Boolean);assert(validHead(h)&&rows.length<=1);headMemo=h;if(!rows.length)return no("NOT_FOUND");const entry=rows[0].value.value,sig=JSON.parse(entry.signature);if(sig.actor!==actor||sig.internalFor)return no("NOT_FOUND");return ok({generation:h.value.generation,entry:copy(entry)})})}
  // Internal quota/staging inventory, never exposed as another actor\x27s media list.
  function readMediaInventoryCurrent({compact=false}={}){return locked(()=>{if(compact&&leanHead){const h=head();assert(h);if(h.value.format==="native-v3")return ok({snapshot:null,generation:h.value.generation,media:[],mediaQuota:{count:h.value.mediaCount,bytes:h.value.mediaBytes}})}const docs=store.query({kinds:["head","media"]}),h=docs.find(d=>d.id==="head");assert(validHead(h));headMemo=h;const rows=docs.filter(d=>d.id!=="head").sort((a,b)=>a.value.order-b.value.order).map(d=>{assert(d.value.kind==="media"&&d.id===mediaId(d.value.value.id));checkRaw(d.value.value);return clean(d.value.value)});assert(rows.length<=maxCommittedCount&&rows.reduce((n,m)=>n+m.size,0)<=maxCommittedBytes);verifyMediaHead(h.value,rows);return ok({snapshot:null,generation:h.value.generation,media:rows})})}
@@ -2250,7 +2254,7 @@ function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSiz
   return locked(()=>{
    assert(actors.includes(actor)&&typeof prepare==="function","INVALID_REFERENCE");
    const docs=store.query({kinds:["head","notification","aux"]}),h=docs.find(d=>d.id==="head");assert(validHead(h));
-   if(!isIndexedHead(h.value)||deltaBase!==null&&deltaBase!==h.value.generation)return no("NOT_IMPLEMENTED");
+   if(!isIndexedHead(h.value)||h.value.format!=="native-v3"&&deltaBase!==null&&deltaBase!==h.value.generation)return no("NOT_IMPLEMENTED");
    const shape=h.value.shape.notification,settings={},inbox={};
    const prior=new Map(docs.filter(d=>d.id!=="head").map(d=>[d.id,d]));
    for(const a of actors){
@@ -2285,7 +2289,7 @@ function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSiz
    const ops=groups.map(g=>opId(g,req.operationId)),keys=[...new Set(["head",...ops,...actors.flatMap(a=>["s-"+a,"ns-"+a]),...dependencies.map(d=>recordId(d.type,d.id))])];
    if(keys.length>100)return no("NOT_IMPLEMENTED");
    const values=store.getMany(keys),map=new Map(keys.map((k,i)=>[k,values[i]])),h=map.get("head");assert(validHead(h));
-   if(!isIndexedHead(h.value)||deltaBase!==null&&deltaBase!==h.value.generation)return no("NOT_IMPLEMENTED");
+   if(!isIndexedHead(h.value)||h.value.format!=="native-v3"&&deltaBase!==null&&deltaBase!==h.value.generation)return no("NOT_IMPLEMENTED");
    const signature=JSON.stringify({actor,request:req}),prior=ops.map(k=>map.get(k)).filter(Boolean);assert(prior.length<=1);
    if(prior.length){const d=prior[0],entry=d.value.value;if(d.id!==opId("notes",req.operationId)||entry.signature!==signature)return no("OPERATION_MISMATCH");if(!entry.result?.ok)return no("NOT_IMPLEMENTED");return ok({entry:copy(entry),delta:{baseGeneration:h.value.generation,generation:h.value.generation,actor,shared:{}}})}
    const docs=values.filter(d=>d&&["record","setting","aux"].includes(d.value.kind)),before=reconstruct(h.value.shape,docs,{paged:true}).snapshot,prepared=prepare(copy(before));
@@ -2322,14 +2326,14 @@ function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSiz
    const rKey=create?null:recordId(t,req.id),opKeys=groups.map(k=>opId(k,req.operationId)),payloadMedia=[...mediaRefs(p)];
    const keys=[...new Set(["head",...opKeys,...(rKey?[rKey]:[]),...deps,...actors.flatMap(a=>["s-"+a,"ns-"+a]),...payloadMedia.map(mediaId)])];if(keys.length>100)return no("NOT_IMPLEMENTED");
    const found=store.getMany(keys),map=new Map(keys.map((key,i)=>[key,found[i]])),h=map.get("head");
-   assert(validHead(h));if(!isIndexedHead(h.value)||deltaBase!==null&&deltaBase!==h.value.generation)return no("NOT_IMPLEMENTED");
+   assert(validHead(h));if(!isIndexedHead(h.value)||h.value.format!=="native-v3"&&deltaBase!==null&&deltaBase!==h.value.generation)return no("NOT_IMPLEMENTED");
    const shape=h.value.shape,signature=JSON.stringify(entryCommand?{actor,request:command==="concern.append"?{id:req.id,revision:req.revision,body:p.body,occurredAt:p.occurredAt}:{editConcernEntry:{id:req.id,revision:req.revision,entryId:p.entryId,body:p.body,occurredAt:p.occurredAt,operationId:req.operationId}}}:g==="domain"?{actor,req}:{actor,request:req}),prior=opKeys.map(k=>map.get(k)).filter(Boolean);
    assert(prior.length<=1);
    if(prior.length){const d=prior[0],entry=d.value.value;if(d.id!==opId(g,req.operationId)||entry.signature!==signature)return no("OPERATION_MISMATCH");if(!entry.result?.ok)return no("NOT_IMPLEMENTED");return ok({entry:copy(entry),delta:{baseGeneration:h.value.generation,generation:h.value.generation,actor,shared:{}}})}
    const current=rKey?map.get(rKey):null,old=current?.value.value??null;
    if(!create&&!old)return no("NOT_FOUND");
    if(old&&(current.value.kind!=="record"||current.value.type!==t||old.id!==req.id||old.type!==t))throw Error("INTEGRITY_ERROR");
-   if(old?.deletedAt)return no("NOT_FOUND");if(old&&old.revision!==req.revision)return no("NOT_IMPLEMENTED");
+   if(old?.deletedAt)return no("NOT_FOUND");if(old&&old.revision!==req.revision)return no(h.value.format==="native-v3"?"STALE_REVISION":"NOT_IMPLEMENTED");
    const oldRefs=[...mediaRefs(old)].sort(),newPayload=payloadMedia.filter(k=>!oldRefs.includes(k));if(newPayload.length&&(!native||newPayload.length>20))return no("NOT_IMPLEMENTED");
    const missing=oldRefs.map(mediaId).filter(k=>!map.has(k));if(missing.length>100)return no("NOT_IMPLEMENTED");if(missing.length){const docs=store.getMany(missing);missing.forEach((k,i)=>map.set(k,docs[i]))}
    const media=new Map();for(const k of oldRefs){const d=map.get(mediaId(k));assert(d?.value.kind==="media"&&d.value.value.id===k&&d.value.access.includes(actor));checkRaw(d.value.value);media.set(k,clean(d.value.value))}
@@ -2385,6 +2389,9 @@ function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSiz
    if(!same(beforeN.settings,afterN.settings)||!same(beforeN.inbox[actor],afterN.inbox[actor])||!same(oldInbox,newInbox.slice(0,oldInbox.length))||added.length>1||afterN.generation!==beforeN.generation+added.length||afterN.sequence!==beforeN.sequence+added.length||added.some(n=>n.userId!==other||n.dedupeKey!=="other_update:"+req.operationId))return no("NOT_IMPLEMENTED");
    if(removedIds.length&&(!history.length||removedIds.some(k=>!mediaRefs(history[0].before).has(k))))return no("NOT_IMPLEMENTED");
    const retainedRefs=new Set([...itemRefs,...removedIds]);if([...mediaRefs({entry,history,added})].some(k=>!retainedRefs.has(k)))return no("NOT_IMPLEMENTED");
+   // A validated ordinary edit that changes only audit fields is not a data mutation.
+   // No history, notification or durable receipt is generated for an unchanged record.
+   if(h.value.format==="native-v3"&&old&&!entryCommand&&!freshMedia.size){const content=x=>{const {revision,updatedAt,updatedBy,...rest}=x;return rest};if(same(content(old),content(item))){const r=entry.result,unchanged={...entry,result:{...r,...(Object.hasOwn(r,"item")?{item:copy(old)}:{data:copy(old)})}};return ok({entry:unchanged,delta:{baseGeneration:h.value.generation,generation:h.value.generation,actor,shared:{}}})}}
    // Removed current attachments remain shared through the verified before-image. Never delete originals during a record edit. New media rows alone extend the inventory.
    let quota=h.value.format==="native-v3"?{mediaCount:h.value.mediaCount,mediaBytes:h.value.mediaBytes}:{mediaHash:h.value.mediaHash};if(newIds.length){const addedMedia=newIds.map(k=>freshMedia.get(k).meta);if(h.value.format==="native-v3"){const a=mediaStats(addedMedia);quota={mediaCount:quota.mediaCount+a.mediaCount,mediaBytes:quota.mediaBytes+a.mediaBytes};if(quota.mediaCount>maxCommittedCount||quota.mediaBytes>maxCommittedBytes)return no("SIZE_LIMIT")}else{const existing=store.query({kinds:["media"]}).sort((a,b)=>a.value.order-b.value.order).map(d=>{assert(d.value.kind==="media"&&d.id===mediaId(d.value.value.id));checkRaw(d.value.value);return clean(d.value.value)});verifyMediaHead(h.value,existing);const nextMedia=[...existing,...addedMedia];if(nextMedia.length>maxCommittedCount||nextMedia.reduce((n,m)=>n+m.size,0)>maxCommittedBytes)return no("SIZE_LIMIT");quota={mediaHash:hash(JSON.stringify(nextMedia))}}}
    let cursor=h.value.maxOrder;const order=()=>{cursor+=1024;assert(gen(cursor));return cursor},changes=[];
@@ -2426,7 +2433,7 @@ function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSiz
  function readPortableCurrent(){return locked(()=>{const x=full();return ok({inventory:portableOf(x),generation:x.generation,snapshot:copy(x.snapshot),media:x.media.map(clean)})})}
  function upgradeLeanHead(){return locked(()=>{assert(leanHead,"INVALID_REFERENCE");const x=full(),h=x.head;if(h.value.format==="native-v3")return ok({changed:false,generation:h.value.generation});assert(h.value.format==="native-v2","SCHEMA_MISMATCH");const {rowDigest,mediaHash,...rest}=h.value,next={...rest,format:"native-v3",...mediaStats(x.media)};try{store.commit([{id:"head",version:h.version,value:next}])}catch(e){const actual=store.get("head");if(!actual||!same(actual.value,next))return no("OUTCOME_UNKNOWN")}clearRequestCache();return ok({changed:true,generation:next.generation})})}
  function empty(){return locked(()=>ok(!store.get("head")&&!store.get("restore")))}
- return {initialize,initializeStep,upgradeLeanHead,readCurrent,readViewCurrent,prefetchForDelta,readGeneration,readSettingsCurrent,readDraftsCurrent,readTypeCurrent,readRelationsCurrent,readRecordCurrent,readHistoryCurrent,readOperationCurrent,readMediaInventoryCurrent,readCommittedIdsCurrent,readMediaCurrent,readMediaItemCurrent,readOriginal,readOriginalForDisplay,readOriginalRange,readOriginalThumbnail,commit,tryRecordWrite,trySettingsWrite,tryNotificationCommand,readScheduledCurrent,commitScheduledNotifications,portableInventory,readPortableCurrent,clearRequestCache,empty,mediaLimits:{maxFile,maxCommittedBytes,maxCommittedCount,fullReadLimit:24*1024*1024,nativeOriginals:native}}
+ return {localSearchHistory:leanHead,initialize,initializeStep,upgradeLeanHead,readCurrent,readViewCurrent,prefetchForDelta,readGeneration,readSettingsCurrent,readDraftsCurrent,readTypeCurrent,readRelationsCurrent,readRecordCurrent,readHistoryCurrent,readConflictsCurrent,readOperationCurrent,readMediaInventoryCurrent,readCommittedIdsCurrent,readMediaCurrent,readMediaItemCurrent,readOriginal,readOriginalForDisplay,readOriginalRange,readOriginalThumbnail,commit,tryRecordWrite,trySettingsWrite,tryNotificationCommand,readScheduledCurrent,commitScheduledNotifications,portableInventory,readPortableCurrent,clearRequestCache,empty,mediaLimits:{maxFile,maxCommittedBytes,maxCommittedCount,fullReadLimit:24*1024*1024,nativeOriginals:native}}
 }
 return {createNativeFirestoreJournal};
 

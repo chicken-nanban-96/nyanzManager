@@ -11,7 +11,7 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
  const state=()=>({phase,lastCode,generation:projection?.generation??null,actor:projection?.actor??null,historyMode:projection?.historyMode??"full",pending:pending?{action:pending.action,operationId:pending.payload.operationId??null}:null});
  function notify(){try{onChange(state())}catch{}}
  function status(p,code=null){phase=p;lastCode=code;notify()}
- function disconnect(){epoch++;media.clear();model=null;projection=null;pending=null;draftRows=[];status("disconnected")}
+ function disconnect(){epoch++;media.clear();localSearchCache.clear();model=null;projection=null;pending=null;draftRows=[];status("disconnected")}
  function requireModel(){if(!model)throw Error("NOT_CONNECTED");return model}
  function install(v){
   if(!plain(v)||!actorIds.includes(v.actor)||!Number.isSafeInteger(v.generation)||v.generation<0||!plain(v.shared)||!plain(v.settings)||!plain(v.notification)||!Array.isArray(v.media))throw Error("INVALID_VIEW");
@@ -189,7 +189,12 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
  }
  // An unresolved non-ledger command is never silently reissued.
  async function acknowledgeUnknown(){if(held)return no("BUSY");if(!pending)return no("NOT_FOUND");held=true;const e=epoch;try{const r=await refreshInner(e);if(r.ok){pending=null;status("ready")}return r}finally{held=false}}
- const settings=()=>requireModel().settings(),op=()=>uuid();
+ const localSearchCache=new Map(),searchKey=()=> "nyanz-search-v1:"+String(globalThis.location?.pathname??"")+":"+projection?.actor;
+ const searchNorm=s=>String(s??"").normalize("NFKC").trim().toLowerCase();
+ function readLocalSearch(){const key=searchKey();if(localSearchCache.has(key))return localSearchCache.get(key);let rows=[];try{const value=JSON.parse(globalThis.localStorage?.getItem(key)??"[]");if(Array.isArray(value))rows=value.filter(x=>typeof x?.keywords==="string"&&x.keywords.trim()&&x.keywords.length<=1000&&typeof x.usedAt==="string").slice(0,30)}catch{}localSearchCache.set(key,rows);return rows}
+ function mergedSearch(remote){const rows=[...readLocalSearch(),...remote].sort((a,b)=>String(b.usedAt).localeCompare(String(a.usedAt))),seen=new Set();return rows.filter(x=>{const k=searchNorm(x.keywords);if(seen.has(k))return false;seen.add(k);return true}).slice(0,30)}
+ const settings=()=>{const s=requireModel().settings();return projection?.localSearchHistory===true?{...s,searchHistory:mergedSearch(s.searchHistory)}:s},op=()=>uuid();
+ function rememberSearch(keywords,operationId){if(!keywords.trim())return Promise.resolve({ok:true});if(projection?.localSearchHistory!==true)return settingCommand("settings.rememberSearch",{keywords},settings().revision,operationId);if(phase!=="ready"||!model)return Promise.resolve(no("REFRESH_REQUIRED"));if(keywords.length>1000)return Promise.resolve(no("VALIDATION_ERROR"));const key=searchKey(),rows=[{keywords,filters:{},usedAt:now()},...readLocalSearch().filter(x=>searchNorm(x.keywords)!==searchNorm(keywords))].slice(0,30);localSearchCache.set(key,rows);try{globalThis.localStorage?.setItem(key,JSON.stringify(rows))}catch{}return Promise.resolve({ok:true,code:"OK"})}
  const resultItem=z=>z.ok?{...z,item:z.data}:z;
  const save=(type,fields,old=null,operationId=op())=>write(old?"record.update":"record.create",old?{operationId,target:ref(old),expectedRevision:old.revision,fields}:{operationId,type,fields}).then(resultItem);
  const targetCommand=(action,r,extra={},operationId=op())=>write(action,{operationId,target:ref(r),expectedRevision:r.revision,...extra});
@@ -211,7 +216,7 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
   mergeTags:(a,b,operationId=op())=>write("tags.merge",{operationId,sourceId:a.id,targetId:b.id,sourceRevision:a.revision,targetRevision:b.revision}),
   mark:(r,kind)=>{const s=settings(),enabled=kind==="pin"?!s.notePins.some(x=>x.noteId===r.id):!s.favorites.some(x=>x.target.type===r.type&&x.target.id===r.id);return settingCommand("settings.mark",{kind,target:ref(r),enabled},s.revision)},
   moveFavorite:(r,direction,operationId=op(),revision=settings().revision)=>settingCommand("settings.moveFavorite",{target:ref(r),direction},revision,operationId),
-  rememberSearch:(keywords,operationId=op())=>keywords.trim()?settingCommand("settings.rememberSearch",{keywords},settings().revision,operationId):Promise.resolve({ok:true}),
+  rememberSearch:(keywords,operationId=op())=>rememberSearch(keywords,operationId),
   saveSearch:(name,keywords,catIds,filters)=>settingCommand("settings.update",{patch:{savedSearches:[...settings().savedSearches,{id:op(),name:name.trim(),keywords,catIds,filters}]}}),
   removeSearch:id=>settingCommand("settings.update",{patch:{savedSearches:settings().savedSearches.filter(x=>x.id!==id)}}),
   appendConcern:(r,body,occurredAt,operationId=op())=>idCommand("concern.append",r,{body,occurredAt},operationId),
