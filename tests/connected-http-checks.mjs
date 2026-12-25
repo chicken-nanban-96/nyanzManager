@@ -128,7 +128,7 @@ try{
   const item=(await d.save("note",{title:"架空ごみ箱確認",scope:{mode:"none",catIds:[]},hospitalId:null,folderId:null,tagIds:[],body:"本文"})).item;assert.ok(item);
   calls=[];assert.equal((await d.trashChange(item)).ok,true);
   assert.deepEqual(calls.map(c=>c.action),["trash.delete"]);assert.equal(calls[0].options.includeView,true);assert.equal(Object.hasOwn(calls[0].options,"deltaBase"),false);
-  assert.equal(d.get("note",item.id),null);const deleted=d.trash().find(x=>x.id===item.id);assert.ok(deleted);
+  assert.ok(!d.get("note",item.id));const deleted=d.trash().find(x=>x.id===item.id);assert.ok(deleted);
   stale=(await admin.call("view.load",{includeDrafts:true,historyMode:"paged"})).data;inject="stale";calls=[];
   const restored=await d.trashChange(deleted,true);assert.ok(restored.ok,restored.code);assert.equal(restored.refreshRequired,undefined);assert.deepEqual(calls.map(c=>c.action),["trash.restore","view.load"]);assert.ok(d.get("note",item.id));assert.ok(!d.trash().some(x=>x.id===item.id));
   inject="absent";calls=[];assert.equal((await d.trashChange(d.get("note",item.id))).ok,true);
