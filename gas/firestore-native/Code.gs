@@ -1790,7 +1790,7 @@ function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,n
  // Owner-only tick, suitable for a time-driven GAS trigger. No HTTP route.
  function runScheduledNotifications(){
   try{return withRequest(()=>{
-   checkAuth(port.readAuth());const current=journal.readCurrent({metadataOnly:deferMedia});if(!current.ok)return current;
+   checkAuth(port.readAuth());let bounded=false,current;if(typeof journal.readScheduledCurrent==="function"&&typeof journal.commitScheduledNotifications==="function"){current=journal.readScheduledCurrent();bounded=current.ok;if(!bounded&&current.code!=="NOT_IMPLEMENTED")return current}if(!bounded)current=journal.readCurrent({metadataOnly:deferMedia});if(!current.ok)return current;
    const {snapshot,generation,media}=current.data,originals=new Map(media.map(m=>[m.id,m]));
    const model=createDemoData({initialState:snapshot,actor:"fixture-admin",mediaLookup:id=>originals.get(id),uuid,now:()=>new Date(now()).toISOString()});
    const z=model.notificationPreview();if(!z.ok)return z;
@@ -1813,7 +1813,7 @@ function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,n
    const extra=model.notifications.generate(events);if(!extra.ok)return extra;
    const count=z.data.count+extra.data.count;
    if(!count)return {ok:true,code:"OK",data:{created:0,generation}};
-   const next=model.snapshot(),write=journal.commit(next,generation);
+   const next=model.snapshot(),write=bounded?journal.commitScheduledNotifications(next.notifications,generation):journal.commit(next,generation);
    return write.ok?{ok:true,code:"OK",data:{created:count,generation:write.data.generation}}:write;
   })}catch(e){return no(["BUSY","DISABLED","INTEGRITY_ERROR","SIZE_LIMIT"].includes(e.message)?e.message:"MAINTENANCE")}
  }
@@ -2035,7 +2035,7 @@ const allKinds=["head","record","history","concernHistory","conflict","operation
 function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSize,detectMedia,requestScope=()=>null,maxCommittedBytes=24*1024*1024,maxCommittedCount=100,maxOriginalBytes=12*1024*1024}){
  assert(mode==="SYNTHETIC_ONLY"&&store&&backend&&[store.get,store.getMany,store.query,store.commit,backend.withLock,hash,hashBytes,byteSize,detectMedia].every(f=>typeof f==="function"),"DISABLED");
  const native=typeof backend.putOriginal==="function"&&typeof backend.getOriginal==="function",maxFile=maxOriginalBytes;
- let scope=null,memo=null,headMemo=null,mediaMemo=null;const clearRequestCache=()=>{scope=null;memo=null;headMemo=null;mediaMemo=null};
+ let scope=null,memo=null,headMemo=null,mediaMemo=null,scheduleMemo=null;const clearRequestCache=()=>{scope=null;memo=null;headMemo=null;mediaMemo=null;scheduleMemo=null};
  function locked(fn){try{return backend.withLock(()=>{const s=requestScope();if(!s||s!==scope){clearRequestCache();scope=s}try{return fn()}finally{if(!s)clearRequestCache()}})}catch(e){const code=e?.message;return no(["BUSY","INTEGRITY_ERROR","INVALID_REFERENCE","SCHEMA_MISMATCH","MEDIA_NOT_CONNECTED","SIZE_LIMIT","WRITE_FAILED","OUTCOME_UNKNOWN","CONFLICT","FIRESTORE_QUOTA","FIRESTORE_ACCESS","STALE_GENERATION","UNSAFE_ROOT","ALREADY_INITIALIZED","RESTORE_MISMATCH"].includes(code)?code:"MAINTENANCE")}}
  const shapeOf=s=>({top:Object.keys(s),schemaVersion:s.schemaVersion,mode:s.mode,groups:Object.fromEntries(groups.map(g=>[g,{keys:Object.keys(s[g]),types:Object.keys(s[g][rowKey(g)]),generation:s[g].generation}])),notification:{keys:Object.keys(s.notifications),generation:s.notifications.generation,sequence:s.notifications.sequence,settings:Object.keys(s.notifications.settings),inbox:Object.keys(s.notifications.inbox)},drafts:s.drafts?{keys:Object.keys(s.drafts),generation:s.drafts.generation,owners:Object.keys(s.drafts.owners)}:null});
  function mediaRefs(s){const ids=new Set();function walk(v){if(!v||typeof v!=="object")return;if(Object.hasOwn(v,"attachmentId")&&!["sample-photo","sample-pdf","sample-video"].includes(v.attachmentId)){assert(id(v.attachmentId)&&v.attachmentId.startsWith("local-"),"INVALID_REFERENCE");ids.add(v.attachmentId)}for(const x of Object.values(v))walk(x)}walk(s);return ids}
@@ -2163,6 +2163,30 @@ function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSiz
  }
  function commit(s,expected,lookup=()=>null){return locked(()=>{let x=full();if(!x.records){memo=null;x=full()}if(x.generation!==expected)return no("STALE_GENERATION");if(x.snapshot.drafts&&!s.drafts)s={...s,drafts:x.snapshot.drafts};if(same(s,x.snapshot))return ok({generation:expected});for(const k of [...groups,"notifications"])assert(s[k].generation>=x.snapshot[k].generation,"STALE_GENERATION");if(s.drafts)assert(s.drafts.generation>=(x.snapshot.drafts?.generation??0),"STALE_GENERATION");return write(s,collect(s,x.media,lookup),x,expected+1)})}
  function initialize(s,lookup=()=>null){return locked(()=>{if(head()||store.get("restore"))return no("ALREADY_INITIALIZED");return write(s,collect(s,[],lookup),null,0)})}
+ // The owner scheduler depends on cats, reservations, plans, memberships,
+ // benefit uses, relations and notification state. It never needs old ledgers.
+ function readScheduledCurrent(){return locked(()=>{
+  const docs=store.query({kinds:["head","notification","aux","setting","media"]}),h=docs.find(d=>d.id==="head");assert(validHead(h));if(h.value.format!=="native-v2"||!scope)return no("NOT_IMPLEMENTED");
+  const types=["cat","appointment","examinationPlan","membership","benefitUse","relation"],rows=store.query({lookups:types.map(t=>"type:"+t)});
+  for(const type of types)if(rows.filter(d=>d.value.type===type).length!==(h.value.recordCounts[type]??0))return no("NOT_IMPLEMENTED");
+  assert(rows.every(d=>d.value.kind==="record"&&types.includes(d.value.type)&&d.id===recordId(d.value.type,d.value.value.id)&&d.value.value.type===d.value.type));
+  const data=reconstruct(h.value.shape,[...docs,...rows],{paged:true}),media=data.media.map(m=>{checkRaw(m);return clean(m)});
+  assert(hash(JSON.stringify(media))===h.value.mediaHash);
+  scheduleMemo={head:h,before:copy(data.snapshot.notifications)};return ok({generation:h.value.generation,snapshot:data.snapshot,media})
+ })}
+ function commitScheduledNotifications(next,expected){return locked(()=>{
+  const m=scheduleMemo;scheduleMemo=null;if(!m||m.head.value.generation!==expected)return no("STALE_GENERATION");
+  const h=m.head,before=m.before;assert(same(next.settings,before.settings)&&gen(next.sequence)&&gen(next.generation));
+  const additions=[];for(const a of actors){assert(next.inbox[a].length>=before.inbox[a].length&&same(next.inbox[a].slice(0,before.inbox[a].length),before.inbox[a]));for(const n of next.inbox[a].slice(before.inbox[a].length)){assert(n.userId===a&&/^notification-[1-9][0-9]*$/.test(n.id));additions.push(n)}}
+  if(!additions.length){assert(same(next,before));return ok({generation:expected})}
+  additions.sort((a,b)=>Number(a.id.slice(13))-Number(b.id.slice(13)));assert(next.sequence===before.sequence+additions.length&&next.generation>before.generation&&additions.every((n,i)=>Number(n.id.slice(13))===before.sequence+i+1));
+  assert(additions.length<450,"SIZE_LIMIT");let order=h.value.maxOrder;
+  const changes=additions.map(n=>{order+=1024;assert(gen(order));return {id:"n-"+n.userId+"-"+n.id,version:null,value:{kind:"notification",actor:n.userId,value:n,order}}});
+  const generation=expected+1,shape=copy(h.value.shape);shape.notification.generation=next.generation;shape.notification.sequence=next.sequence;
+  const headNext={...h.value,generation,shape,...changedStats(h.value,changes,new Map())};
+  try{store.commit([...changes,{id:"head",version:h.version,value:headNext}])}catch(e){const actual=store.get("head");if(!actual||!same(actual.value,headNext)){if(actual&&same(actual.value,h.value))return no(e.message==="CONFLICT"?"STALE_GENERATION":e.message==="WRITE_FAILED"?"WRITE_FAILED":"OUTCOME_UNKNOWN");return no("OUTCOME_UNKNOWN")}}
+  memo=null;headMemo=null;mediaMemo=null;return ok({generation})
+ })}
  // Notifications need their own preferences/inbox only; never rebuild medical records or old ledgers.
  function tryNotificationCommand({actor,action,deltaBase=null,prepare}){
   return locked(()=>{
@@ -2315,7 +2339,7 @@ function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSiz
  function portableInventory(){return locked(()=>ok(portableOf(full())))}
  function readPortableCurrent(){return locked(()=>{const x=full();return ok({inventory:portableOf(x),generation:x.generation,snapshot:copy(x.snapshot),media:x.media.map(clean)})})}
  function empty(){return locked(()=>ok(!store.get("head")&&!store.get("restore")))}
- return {initialize,initializeStep,readCurrent,readViewCurrent,prefetchForDelta,readGeneration,readSettingsCurrent,readDraftsCurrent,readTypeCurrent,readRelationsCurrent,readRecordCurrent,readHistoryCurrent,readOperationCurrent,readMediaInventoryCurrent,readMediaCurrent,readMediaItemCurrent,readOriginal,readOriginalRange,readOriginalThumbnail,commit,tryRecordWrite,tryNotificationCommand,portableInventory,readPortableCurrent,clearRequestCache,empty,mediaLimits:{maxFile,maxCommittedBytes,maxCommittedCount,fullReadLimit:24*1024*1024,nativeOriginals:native}}
+ return {initialize,initializeStep,readCurrent,readViewCurrent,prefetchForDelta,readGeneration,readSettingsCurrent,readDraftsCurrent,readTypeCurrent,readRelationsCurrent,readRecordCurrent,readHistoryCurrent,readOperationCurrent,readMediaInventoryCurrent,readMediaCurrent,readMediaItemCurrent,readOriginal,readOriginalRange,readOriginalThumbnail,commit,tryRecordWrite,tryNotificationCommand,readScheduledCurrent,commitScheduledNotifications,portableInventory,readPortableCurrent,clearRequestCache,empty,mediaLimits:{maxFile,maxCommittedBytes,maxCommittedCount,fullReadLimit:24*1024*1024,nativeOriginals:native}}
 }
 return {createNativeFirestoreJournal};
 

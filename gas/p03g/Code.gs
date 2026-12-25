@@ -2634,7 +2634,7 @@ function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,n
  // Owner-only tick, suitable for a time-driven GAS trigger. No HTTP route.
  function runScheduledNotifications(){
   try{return withRequest(()=>{
-   checkAuth(port.readAuth());const current=journal.readCurrent({metadataOnly:deferMedia});if(!current.ok)return current;
+   checkAuth(port.readAuth());let bounded=false,current;if(typeof journal.readScheduledCurrent==="function"&&typeof journal.commitScheduledNotifications==="function"){current=journal.readScheduledCurrent();bounded=current.ok;if(!bounded&&current.code!=="NOT_IMPLEMENTED")return current}if(!bounded)current=journal.readCurrent({metadataOnly:deferMedia});if(!current.ok)return current;
    const {snapshot,generation,media}=current.data,originals=new Map(media.map(m=>[m.id,m]));
    const model=createDemoData({initialState:snapshot,actor:"fixture-admin",mediaLookup:id=>originals.get(id),uuid,now:()=>new Date(now()).toISOString()});
    const z=model.notificationPreview();if(!z.ok)return z;
@@ -2657,7 +2657,7 @@ function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,n
    const extra=model.notifications.generate(events);if(!extra.ok)return extra;
    const count=z.data.count+extra.data.count;
    if(!count)return {ok:true,code:"OK",data:{created:0,generation}};
-   const next=model.snapshot(),write=journal.commit(next,generation);
+   const next=model.snapshot(),write=bounded?journal.commitScheduledNotifications(next.notifications,generation):journal.commit(next,generation);
    return write.ok?{ok:true,code:"OK",data:{created:count,generation:write.data.generation}}:write;
   })}catch(e){return no(["BUSY","DISABLED","INTEGRITY_ERROR","SIZE_LIMIT"].includes(e.message)?e.message:"MAINTENANCE")}
  }

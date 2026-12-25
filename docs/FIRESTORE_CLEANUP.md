@@ -55,3 +55,6 @@ Notification list/preferences and ordinary notification mutations use only notif
 
 ### Targeted read endpoints
 Record list/page now reads only the requested record type via a type lookup; old namespaces without a complete type index safely fall back by comparing the head record count. List/page preserves existing sorting and page-generation/byte limits (pagination still reads all rows of the requested type, not server-side limit). Personal settings read head plus one document; draft list/get and related-record listing use their own subset, retaining actor isolation and deleted-record checks. No unrelated record or history read in the indexed route.
+
+### Scheduled notifications without historical reads
+The owner notification tick now loads only indexed notification-source record types, preferences/inbox and media metadata for quota alerts. Missing type indexes fall back safely. New notifications append atomically with the integrity head, while unchanged ticks perform no writes; the request-scoped schedule read is reused for the write. Existing notification deduplication, configured preferences and quota alerts remain unchanged. Regression compares a forced quota alert and repeated no-op at 100/1000 visits.
