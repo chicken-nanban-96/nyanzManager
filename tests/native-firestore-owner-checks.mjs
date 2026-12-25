@@ -19,6 +19,6 @@ let report=ctx.startNyanzNativeQuick();
 for(let i=0;i<10&&!report.complete;i++){assert.ok(report.ok,JSON.stringify(report));report=ctx.tickNyanzNativeQuick()}
 assert.ok(report.ok&&report.complete,JSON.stringify(report));assert.equal(triggers.length,0);assert.equal(stores.size,1);assert.equal(folders.size,1);
 assert.equal(report.apiCalls.view.query,1);assert.equal(report.apiCalls.detail.batchGet,1);
-for(const p of ["visitUpdate","noteCreate","noteUpdate"]){assert.equal(report.apiCalls[p].query,1);assert.equal(report.apiCalls[p].commit,1);assert.equal(report.apiCalls[p].writeDocuments,5)}
+for(const p of ["visitUpdate","noteCreate","noteUpdate"]){assert.equal(report.apiCalls[p].query,1);assert.ok(report.apiCalls[p].readDocuments<40,JSON.stringify(report.apiCalls[p]));assert.equal(report.apiCalls[p].commit,1);assert.equal(report.apiCalls[p].writeDocuments,5)}
 assert.ok(ctx.startNyanzNativeQuick().complete);assert.equal(triggers.length,0);
 console.log("Native quick generated GAS: existing lab project, 100 rows, no legacy metadata I/O, one query and one commit per edit, automatic completion passed.");

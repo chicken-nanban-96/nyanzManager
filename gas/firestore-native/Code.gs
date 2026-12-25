@@ -222,6 +222,23 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
     // No arbitrary user-ID substitution, no role supplied by caller.
     if(!((actor==="fixture-admin"&&u.role==="admin")||(actor==="fixture-member"&&u.role==="member")))return no("FORBIDDEN");
     let p=r.payload,submitted=null;
+    if(options.nativeFastOnly){
+     const create=r.action==="record.create",type=create?p.type:p.target?.type;
+     if(!["visit","examination","note"].includes(type)||!create&&r.action!=="record.update"||typeof journal.tryRecordWrite!=="function"||create&&own(p,"initialTagIds"))return no("FAST_PATH_UNAVAILABLE");
+     if((create?!exact(p,["operationId","type","fields"]):!exact(p,["operationId","target","expectedRevision","fields"])||!target(p.target)||!revision(p.expectedRevision)||p.expectedRevision<1)||!id(p.operationId)||!plain(p.fields)||own(p.fields,"primaryDoctorSnapshot"))return no("VALIDATION_ERROR");
+     const req={type,id:create?null:p.target.id,revision:create?0:p.expectedRevision,operationId:p.operationId,payload:p.fields},t=now();
+     const fast=journal.tryRecordWrite({actor,req,deltaBase:options.deltaBase??null,prepare:(snapshot,lookup,recordCounts)=>{
+      const api=makeData(snapshot,actor,lookup,recordCounts),old=req.id===null?null:api.get(req.type,req.id);
+      if(req.id!==null&&!old)return no("NOT_FOUND");
+      const result=api.save(req.type,req.payload,old?{...old,revision:req.revision}:null,req.operationId);
+      if(!result.ok)return result;
+      const record=result.item??result.data,notice=api.notifications.generate([{kind:"other_update",occurrenceId:req.operationId,at:t,recipients:["fixture-admin","fixture-member"],actor,target:{type:record.type,id:record.id}}]);
+      if(!notice.ok)throw Error("INTEGRITY_ERROR");
+      const next=api.snapshot(),entry=locate(next,req.operationId);return entry?{ok:true,snapshot:next,entry:entry.entry}:no("INTEGRITY_ERROR");
+     }});
+     if(["NOT_IMPLEMENTED","INVALID_REFERENCE"].includes(fast.code))return no("FAST_PATH_UNAVAILABLE");if(!fast.ok)return fast;
+     return {...resultOf(fast.data.entry),...(options.deltaBase!==null&&options.deltaBase!==undefined?{viewDelta:fast.data.delta}:{})};
+    }
     if(options.fastOnly){
      const create=r.action==="record.create";
      if((create?p.type!=="visit"||own(p,"initialTagIds"):r.action!=="record.update"||p.target?.type!=="visit")||typeof journal.tryVisitUpdate!=="function"||typeof prepareVisit!=="function")return no("FAST_PATH_UNAVAILABLE");
@@ -300,7 +317,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
      const visibleMedia=new Set(),shared={domain:part(s.domain,"shards"),medical:part(s.medical,"records"),notes:part(s.notes,"records")};
      const publicProfiles=Object.fromEntries(Object.entries(s.notes.settings).map(([id,setting])=>[id,setting.userProfile??null]));
      refs(shared,visibleMedia);refs(publicProfiles,visibleMedia);refs(draftState.owners[actor],visibleMedia);
-     return ok(clone({generation,actor,shared,publicProfiles,...(paged?{historyMode:"paged"}:{}),settings:s.notes.settings[actor],notification:{generation:notification.generation,sequence:notification.sequence,settings:notification.settings[actor],inbox:notification.inbox[actor]},media:media.filter(m=>visibleMedia.has(m.id)).map(meta),...(p.includeDrafts===true?{drafts:{generation,items:Object.values(draftState.owners[actor])},inlineView:true,...(deltaViews?{deltaView:true,mediaLimits}:{})}:{})}));
+     return ok(clone({generation,actor,shared,publicProfiles,...(paged?{historyMode:"paged"}:{}),settings:s.notes.settings[actor],notification:{generation:notification.generation,sequence:notification.sequence,settings:notification.settings[actor],inbox:notification.inbox[actor]},media:media.filter(m=>visibleMedia.has(m.id)).map(meta),...(p.includeDrafts===true?{drafts:{generation,items:Object.values(draftState.owners[actor])},inlineView:true,...(deltaViews?{deltaView:true,mediaLimits,...(typeof journal.tryRecordWrite==="function"?{compactDelta:true}:{})}:{})}:{})}));
     }
     // Conflicts are private to the authenticated author. Shared projections
     // never include either user's attempted payload.
@@ -1291,7 +1308,7 @@ return {createMedical,fixtureCats,fixtureHospitals,seedMedical};
 // src/p05/notes.mjs
 const M11=(()=>{
 // P05 synthetic notes, classification and personal settings. No real auth or storage.
-function createNotes({uuid=()=>crypto.randomUUID(),now=()=>new Date().toISOString(),catIds=["cat-a","cat-b","cat-c"],hospitalIds=["hospital-a"],sharedRefs=[],richCodec=null,initialState=null}={}){
+function createNotes({uuid=()=>crypto.randomUUID(),now=()=>new Date().toISOString(),catIds=["cat-a","cat-b","cat-c"],hospitalIds=["hospital-a"],sharedRefs=[],richCodec=null,initialState=null,recordCounts=null}={}){
  const clone=x=>JSON.parse(JSON.stringify(x)),ok=data=>({ok:true,code:"OK",data}),no=code=>({ok:false,code});
  const actors=["fixture-admin","fixture-member"],validActor=a=>actors.includes(a);
  const obj=x=>x&&typeof x==="object"&&!Array.isArray(x),exact=(x,k)=>obj(x)&&Object.keys(x).length===k.length&&k.every(y=>Object.hasOwn(x,y));
@@ -1346,7 +1363,7 @@ function createNotes({uuid=()=>crypto.randomUUID(),now=()=>new Date().toISOStrin
    if(!(exact(p,["title","scope","hospitalId","folderId","tagIds","body"])||!old&&exact(p,["title","scope","hospitalId","folderId","tagIds","body","importSource"])&&sourceOK(p.importSource))||!str(p.title,200)||!bodyOK(p.body)||!scope(p.scope)||!(p.hospitalId===null||hospitalIds.includes(p.hospitalId))||!(p.folderId===null||active(s,"folder",p.folderId))||!unique(p.tagIds)||p.tagIds.some(id=>!active(s,"tag",id)))return null;
    // Draft can be title-only or body-only. Empty note creation is a provisional rule.
    if(!p.title.trim()&&!bodyText(p.body).trim()&&!uses(p.body).length)return null;
-   return {...clone(p),...(old?.importSource?{importSource:clone(old.importSource)}:{}),body:rich(p.body),attachments:uses(p.body),rank:old?.rank??s.records.note.length};
+   return {...clone(p),...(old?.importSource?{importSource:clone(old.importSource)}:{}),body:rich(p.body),attachments:uses(p.body),rank:old?.rank??recordCounts?.note??s.records.note.length};
   }
   return null;
  }
@@ -1538,14 +1555,14 @@ const {createNotes}=M11;
 
 const {createNotifications,calendarIcs}=M12;
 
-function createAppData({createP03,seedP03,createMedical,seedMedical,createNotes,createNotifications,calendarIcs,uuid,now=()=>new Date().toISOString(),initialState=null,actor="fixture-admin",richCodec=defaultRichCodec}){
+function createAppData({createP03,seedP03,createMedical,seedMedical,createNotes,createNotifications,calendarIcs,uuid,now=()=>new Date().toISOString(),initialState=null,actor="fixture-admin",richCodec=defaultRichCodec,recordCounts=null}){
  if(!["fixture-admin","fixture-member"].includes(actor)||!initialState&&actor!=="fixture-admin")throw Error("DISABLED");
  const A=actor,B=A==="fixture-admin"?"fixture-member":"fixture-admin";let seedIds=initialState?[]:["cat-a","cat-b","cat-c","hospital-a","visit-a","visit-b"];const next=()=>seedIds.shift()||uuid();
  let domain=createP03({uuid:next,now,actor:A,richCodec,initialState:initialState?.domain??null}),stagedDomain=null;if(!initialState)seedP03(domain);
  const cats=[],hospitals=[],catIds=[],hospitalIds=[],sharedRefs=[];
  function sync(){cats.splice(0,cats.length,...domain.list("cat"));hospitals.splice(0,hospitals.length,...domain.list("hospital"));catIds.splice(0,catIds.length,...cats.map(x=>x.id));hospitalIds.splice(0,hospitalIds.length,...hospitals.map(x=>x.id))}
  sync();const medical=createMedical({uuid,now,cats,hospitals,richCodec,resolveExternal:(type,id)=>(stagedDomain||domain).list(type).find(r=>r.id===id),initialState:initialState?.medical??null});if(!initialState)seedMedical(medical);
- const notes=createNotes({uuid,now,catIds,hospitalIds,sharedRefs,richCodec,initialState:initialState?.notes??null}),notifications=createNotifications({now:()=>Date.parse(now()),initialState:initialState?.notifications??null});
+ const notes=createNotes({uuid,now,catIds,hospitalIds,sharedRefs,richCodec,initialState:initialState?.notes??null,recordCounts}),notifications=createNotifications({now:()=>Date.parse(now()),initialState:initialState?.notifications??null});
  const core=["cat","hospital","visit","chartNumber"],med=["benefitUse","examination","concern","appointment","membership","examinationPlan","calendarEvent","medicine","examinationType","appointmentPurpose"],note=["note","folder","tag","template","tagAssignment"],visible=["cat","visit","examination","concern","appointment","membership","examinationPlan","calendarEvent","note","medicine","hospital"];
  function list(t){return core.includes(t)?domain.list(t).sort((a,b)=>t==="cat"?a.rank-b.rank:0):med.includes(t)?medical.list(t).sort((a,b)=>t==="medicine"?a.rank-b.rank||a.id.localeCompare(b.id):0):note.includes(t)?notes.list(A,t).data.sort((a,b)=>a.rank-b.rank||a.id.localeCompare(b.id)):[]}
  function get(t,id){return list(t).find(x=>x.id===id)}
@@ -1686,7 +1703,7 @@ function createAppData({createP03,seedP03,createMedical,seedMedical,createNotes,
  function snapshot(){return {schemaVersion:2,mode:"SYNTHETIC_ONLY",domain:domain.snapshot(),medical:medical.snapshot(),notes:notes.snapshot(),notifications:notifications.snapshot()}}
  return {mode:"SYNTHETIC_ONLY",snapshot,list,get,save,recordTags,tagAssignment,setRecordTags,catAppearance,relationKinds,relations,link,unlink,compatible,planStatus,createFromPlan,visitFromAppointment,concernParts,concernExcerpt,historyFor,folderImpact,tagImpact,removeFolder,mergeTags,partialPlans,exportCalendar,notificationPreview,allRecords,catMaterials,archiveHistory,trash,trashTypes,trashChange,remaining:id=>medical.remaining(id),benefitUses:id=>medical.list("benefitUse").filter(x=>x.membershipId===id),appendConcern:(r,body,occurredAt,operationId)=>medical.appendConcern(A,{id:r.id,revision:r.revision,body,occurredAt,operationId}),editConcernEntry:(r,entryId,body,occurredAt,operationId)=>medical.editConcernEntry(A,{id:r.id,revision:r.revision,entryId,body,occurredAt,operationId}),useBenefits:(r,benefitIds,usedDate,memo,operationId,expectedRevision=null)=>medical.useBenefits(A,{membershipId:r.id,benefitIds,usedDate,memo,operationId,expectedRevision}),names,visible,ids,date,title,text,body,matches,filterRecords,medicalList,search,calendar,calendarPartial,settings,publicProfile,mark,setMark,updateSettings,latest:id=>domain.latest(id),notifications,actor:A,otherActor:B,noteQuery,rememberSearch,saveSearch,removeSearch,moveFavorite,moveRecord,removeTag,removeTemplate,duplicateNote,folderName};
 }
-function createDemoData({uuid=()=>crypto.randomUUID(),now,initialState=null,actor="fixture-admin",mediaLookup=null}={}){if(initialState&&(initialState.schemaVersion!==2||initialState.mode!=="SYNTHETIC_ONLY"))throw Error("SCHEMA_MISMATCH");return createAppData({createP03,seedP03,createMedical,seedMedical,createNotes,createNotifications,calendarIcs,uuid,now,initialState,actor,richCodec:mediaLookup?createRichCodec(mediaLookup):defaultRichCodec})}
+function createDemoData({uuid=()=>crypto.randomUUID(),now,initialState=null,actor="fixture-admin",mediaLookup=null,recordCounts=null}={}){if(initialState&&(initialState.schemaVersion!==2||initialState.mode!=="SYNTHETIC_ONLY"))throw Error("SCHEMA_MISMATCH");return createAppData({createP03,seedP03,createMedical,seedMedical,createNotes,createNotifications,calendarIcs,uuid,now,initialState,actor,recordCounts,richCodec:mediaLookup?createRichCodec(mediaLookup):defaultRichCodec})}
 
 return {createDemoData};
 })();
@@ -1787,7 +1804,7 @@ function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,n
   const next={domain:domain.snapshot(),notifications:notifications.snapshot()},entry=next.domain.operations[req.operationId];
   return entry?{ok:true,snapshot:next,entry}:no("INTEGRITY_ERROR");
  }
- const gateway=createCommandGateway({auth,journal,prepareVisit,mode,byteSize,detectMedia,staging,now,hashBytes,binaryTransfer,deferMedia,storageQuota,deltaViews,backupControl,thumbnailStore:deferMedia&&typeof port.readDerived==="function"&&typeof port.writeDerived==="function"?{hash,read:port.readDerived,write:port.writeDerived}:null,withRequestLock(fn){requireRequest();return fn()},makeData:(initialState,actor,mediaLookup)=>createDemoData({initialState,actor,mediaLookup,uuid,now:()=>new Date(now()).toISOString()})});
+ const gateway=createCommandGateway({auth,journal,prepareVisit,mode,byteSize,detectMedia,staging,now,hashBytes,binaryTransfer,deferMedia,storageQuota,deltaViews,backupControl,thumbnailStore:deferMedia&&typeof port.readDerived==="function"&&typeof port.writeDerived==="function"?{hash,read:port.readDerived,write:port.writeDerived}:null,withRequestLock(fn){requireRequest();return fn()},makeData:(initialState,actor,mediaLookup,recordCounts)=>createDemoData({initialState,actor,mediaLookup,recordCounts,uuid,now:()=>new Date(now()).toISOString()})});
  // Owner-only method. Never exposed through the request router.
  function initializeFixtures(){try{return withRequest(()=>{checkAuth(port.readAuth());const data=createDemoData({uuid,now:()=>new Date(now()).toISOString()});return journal.initialize(data.snapshot())})}catch(e){return no(e.message==="BUSY"?"BUSY":"MAINTENANCE")}}
  // Owner-only tick, suitable for a time-driven GAS trigger. No HTTP route.
@@ -1855,11 +1872,15 @@ function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,n
    const inline=own(r,"includeView");if(inline){if(r.includeView!==true||!inlineActions.includes(r.action))return reply(no("VALIDATION_ERROR"));keys.push("includeView")}
    const paged=own(r,"historyMode");if(paged){if(!inline||r.historyMode!=="paged")return reply(no("VALIDATION_ERROR"));keys.push("historyMode")}
    const delta=own(r,"deltaBase");if(delta){if(!deltaViews||!inline||unauth||!Number.isSafeInteger(r.deltaBase)||r.deltaBase<0)return reply(no("VALIDATION_ERROR"));keys.push("deltaBase")}
+   const compactReply=own(r,"compactDelta");if(compactReply){if(!paged||!delta||r.compactDelta!==true||typeof journal.tryRecordWrite!=="function")return reply(no("VALIDATION_ERROR"));keys.push("compactDelta")}
    if(r.apiVersion!==1||typeof r.action!=="string"||!plain(r.payload)||Object.keys(r).length!==keys.length||!keys.every(k=>own(r,k)))return reply(no("VALIDATION_ERROR"));
-   const deltaBase=delta?r.deltaBase:null;if(delta)delete r.deltaBase;if(inline)delete r.includeView;if(paged)delete r.historyMode;
+   const deltaBase=delta?r.deltaBase:null;if(delta)delete r.deltaBase;if(inline)delete r.includeView;if(paged)delete r.historyMode;if(compactReply)delete r.compactDelta;
    if(!unauth&&(typeof r.auth!=="string"||!/^[A-Za-z0-9_-]{43}$/.test(r.auth)))return reply(no("UNAUTHENTICATED"));
    const result=withRequest(()=>{
     let z,base=null;
+    if(typeof journal.tryRecordWrite==="function"&&["record.create","record.update"].includes(r.action)&&(!inline||compactReply&&paged&&delta)){
+     const fast=gateway.dispatch(r,{nativeFastOnly:true,deltaBase:delta?deltaBase:null});if(fast.code!=="FAST_PATH_UNAVAILABLE")return fast;
+    }
     if(recordOriented&&(r.action==="record.update"&&r.payload?.target?.type==="visit"||r.action==="record.create"&&r.payload?.type==="visit")&&(!inline||paged&&delta)){
      const fast=gateway.dispatch(r,{fastOnly:true,deltaBase:delta?deltaBase:null});
      if(fast.code!=="FAST_PATH_UNAVAILABLE")return fast;
@@ -2234,7 +2255,7 @@ return {createNativeFirestoreJournal};
 const nyanzCandidateData_=M5.createDemoData;
 // Short real-environment speed check, isolated synthetic data. Reuses the
 // previous rehearsal GAS and configured lab project, not the old test data.
-const NATIVE_QUICK_KEY_="NYANZ_NATIVE_QUICK_V1";
+const NATIVE_QUICK_KEY_="NYANZ_NATIVE_QUICK_V2";
 function nqAssert_(x,code="QUICK_FAILED"){if(!x)throw Error(code)}
 function nqProps_(){return PropertiesService.getScriptProperties()}
 function nqRead_(){return JSON.parse(nqProps_().getProperty(NATIVE_QUICK_KEY_)||"null")}
@@ -2256,8 +2277,8 @@ function nqEnv_(s){
  d.hashBytes=b=>Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,Array.from(b,v=>v>127?v-256:v)).map(x=>(x&255).toString(16).padStart(2,"0")).join("");
  if(!s.root){s.root=DriveApp.createFolder(name).getId();nqSave_(s)}
  const root=d.drive.folder(s.root);nqAssert_(root.id===s.root&&root.name===name&&root.owner===d.ownerEmail&&root.private===true&&!root.trashed&&!root.editors.length&&!root.viewers.length,"UNSAFE_ROOT");
- for(const [k,v] of [["NQU_ENABLE","SYNTHETIC_ONLY"],["NQU_ROOT_ID",s.root]]){const old=p.get(k);nqAssert_(old===null||old===v,"UNSAFE_ROOT");if(old===null)p.set(k,v)}
- const port=createDrivePort({...d,rootId:s.root,mode:"SYNTHETIC_ONLY",keyPrefix:"NQU_",expectedRootName:name,filePrefix:"pnq-",nativeOriginals:true,fastGuard:true,reuseCreatedMeta:true});
+ for(const [k,v] of [["NQU2_ENABLE","SYNTHETIC_ONLY"],["NQU2_ROOT_ID",s.root]]){const old=p.get(k);nqAssert_(old===null||old===v,"UNSAFE_ROOT");if(old===null)p.set(k,v)}
+ const port=createDrivePort({...d,rootId:s.root,mode:"SYNTHETIC_ONLY",keyPrefix:"NQU2_",expectedRootName:name,filePrefix:"pnq-",nativeOriginals:true,fastGuard:true,reuseCreatedMeta:true});
  const metrics={get:0,batchGet:0,query:0,commit:0,readDocuments:0,writeDocuments:0,httpMs:0};
  const request=({method,url,body})=>{
   let kind=method==="get"?"get":url.endsWith(":batchGet")?"batchGet":url.endsWith(":runQuery")?"query":"commit";
@@ -2280,14 +2301,14 @@ function nqOk_(r){nqAssert_(r&&r.ok,r?.code||"QUICK_FAILED");return r.data}
 function nqNote_(title){return {title,scope:{mode:"none",catIds:[]},hospitalId:null,folderId:null,tagIds:[],body:"架空メモ"}}
 function nqOne_(s,e){
  const phase=s.phase,advance=p=>{s.checks[phase]=true;s.phase=p};
- const measure=fn=>{const before={...e.metrics},start=Date.now(),r=nqOk_(fn());s.measurements[phase]=Date.now()-start;s.apiCalls[phase]=Object.fromEntries(Object.keys(before).map(k=>[k,e.metrics[k]-before[k]]));return r};
- const mutate=(op,action,payload,extra)=>{const prior=e.call("operation.status",{operationId:op});if(prior.ok){nqAssert_(prior.data.result.ok,"REPLAY_FAILED");s.measurements[phase]=null;return prior.data.result.data??prior.data.result.item}nqAssert_(prior.code==="NOT_FOUND",prior.code);return measure(()=>e.call(action,{operationId:op,...payload},extra))};
+ const measure=fn=>{const before={...e.metrics},start=Date.now(),response=fn(),r=nqOk_(response);if(Number.isSafeInteger(response.viewDelta?.generation??response.view?.generation))s.generation=response.viewDelta?.generation??response.view.generation;s.measurements[phase]=Date.now()-start;s.apiCalls[phase]=Object.fromEntries(Object.keys(before).map(k=>[k,e.metrics[k]-before[k]]));return r};
+ const mutate=(op,action,payload,extra)=>{const prior=e.call("operation.status",{operationId:op});if(prior.ok){nqAssert_(prior.data.result.ok,"REPLAY_FAILED");s.measurements[phase]=null;s.generation=prior.data.generation;return prior.data.result.data??prior.data.result.item}nqAssert_(prior.code==="NOT_FOUND",prior.code);return measure(()=>e.call(action,{operationId:op,...payload},extra))};
  if(phase==="seed"){const snapshot=nqFixture_(),h=e.store.get("head");if(h)nqAssert_(JSON.stringify(nqOk_(e.j.readCurrent({metadataOnly:true})).snapshot)===JSON.stringify(snapshot),"SEED_MISMATCH");else measure(()=>e.j.initialize(snapshot));e.auth();advance("view");return}
  if(phase==="view"){const v=measure(()=>e.call("view.load",{includeDrafts:true,historyMode:"paged"}));nqAssert_(v.shared.domain.shards.visit.length===100);s.visitId=v.shared.domain.shards.visit[0].id;s.generation=v.generation;advance("detail");return}
  if(phase==="detail"){const v=measure(()=>e.call("record.get",{target:{type:"visit",id:s.visitId}}));nqAssert_(v.item.id===s.visitId);advance("visitUpdate");return}
- if(phase==="visitUpdate"){const v=nqOk_(e.call("record.get",{target:{type:"visit",id:s.visitId}})).item,fields={date:v.date.value,hospitalId:v.hospitalId,doctorKind:v.doctor.kind,doctorName:v.doctor.nameSnapshot??"",cats:v.cats.map(c=>({catId:c.catId,weightGrams:c.weightGrams,body:{value:c.body,attachments:c.attachments},regularCheck:c.regularCheck??null})),commonBody:"Firestore直接更新"};mutate("nq-visit","record.update",{target:{type:"visit",id:v.id},expectedRevision:v.revision,fields},{includeView:true,historyMode:"paged",deltaBase:s.generation});advance("noteCreate");return}
- if(phase==="noteCreate"){const n=mutate("nq-note","record.create",{type:"note",fields:nqNote_("架空新規")},{includeView:true,historyMode:"paged"});s.noteId=n.id;advance("noteUpdate");return}
- if(phase==="noteUpdate"){const n=nqOk_(e.call("record.get",{target:{type:"note",id:s.noteId}})).item;mutate("nq-edit","record.update",{target:{type:"note",id:n.id},expectedRevision:n.revision,fields:nqNote_("架空変更")},{includeView:true,historyMode:"paged"});advance("done");return}
+ if(phase==="visitUpdate"){const v=nqOk_(e.call("record.get",{target:{type:"visit",id:s.visitId}})).item,fields={date:v.date.value,hospitalId:v.hospitalId,doctorKind:v.doctor.kind,doctorName:v.doctor.nameSnapshot??"",cats:v.cats.map(c=>({catId:c.catId,weightGrams:c.weightGrams,body:{value:c.body,attachments:c.attachments},regularCheck:c.regularCheck??null})),commonBody:"Firestore直接更新"};mutate("nq-visit","record.update",{target:{type:"visit",id:v.id},expectedRevision:v.revision,fields},{includeView:true,historyMode:"paged",deltaBase:s.generation,compactDelta:true});advance("noteCreate");return}
+ if(phase==="noteCreate"){const n=mutate("nq-note","record.create",{type:"note",fields:nqNote_("架空新規")},{includeView:true,historyMode:"paged",deltaBase:s.generation,compactDelta:true});s.noteId=n.id;advance("noteUpdate");return}
+ if(phase==="noteUpdate"){const n=nqOk_(e.call("record.get",{target:{type:"note",id:s.noteId}})).item;mutate("nq-edit","record.update",{target:{type:"note",id:n.id},expectedRevision:n.revision,fields:nqNote_("架空変更")},{includeView:true,historyMode:"paged",deltaBase:s.generation,compactDelta:true});advance("done");return}
  throw Error("INVALID_PHASE")
 }
 function tickNyanzNativeQuick(){

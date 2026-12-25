@@ -74,13 +74,14 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
  function acceptDelta(p){
   try{
    if(!plain(p)||!projection||!deltaView||p.actor!==projection.actor||p.baseGeneration!==projection.generation||!Number.isSafeInteger(p.generation)||p.generation<p.baseGeneration||!plain(p.shared))throw Error("INVALID_DELTA");
-   if(Object.keys(p).some(k=>!["baseGeneration","generation","actor","shared","settings","notification","drafts","media","mediaLimits","publicProfiles"].includes(k)))throw Error("INVALID_DELTA");
+   if(Object.keys(p).some(k=>!["baseGeneration","generation","actor","shared","settings","notification","notificationMeta","drafts","media","mediaLimits","publicProfiles"].includes(k)))throw Error("INVALID_DELTA");
    function patchRows(rows,patch){
-    if(!Array.isArray(rows)||!plain(patch)||!Array.isArray(patch.upsert)||!Array.isArray(patch.remove)||Object.keys(patch).some(k=>!["upsert","remove","order"].includes(k)))throw Error("INVALID_DELTA");
+    if(!Array.isArray(rows)||!plain(patch)||!Array.isArray(patch.upsert)||!Array.isArray(patch.remove)||Object.keys(patch).some(k=>!["upsert","remove","order","append"].includes(k)))throw Error("INVALID_DELTA");
     const map=new Map(rows.map(r=>[r.id,r])),ids=new Set();
     for(const id of patch.remove){if(typeof id!=="string"||!map.delete(id))throw Error("INVALID_DELTA")}
     for(const row of patch.upsert){if(!plain(row)||typeof row.id!=="string"||ids.has(row.id))throw Error("INVALID_DELTA");ids.add(row.id);map.set(row.id,row)}
-    const order=Object.hasOwn(patch,"order")?patch.order:rows.map(r=>r.id);
+    if(Object.hasOwn(patch,"append")&&(patch.append!==true||Object.hasOwn(patch,"order")||projection.compactDelta!==true))throw Error("INVALID_DELTA");
+    const order=patch.append===true?[...rows.map(r=>r.id).filter(id=>map.has(id)&&!ids.has(id)),...patch.upsert.map(r=>r.id)]:Object.hasOwn(patch,"order")?patch.order:rows.map(r=>r.id);
     if(!Array.isArray(order)||order.length!==map.size||new Set(order).size!==map.size||order.some(id=>!map.has(id)))throw Error("INVALID_DELTA");
     return order.map(id=>map.get(id));
    }
@@ -90,10 +91,12 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
     if(!Object.hasOwn(groups,name)||!plain(patch)||!plain(patch.rows)||!plain(patch.history)||!Number.isSafeInteger(patch.generation)||patch.generation<v.shared[name].generation)throw Error("INVALID_DELTA");
     const group=v.shared[name],key=groups[name];group.generation=patch.generation;
     for(const [k,rowPatch] of Object.entries(patch.rows)){if(!Object.hasOwn(group[key],k))throw Error("INVALID_DELTA");group[key][k]=patchRows(group[key][k],rowPatch)}
-    if(Object.hasOwn(patch.history,"replace")){if(!Array.isArray(patch.history.replace))throw Error("INVALID_DELTA");group.history=patch.history.replace}
+    if(Object.hasOwn(patch.history,"unchanged")){if(patch.history.unchanged!==true||Object.keys(patch.history).length!==1||projection.compactDelta!==true)throw Error("INVALID_DELTA")}
+    else if(Object.hasOwn(patch.history,"replace")){if(!Array.isArray(patch.history.replace))throw Error("INVALID_DELTA");group.history=patch.history.replace}
     else{if(patch.history.baseLength!==group.history.length||!Array.isArray(patch.history.append))throw Error("INVALID_DELTA");group.history.push(...patch.history.append)}
    }
    for(const k of ["settings","notification","drafts","mediaLimits","publicProfiles"])if(Object.hasOwn(p,k))v[k]=p[k];
+   if(Object.hasOwn(p,"notificationMeta")){const n=p.notificationMeta;if(projection.compactDelta!==true||Object.hasOwn(p,"notification")||!plain(n)||Object.keys(n).length!==2||!Number.isSafeInteger(n.generation)||n.generation<v.notification.generation||!Number.isSafeInteger(n.sequence)||n.sequence<v.notification.sequence)throw Error("INVALID_DELTA");v.notification={...v.notification,generation:n.generation,sequence:n.sequence}}
    if(Object.hasOwn(p,"media"))v.media=patchRows(v.media,p.media);
    return acceptInline(v);
   }catch{media.clear();model=null;projection=null;draftRows=[];status("stale","INVALID_DELTA");return no("INVALID_DELTA")}
@@ -131,7 +134,7 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
    if(!await waitPreview(e))return no("CANCELLED");
    // Trash needs a full projection, not a delta. Obtain it with the mutation
    // under the same server lock when the advertised protocol supports it.
-   const options=inlineView?{includeView:true,...(projection.historyMode==="paged"?{historyMode:"paged"}:{}),...(!trashWrite&&deltaView?{deltaBase:projection.generation}:{})}:{};
+   const options=inlineView?{includeView:true,...(projection.historyMode==="paged"?{historyMode:"paged"}:{}),...(!trashWrite&&deltaView?{deltaBase:projection.generation,...(projection.compactDelta===true&&projection.historyMode==="paged"?{compactDelta:true}:{})}:{})}:{};
    // Only ledger-backed record writes retry a definitive BUSY, with identical payload/revision/operationId.
    const z=await callBusy(action,payload,options,e,["record.create","record.update","settings.update"].includes(action)&&typeof payload.operationId==="string");if(e!==epoch)return no("CANCELLED");
    if(await confirmSessionLost(z,e)){disconnect();return z}if(e!==epoch)return no("CANCELLED");

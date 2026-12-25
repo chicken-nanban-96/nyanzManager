@@ -10,7 +10,7 @@ function createCommandClient({send,getToken,requestId,byteSize}){
   const anonymous=["session.challenge","session.login"].includes(action);
   let token;
   if(!anonymous){token=getToken();if(typeof token!=="string"||!/^[A-Za-z0-9_-]{43}$/.test(token))return no("UNAUTHENTICATED")}
-  let body;try{body=JSON.stringify({apiVersion:1,requestId:rid,action,...(anonymous?{}:{auth:token}),payload,...(options.includeView===true?{includeView:true,...(options.historyMode==="paged"?{historyMode:"paged"}:{}),...(Number.isSafeInteger(options.deltaBase)&&options.deltaBase>=0?{deltaBase:options.deltaBase}:{})}:{})})}catch{return no("VALIDATION_ERROR")}
+  let body;try{body=JSON.stringify({apiVersion:1,requestId:rid,action,...(anonymous?{}:{auth:token}),payload,...(options.includeView===true?{includeView:true,...(options.historyMode==="paged"?{historyMode:"paged"}:{}),...(Number.isSafeInteger(options.deltaBase)&&options.deltaBase>=0?{deltaBase:options.deltaBase,...(options.compactDelta===true?{compactDelta:true}:{})}:{})}:{})})}catch{return no("VALIDATION_ERROR")}
   if(byteSize(body)>(action==="media.upload"?34*1024*1024:524288))return no("PAYLOAD_TOO_LARGE");
   // Even a timeout or malformed response may occur after a committed write.
   try{

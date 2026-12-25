@@ -1,6 +1,6 @@
 // Short real-environment speed check, isolated synthetic data. Reuses the
 // previous rehearsal GAS and configured lab project, not the old test data.
-const NATIVE_QUICK_KEY_="NYANZ_NATIVE_QUICK_V1";
+const NATIVE_QUICK_KEY_="NYANZ_NATIVE_QUICK_V2";
 function nqAssert_(x,code="QUICK_FAILED"){if(!x)throw Error(code)}
 function nqProps_(){return PropertiesService.getScriptProperties()}
 function nqRead_(){return JSON.parse(nqProps_().getProperty(NATIVE_QUICK_KEY_)||"null")}
@@ -22,8 +22,8 @@ function nqEnv_(s){
  d.hashBytes=b=>Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,Array.from(b,v=>v>127?v-256:v)).map(x=>(x&255).toString(16).padStart(2,"0")).join("");
  if(!s.root){s.root=DriveApp.createFolder(name).getId();nqSave_(s)}
  const root=d.drive.folder(s.root);nqAssert_(root.id===s.root&&root.name===name&&root.owner===d.ownerEmail&&root.private===true&&!root.trashed&&!root.editors.length&&!root.viewers.length,"UNSAFE_ROOT");
- for(const [k,v] of [["NQU_ENABLE","SYNTHETIC_ONLY"],["NQU_ROOT_ID",s.root]]){const old=p.get(k);nqAssert_(old===null||old===v,"UNSAFE_ROOT");if(old===null)p.set(k,v)}
- const port=createDrivePort({...d,rootId:s.root,mode:"SYNTHETIC_ONLY",keyPrefix:"NQU_",expectedRootName:name,filePrefix:"pnq-",nativeOriginals:true,fastGuard:true,reuseCreatedMeta:true});
+ for(const [k,v] of [["NQU2_ENABLE","SYNTHETIC_ONLY"],["NQU2_ROOT_ID",s.root]]){const old=p.get(k);nqAssert_(old===null||old===v,"UNSAFE_ROOT");if(old===null)p.set(k,v)}
+ const port=createDrivePort({...d,rootId:s.root,mode:"SYNTHETIC_ONLY",keyPrefix:"NQU2_",expectedRootName:name,filePrefix:"pnq-",nativeOriginals:true,fastGuard:true,reuseCreatedMeta:true});
  const metrics={get:0,batchGet:0,query:0,commit:0,readDocuments:0,writeDocuments:0,httpMs:0};
  const request=({method,url,body})=>{
   let kind=method==="get"?"get":url.endsWith(":batchGet")?"batchGet":url.endsWith(":runQuery")?"query":"commit";
@@ -46,14 +46,14 @@ function nqOk_(r){nqAssert_(r&&r.ok,r?.code||"QUICK_FAILED");return r.data}
 function nqNote_(title){return {title,scope:{mode:"none",catIds:[]},hospitalId:null,folderId:null,tagIds:[],body:"架空メモ"}}
 function nqOne_(s,e){
  const phase=s.phase,advance=p=>{s.checks[phase]=true;s.phase=p};
- const measure=fn=>{const before={...e.metrics},start=Date.now(),r=nqOk_(fn());s.measurements[phase]=Date.now()-start;s.apiCalls[phase]=Object.fromEntries(Object.keys(before).map(k=>[k,e.metrics[k]-before[k]]));return r};
- const mutate=(op,action,payload,extra)=>{const prior=e.call("operation.status",{operationId:op});if(prior.ok){nqAssert_(prior.data.result.ok,"REPLAY_FAILED");s.measurements[phase]=null;return prior.data.result.data??prior.data.result.item}nqAssert_(prior.code==="NOT_FOUND",prior.code);return measure(()=>e.call(action,{operationId:op,...payload},extra))};
+ const measure=fn=>{const before={...e.metrics},start=Date.now(),response=fn(),r=nqOk_(response);if(Number.isSafeInteger(response.viewDelta?.generation??response.view?.generation))s.generation=response.viewDelta?.generation??response.view.generation;s.measurements[phase]=Date.now()-start;s.apiCalls[phase]=Object.fromEntries(Object.keys(before).map(k=>[k,e.metrics[k]-before[k]]));return r};
+ const mutate=(op,action,payload,extra)=>{const prior=e.call("operation.status",{operationId:op});if(prior.ok){nqAssert_(prior.data.result.ok,"REPLAY_FAILED");s.measurements[phase]=null;s.generation=prior.data.generation;return prior.data.result.data??prior.data.result.item}nqAssert_(prior.code==="NOT_FOUND",prior.code);return measure(()=>e.call(action,{operationId:op,...payload},extra))};
  if(phase==="seed"){const snapshot=nqFixture_(),h=e.store.get("head");if(h)nqAssert_(JSON.stringify(nqOk_(e.j.readCurrent({metadataOnly:true})).snapshot)===JSON.stringify(snapshot),"SEED_MISMATCH");else measure(()=>e.j.initialize(snapshot));e.auth();advance("view");return}
  if(phase==="view"){const v=measure(()=>e.call("view.load",{includeDrafts:true,historyMode:"paged"}));nqAssert_(v.shared.domain.shards.visit.length===100);s.visitId=v.shared.domain.shards.visit[0].id;s.generation=v.generation;advance("detail");return}
  if(phase==="detail"){const v=measure(()=>e.call("record.get",{target:{type:"visit",id:s.visitId}}));nqAssert_(v.item.id===s.visitId);advance("visitUpdate");return}
- if(phase==="visitUpdate"){const v=nqOk_(e.call("record.get",{target:{type:"visit",id:s.visitId}})).item,fields={date:v.date.value,hospitalId:v.hospitalId,doctorKind:v.doctor.kind,doctorName:v.doctor.nameSnapshot??"",cats:v.cats.map(c=>({catId:c.catId,weightGrams:c.weightGrams,body:{value:c.body,attachments:c.attachments},regularCheck:c.regularCheck??null})),commonBody:"Firestore直接更新"};mutate("nq-visit","record.update",{target:{type:"visit",id:v.id},expectedRevision:v.revision,fields},{includeView:true,historyMode:"paged",deltaBase:s.generation});advance("noteCreate");return}
- if(phase==="noteCreate"){const n=mutate("nq-note","record.create",{type:"note",fields:nqNote_("架空新規")},{includeView:true,historyMode:"paged"});s.noteId=n.id;advance("noteUpdate");return}
- if(phase==="noteUpdate"){const n=nqOk_(e.call("record.get",{target:{type:"note",id:s.noteId}})).item;mutate("nq-edit","record.update",{target:{type:"note",id:n.id},expectedRevision:n.revision,fields:nqNote_("架空変更")},{includeView:true,historyMode:"paged"});advance("done");return}
+ if(phase==="visitUpdate"){const v=nqOk_(e.call("record.get",{target:{type:"visit",id:s.visitId}})).item,fields={date:v.date.value,hospitalId:v.hospitalId,doctorKind:v.doctor.kind,doctorName:v.doctor.nameSnapshot??"",cats:v.cats.map(c=>({catId:c.catId,weightGrams:c.weightGrams,body:{value:c.body,attachments:c.attachments},regularCheck:c.regularCheck??null})),commonBody:"Firestore直接更新"};mutate("nq-visit","record.update",{target:{type:"visit",id:v.id},expectedRevision:v.revision,fields},{includeView:true,historyMode:"paged",deltaBase:s.generation,compactDelta:true});advance("noteCreate");return}
+ if(phase==="noteCreate"){const n=mutate("nq-note","record.create",{type:"note",fields:nqNote_("架空新規")},{includeView:true,historyMode:"paged",deltaBase:s.generation,compactDelta:true});s.noteId=n.id;advance("noteUpdate");return}
+ if(phase==="noteUpdate"){const n=nqOk_(e.call("record.get",{target:{type:"note",id:s.noteId}})).item;mutate("nq-edit","record.update",{target:{type:"note",id:n.id},expectedRevision:n.revision,fields:nqNote_("架空変更")},{includeView:true,historyMode:"paged",deltaBase:s.generation,compactDelta:true});advance("done");return}
  throw Error("INVALID_PHASE")
 }
 function tickNyanzNativeQuick(){
