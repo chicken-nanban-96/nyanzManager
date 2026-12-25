@@ -87,6 +87,7 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
     const group=v.shared[name],key=groups[name];group.generation=patch.generation;
     for(const [k,rowPatch] of Object.entries(patch.rows)){if(!Object.hasOwn(group[key],k))throw Error("INVALID_DELTA");group[key][k]=patchRows(group[key][k],rowPatch)}
     if(Object.hasOwn(patch.history,"unchanged")){if(patch.history.unchanged!==true||Object.keys(patch.history).length!==1||projection.compactDelta!==true)throw Error("INVALID_DELTA")}
+    else if(Object.hasOwn(patch.history,"appendStatus")){const rows=patch.history.appendStatus;if(projection.compactDelta!==true||name!=="medical"||projection.historyMode!=="paged"||Object.keys(patch.history).length!==1||!Array.isArray(rows)||rows.length!==1||rows.some(h=>h?.type!=="concern"||typeof h.recordId!=="string"||typeof h.before?.status!=="string"||typeof h.after?.status!=="string"||h.before.status===h.after.status))throw Error("INVALID_DELTA");group.history.push(...rows)}
     else if(Object.hasOwn(patch.history,"replace")){if(!Array.isArray(patch.history.replace))throw Error("INVALID_DELTA");group.history=patch.history.replace}
     else{if(patch.history.baseLength!==group.history.length||!Array.isArray(patch.history.append))throw Error("INVALID_DELTA");group.history.push(...patch.history.append)}
    }

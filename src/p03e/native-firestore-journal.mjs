@@ -121,12 +121,15 @@ function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSiz
  // All cases not proven independent fall back BEFORE any write.
  function tryRecordWrite({actor,req,deltaBase=null,prepare}){
   return locked(()=>{
-   if(!actors.includes(actor)||!plain(req)||!["visit","examination","note"].includes(req.type)||typeof prepare!=="function"||!id(req.operationId)||!plain(req.payload)||Object.hasOwn(req.payload,"importSource")||Object.hasOwn(req.payload,"importPeriod"))return no("NOT_IMPLEMENTED");
-   const t=req.type,p=req.payload,create=req.id===null,g=t==="visit"?"domain":t==="examination"?"medical":"notes",other=actors.find(a=>a!==actor);
+   if(!actors.includes(actor)||!plain(req)||!["visit","examination","note","concern","appointment","examinationPlan","calendarEvent","medicine","examinationType","appointmentPurpose"].includes(req.type)||typeof prepare!=="function"||!id(req.operationId)||!plain(req.payload)||Object.hasOwn(req.payload,"importSource")||Object.hasOwn(req.payload,"importPeriod"))return no("NOT_IMPLEMENTED");
+   const t=req.type,p=req.payload,create=req.id===null,g=t==="visit"?"domain":t==="note"?"notes":"medical",other=actors.find(a=>a!==actor);
    if(!create&&!id(req.id))return no("NOT_IMPLEMENTED");
    const deps=[],add=(type,key)=>{if(key!==null&&id(key))deps.push(recordId(type,key));else if(key!==null)throw Error("INVALID_REFERENCE")};
    if(t==="visit"){if(!Array.isArray(p.cats)||!p.cats.length||p.cats.length>20)return no("NOT_IMPLEMENTED");for(const c of p.cats)add("cat",c?.catId);add("hospital",p.hospitalId)}
    if(t==="examination"){add("cat",p.catId);add("hospital",p.hospitalId);add("examinationType",p.examinationTypeId)}
+   if(["concern","appointment","calendarEvent"].includes(t)){if(!Array.isArray(p.scope?.catIds)||p.scope.catIds.length>60)return no("NOT_IMPLEMENTED");for(const k of p.scope.catIds)add("cat",k)}
+   if(t==="appointment"){if(!Array.isArray(p.purposeIds)||p.purposeIds.length>30)return no("NOT_IMPLEMENTED");add("hospital",p.hospitalId);for(const k of p.purposeIds)add("appointmentPurpose",k)}
+   if(t==="examinationPlan"){add("cat",p.catId);add("hospital",p.hospitalId);add("examinationType",p.examinationTypeId)}
    if(t==="note"){if(!Array.isArray(p.scope?.catIds)||!Array.isArray(p.tagIds)||p.tagIds.length>70)return no("NOT_IMPLEMENTED");for(const k of p.scope.catIds)add("cat",k);for(const k of p.tagIds)add("tag",k);add("hospital",p.hospitalId);add("folder",p.folderId)}
    const rKey=create?null:recordId(t,req.id),opKeys=groups.map(k=>opId(k,req.operationId)),payloadMedia=[...mediaRefs(p)];
    if(create&&payloadMedia.length)return no("NOT_IMPLEMENTED");
@@ -169,7 +172,8 @@ function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSiz
    if([...mediaRefs({entry,history,added})].some(k=>!oldRefs.includes(k)))return no("NOT_IMPLEMENTED");
    let cursor=h.value.maxOrder;const order=()=>{cursor+=1024;assert(gen(cursor));return cursor},changes=[];
    const key=recordId(t,item.id);changes.push({id:key,version:current?.version??null,value:{kind:"record",group:g,type:t,value:item,order:order()}});
-   if(history.length)changes.push({id:"h-"+g+"-"+item.id+"-"+item.revision+"-0",version:null,value:{kind:"history",group:g,target:item.id,value:history[0],order:order()}});
+   const statusEvent=t==="concern"&&history[0]?.before&&history[0].before.status!==history[0].after.status?history[0]:null;
+   if(history.length)changes.push({id:"h-"+g+"-"+item.id+"-"+item.revision+"-0",version:null,value:{kind:statusEvent?"concernHistory":"history",group:g,target:item.id,value:history[0],order:order()}});
    changes.push({id:opId(g,req.operationId),version:null,value:{kind:"operation",group:g,key:req.operationId,value:entry,order:order()}});
    for(const n of added)changes.push({id:"n-"+other+"-"+n.id,version:null,value:{kind:"notification",actor:other,value:n,order:order()}});
    const nextShape=copy(shape);nextShape.groups[g].generation=next[g].generation;nextShape.notification.generation=afterN.generation;nextShape.notification.sequence=afterN.sequence;
@@ -177,7 +181,7 @@ function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSiz
    // After an attempted atomic commit never switch to the full mutation path.
    try{store.commit([...changes,{id:"head",version:h.version,value:headNext}])}catch(e){const actual=store.get("head");if(!actual||!same(actual.value,headNext)){if(actual&&same(actual.value,h.value))return no(e.message==="CONFLICT"?"STALE_GENERATION":e.message==="WRITE_FAILED"?"WRITE_FAILED":"OUTCOME_UNKNOWN");return no("OUTCOME_UNKNOWN")}}
    memo=null;headMemo=null;mediaMemo=null;
-   const delta={baseGeneration:h.value.generation,generation,actor,shared:{[g]:{generation:next[g].generation,rows:{[t]:{upsert:[item],remove:[],append:true}},history:{unchanged:true}}},...(added.length?{notificationMeta:{generation:afterN.generation,sequence:afterN.sequence}}:{})};
+   const delta={baseGeneration:h.value.generation,generation,actor,shared:{[g]:{generation:next[g].generation,rows:{[t]:{upsert:[item],remove:[],append:true}},history:statusEvent?{appendStatus:[{type:statusEvent.type,recordId:statusEvent.recordId,at:statusEvent.at,actor:statusEvent.actor,before:{status:statusEvent.before.status},after:{status:statusEvent.after.status,statusReason:statusEvent.after.statusReason??""}}]}:{unchanged:true}}},...(added.length?{notificationMeta:{generation:afterN.generation,sequence:afterN.sequence}}:{})};
    return ok({entry,delta});
   })
  }

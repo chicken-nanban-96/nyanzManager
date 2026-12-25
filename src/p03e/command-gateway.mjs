@@ -67,7 +67,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
     let p=r.payload,submitted=null;
     if(options.nativeFastOnly){
      const create=r.action==="record.create",type=create?p.type:p.target?.type;
-     if(!["visit","examination","note"].includes(type)||!create&&r.action!=="record.update"||typeof journal.tryRecordWrite!=="function"||create&&own(p,"initialTagIds"))return no("FAST_PATH_UNAVAILABLE");
+     if(!["visit","examination","note","concern","appointment","examinationPlan","calendarEvent","medicine","examinationType","appointmentPurpose"].includes(type)||!create&&r.action!=="record.update"||typeof journal.tryRecordWrite!=="function"||create&&own(p,"initialTagIds"))return no("FAST_PATH_UNAVAILABLE");
      if((create?!exact(p,["operationId","type","fields"]):!exact(p,["operationId","target","expectedRevision","fields"])||!target(p.target)||!revision(p.expectedRevision)||p.expectedRevision<1)||!id(p.operationId)||!plain(p.fields)||own(p.fields,"primaryDoctorSnapshot"))return no("VALIDATION_ERROR");
      const req={type,id:create?null:p.target.id,revision:create?0:p.expectedRevision,operationId:p.operationId,payload:p.fields},t=now();
      const fast=journal.tryRecordWrite({actor,req,deltaBase:options.deltaBase??null,prepare:(snapshot,lookup,recordCounts)=>{
@@ -75,8 +75,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
       if(req.id!==null&&!old)return no("NOT_FOUND");
       const result=api.save(req.type,req.payload,old?{...old,revision:req.revision}:null,req.operationId);
       if(!result.ok)return result;
-      const record=result.item??result.data,notice=api.notifications.generate([{kind:"other_update",occurrenceId:req.operationId,at:t,recipients:["fixture-admin","fixture-member"],actor,target:{type:record.type,id:record.id}}]);
-      if(!notice.ok)throw Error("INTEGRITY_ERROR");
+      const record=result.item??result.data;if(api.visible.includes(record.type)){const notice=api.notifications.generate([{kind:"other_update",occurrenceId:req.operationId,at:t,recipients:["fixture-admin","fixture-member"],actor,target:{type:record.type,id:record.id}}]);if(!notice.ok)throw Error("INTEGRITY_ERROR")}
       const next=api.snapshot(),entry=locate(next,req.operationId);return entry?{ok:true,snapshot:next,entry:entry.entry}:no("INTEGRITY_ERROR");
      }});
      if(["NOT_IMPLEMENTED","INVALID_REFERENCE"].includes(fast.code))return no("FAST_PATH_UNAVAILABLE");if(!fast.ok)return fast;

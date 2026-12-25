@@ -25,3 +25,6 @@ Removed old draft form serialization/cloning, restoration, draft submit wrapper 
 
 ### Current client protocol
 Removed legacy two-request view/draft fallback, fallback retries on schema rejection, and client draft mutation/submit wrappers. A refresh now accepts only a single generation-consistent view or verified not-modified reply. Saved legacy draft values remain available read-only. Old incompatible servers must be paired with their old client; the new client does not silently downgrade.
+
+### Broader bounded saves
+Extend the same dependency-limited native write path to independent concern, appointment, examination plan, free calendar event, medicine, examination type and appointment purpose records. Preserve existing rank rules, notify only shared visible types and append concern status timeline deltas. Attachment-set changes, linked records, tagged creations and multi-record commands still take validated fallback paths.
