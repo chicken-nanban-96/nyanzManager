@@ -127,11 +127,27 @@ function liveBackupDue_(s,now){
  if(s.lastStep&&!s.lastStep.complete&&now-s.lastStep.at<30*60000)return false;
  return s.lastCheckedAt===null||now-s.lastCheckedAt>=days*86400000;
 }
+// Existing captureStep checkpoints remain the unit of recovery. Do not hold
+// a ScriptLock across the batch: each step releases it for normal requests.
+function liveBackupBatch_(d,step=p03gBackupStep_,budgetMs=150000,maxSteps=8){
+ const started=d.nowMs();let result=null,count=0,longest=0;
+ while(count<maxSteps){
+  const elapsed=d.nowMs()-started;
+  // Keep a safety margin for a slower next original and GAS's six-minute ceiling.
+  if(count>0&&(elapsed>=budgetMs||budgetMs-elapsed<Math.max(15000,Math.ceil(longest*1.5))))break;
+  const before=d.nowMs(),previous=result;
+  result=step(d);count++;longest=Math.max(longest,d.nowMs()-before);
+  if(!result?.ok||result.data?.complete===true)break;
+  if(!Number.isSafeInteger(result.data?.progress)||!Number.isSafeInteger(result.data?.total)||result.data.progress<0||result.data.progress>result.data.total)break;
+  if(previous&&(previous.data.sourceGeneration!==result.data.sourceGeneration||result.data.progress<=previous.data.progress))break;
+ }
+ return {...(result||{ok:false,code:"MAINTENANCE"}),batchSteps:count,elapsedMs:d.nowMs()-started};
+}
 function tickNyanzLiveBackup(){
  const d=p03gLiveDeps_(),p=d.properties;
  if(!p03gBackupConfigured_(d)||p.get("P03L_INIT")!=="COMPLETE"||!p03gHttpEnabled_(p))return {ok:false,code:"DISABLED"};
  if(!liveBackupDue_(p03gReadBackupStatus_(p),d.nowMs()))return {ok:true,code:"NOT_DUE"};
- const r=p03gBackupStep_(d);console.log(JSON.stringify(r));return r;
+ const r=liveBackupBatch_(d);console.log(JSON.stringify(r));return r;
 }
 function installNyanzLiveMaintenance(){
  const d=p03gLiveDeps_(),p=d.properties,id=p.get("P03L_BACKUP_ROOT_ID");
