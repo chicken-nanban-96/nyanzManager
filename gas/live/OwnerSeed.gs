@@ -284,7 +284,15 @@ function livePortableRestoreStep_(d,{create=false}={}){
    if(old===null){if(!d.drive.empty(destinationId))return {ok:false,code:"UNSAFE_ROOT"};p.set(key,"LIVE_PRIVATE")}
   }finally{d.lock.releaseLock()}
   const port=createDrivePort({...d,rootId:destinationId,keyPrefix:"P03L_PORTABLE_RESTORE_",expectedRootName:"NyanzManager-PortableRestore-LIVE",filePrefix:"p03l-portable-restore-",fastGuard:true,reuseCreatedMeta:true});
-  return service.restoreStep({destinationId,destinationJournal:livePortableJournal_(d,port),emptyDestination:()=>d.drive.empty(destinationId),makeJournal:x=>livePortableJournal_(d,x),maxFiles:8,budgetMs:150000});
+  const destinationJournal=livePortableJournal_(d,port),result=service.restoreStep({destinationId,destinationJournal,emptyDestination:()=>d.drive.empty(destinationId),makeJournal:x=>livePortableJournal_(d,x),maxFiles:8,budgetMs:150000});
+  if(!result.ok||!result.data?.complete)return result;
+  const plan=service.openReadPort().plan,check=destinationJournal.readCurrent({metadataOnly:true});
+  if(!check.ok)return check;
+  if(d.hash(JSON.stringify(check.data.snapshot))!==plan.snapshotHash||d.hash(JSON.stringify(check.data.media))!==plan.mediaHash)return {ok:false,code:"RESTORE_MISMATCH"};
+  const head=port.withLock(()=>port.readHead());
+  if(head?.generation!==check.data.generation)return {ok:false,code:"STALE_GENERATION"};
+  p.set("P03L_PORTABLE_RESTORE_RECEIPT",JSON.stringify({archiveId,sourceId,sourceHead:plan.head,snapshotHash:plan.snapshotHash,mediaHash:plan.mediaHash,destinationId,destinationHead:head}));
+  return {...result,data:{...result.data,verified:true,sourceGeneration:plan.head.generation}};
  }catch(e){return {ok:false,code:["BUSY","UNSAFE_ROOT","NOT_READY","INTEGRITY_ERROR"].includes(e?.message)?e.message:"MAINTENANCE"}}
 }
 function stopNyanzPortableRestore(){for(const t of ScriptApp.getProjectTriggers())if(t.getHandlerFunction()==="tickNyanzPortableRestore")ScriptApp.deleteTrigger(t)}
@@ -446,6 +454,16 @@ function showNyanzRecordTrial(){const r=JSON.parse(p03gLiveDeps_().properties.ge
 
 // The real migration is never started by the trial or HTTP API.
 // Require the same verified portable archive generation AND disabled HTTP.
+// A complete copy is not a demonstrated restore. Tie the restore receipt
+// to the exact immutable source and the isolated destination HEAD.
+function liveRestoreReceiptMatches_(d,{archiveId,sourceId,plan}){
+ const p=d.properties;let r=null,h=null;
+ try{r=JSON.parse(p.get("P03L_PORTABLE_RESTORE_RECEIPT")||"null");h=JSON.parse(p.get("P03L_PORTABLE_RESTORE_HEAD")||"null")}catch{return false}
+ if(!r||!h||r.archiveId!==archiveId||r.sourceId!==sourceId||r.destinationId!==p.get("P03L_PORTABLE_RESTORE_ROOT_ID")||[archiveId,sourceId,d.rootId].includes(r.destinationId)||r.snapshotHash!==plan.snapshotHash||r.mediaHash!==plan.mediaHash)return false;
+ if(JSON.stringify(r.sourceHead)!==JSON.stringify(plan.head)||JSON.stringify(r.destinationHead)!==JSON.stringify(h))return false;
+ const folder=d.drive.folder(r.destinationId);
+ return livePrivate_(folder,d.ownerEmail)&&folder.id===r.destinationId&&folder.name==="NyanzManager-PortableRestore-LIVE";
+}
 function liveRecordMigration_(d,activate=false){
  const p=d.properties,no=code=>({ok:false,code}),key="P03L_RECORD_MIGRATION_CHECKPOINT",oldKey="P03L_RECORD_MIGRATION_OLD_HEAD";
  try{
@@ -457,6 +475,7 @@ function liveRecordMigration_(d,activate=false){
   const plan=service.openReadPort().plan,port=createDrivePort({...d,fastGuard:true,reuseCreatedMeta:true});
   const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b),current=port.withLock(()=>port.readHead()),old=JSON.parse(p.get(oldKey)||"null");
   if(!same(current,plan.head)&&!(activate&&same(old,plan.head)&&current.generation===plan.head.generation+1))return no("BACKUP_SOURCE_CHANGED");
+  if(!liveRestoreReceiptMatches_(d,{archiveId,sourceId,plan}))return no("RESTORE_NOT_VERIFIED");
   // Verify the completed independent archive once per pinned immutable plan.
   // Never accept an old archive or another root merely because its generation matches.
   const receiptKey="P03L_RECORD_ARCHIVE_VERIFIED",receipt=JSON.stringify({release:NYANZ_RECORD_RELEASE_,archiveId,sourceId,head:plan.head,snapshotHash:plan.snapshotHash,mediaHash:plan.mediaHash});
@@ -668,3 +687,24 @@ function liveThumbnailStatus_(d){
  return {generation:s.generation,total:s.total,checked:s.checked,cached:s.cached,native:s.native,unavailable:s.unavailable,excluded:s.excluded,at:s.at,complete:s.checked===s.total,current:h?.generation===s.generation};
 }
 function showNyanzThumbnailWarmup(){const s=liveThumbnailStatus_(p03gLiveDeps_());console.log(JSON.stringify(s));return s}
+
+
+// One read-only owner report. No emails, IDs, token, record bodies or hashes
+// appear in the result. This is a status snapshot, not authorization to migrate.
+function liveReleaseStatus_(d){
+ const p=d.properties,read=k=>{try{return JSON.parse(p.get(k)||"null")}catch{return null}},num=x=>Number.isSafeInteger(x)&&x>=0?x:null;
+ const head=read("P03L_HEAD"),trial=read("P03L_RECORD_TRIAL_V2_STATE"),checkpoint=read("P03L_RECORD_MIGRATION_CHECKPOINT");
+ let schema=null,schemaCode="NOT_READY",restoreVerified=false,restoreCode="NOT_READY";
+ if(head&&d.mode==="LIVE_PRIVATE"&&p.get("P03L_INIT")==="COMPLETE"){
+  try{const port=createDrivePort({...d,fastGuard:true,reuseCreatedMeta:true});schema=liveRecordTrialSchema_(d,port);schemaCode="OK"}catch(e){schemaCode=e?.message==="BUSY"?"BUSY":"SCHEMA_UNCONFIRMED"}
+ }
+ const fresh=liveFreshBackupStatus_(d),receipt=read("P03L_PORTABLE_RESTORE_RECEIPT"),source=read("P03L_FRESH_BACKUP_SOURCE"),archive=read("P03L_RECORD_ARCHIVE_VERIFIED");
+ if(receipt&&source&&archive&&p.get("P03L_PORTABLE_ROOT_ID")===archive.archiveId&&JSON.stringify(archive.head)===JSON.stringify(source)){
+  try{restoreVerified=liveRestoreReceiptMatches_(d,{archiveId:archive.archiveId,sourceId:archive.sourceId,plan:{head:source,snapshotHash:archive.snapshotHash,mediaHash:archive.mediaHash}});restoreCode=restoreVerified?"OK":"RESTORE_NOT_VERIFIED"}catch{restoreCode="RESTORE_UNCONFIRMED"}
+ }
+ const trialPassed=trial?.release===NYANZ_RECORD_RELEASE_&&trial.schemas?.legacy===7&&trial.schemas?.record===8&&trial.functionalPassed===true&&trial.meetsTarget===true;
+ const metrics={};for(const phase of ["legacy","record"]){const v=trial?.measurements?.[phase];if(v)metrics[phase]=Object.fromEntries(["viewMs","detailMs","updateMs","operationMs","createMs","uploadMs","attachmentSaveMs","attachmentReadMs"].filter(k=>num(v[k])!==null).map(k=>[k,v[k]]))}
+ const http=p.get("P03L_HTTP_ENABLE")==="LIVE_PRIVATE"?"enabled":p.get("P03L_HTTP_ENABLE")==="0"?"disabled":"unknown";
+ return {http,storage:{generation:num(head?.generation),schema,schemaCode,recordFormat:p.get("P03L_RECORD_FORMAT")==="8"?8:null},fresh,restore:{verified:restoreVerified,code:restoreCode},trial:{phase:["baseline","legacy","migrate","record","create","attachment","done"].includes(trial?.phase)?trial.phase:null,passed:trialPassed,metrics},migration:{checkpointPresent:!!checkpoint},thumbnails:liveThumbnailStatus_(d),readyToPrepareMigration:http==="disabled"&&schema===7&&fresh?.verified===true&&fresh.current===true&&restoreVerified&&trialPassed};
+}
+function showNyanzReleaseStatus(){const r=liveReleaseStatus_(p03gLiveDeps_());console.log(JSON.stringify(r));return r}

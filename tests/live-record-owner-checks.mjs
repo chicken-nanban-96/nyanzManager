@@ -18,7 +18,7 @@ const d={rootId:root,mode:"LIVE_PRIVATE",nativeOriginals:true,ownerEmail:email,u
 const ctx={DriveApp:{createFolder:name=>({getId:()=>createFolder(name)})},LockService:{getUserLock:()=>userLock},Uint8Array,console};
 properties.set("P03L_RECORD_TRIAL_STATE",JSON.stringify({release:"record-graph-v1",phase:"done",functionalPassed:true,meetsTarget:true}));
 const oldTrial=properties.get("P03L_RECORD_TRIAL_STATE");
-const owner=runInNewContext(body+"\n({step:liveRecordTrialStep_,finish:liveRecordTrialFinish_,resume:liveRecordTrialResume_,migrate:liveRecordMigration_,pause:liveFreshBackupPause_,fresh:liveFreshBackupStep_,freshStatus:liveFreshBackupStatus_,freshRemember:liveFreshBackupRemember_,thumb:liveThumbnailBatch_,thumbStatus:liveThumbnailStatus_})",ctx);
+const owner=runInNewContext(body+"\n({step:liveRecordTrialStep_,finish:liveRecordTrialFinish_,resume:liveRecordTrialResume_,migrate:liveRecordMigration_,pause:liveFreshBackupPause_,fresh:liveFreshBackupStep_,freshStatus:liveFreshBackupStatus_,freshRemember:liveFreshBackupRemember_,thumb:liveThumbnailBatch_,thumbStatus:liveThumbnailStatus_,restoreMatch:liveRestoreReceiptMatches_,releaseStatus:liveReleaseStatus_})",ctx);
 assert.equal(owner.migrate(d).code,"HTTP_MUST_BE_DISABLED");
 properties.set("P03L_HTTP_ENABLE","0");assert.equal(owner.migrate(d).code,"TRIAL_NOT_PASSED");properties.set("P03L_HTTP_ENABLE","LIVE_PRIVATE");
 let r=owner.step(d,{create:true});assert.ok(r.ok,r.code);let steps=0;
@@ -82,4 +82,23 @@ console.log("Fresh backup switch: freeze exact HEAD, preserve old partial archiv
  const status=owner.thumbStatus(d);assert.equal(status.checked,3);assert.equal(status.current,false);assert.equal(Object.hasOwn(status,"catalogue"),false);
  assert.equal(properties.get("P03L_HEAD"),before);assert.equal(properties.get("P03L_AUTH"),auth);
  console.log("Thumbnail warmup: bounded checkpoint, busy resume, native/cached/missing distinction, no original mutation.");
+}
+
+{
+ const destination=createFolder("NyanzManager-PortableRestore-LIVE"),archive=createFolder("NyanzManager-PreMigration-LIVE");
+ const sourceHead=JSON.parse(properties.get("P03L_FRESH_BACKUP_SOURCE")),destinationHead={generation:0,manifest:{key:"private-restore-ref",sha256:"b".repeat(64),bytes:10}},plan={head:sourceHead,snapshotHash:"c".repeat(64),mediaHash:"d".repeat(64)};
+ properties.set("P03L_PORTABLE_RESTORE_ROOT_ID",destination);
+ properties.set("P03L_PORTABLE_RESTORE_HEAD",JSON.stringify(destinationHead));
+ const args={archiveId:archive,sourceId:root,plan};
+ assert.equal(owner.restoreMatch(d,args),false);
+ properties.set("P03L_PORTABLE_RESTORE_RECEIPT",JSON.stringify({...args,plan:undefined,sourceHead,snapshotHash:plan.snapshotHash,mediaHash:plan.mediaHash,destinationId:destination,destinationHead}));
+ assert.equal(owner.restoreMatch(d,args),true);
+ assert.equal(owner.restoreMatch(d,{...args,plan:{...plan,head:{...sourceHead,generation:sourceHead.generation+1}}}),false);
+ properties.set("P03L_PORTABLE_RESTORE_HEAD",JSON.stringify({...destinationHead,generation:1}));
+ assert.equal(owner.restoreMatch(d,args),false);
+ const before=JSON.stringify([...props.entries()]),status=owner.releaseStatus(d);
+ assert.equal(JSON.stringify([...props.entries()]),before);
+ assert.equal(status.readyToPrepareMigration,false);assert.equal(status.restore.verified,false);
+ assert.ok(!JSON.stringify(status).includes("private-restore-ref"));assert.ok(!JSON.stringify(status).includes("untouched"));
+ console.log("Release gate: exact archive/destination receipt match, stale rejection and redacted read-only status.");
 }
