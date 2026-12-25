@@ -1,7 +1,7 @@
 name: Synthetic tests
 on:
   push:
-    branches: [main, firestore-migration-20261225, firestore-resume-fast-20261226]
+    branches: [main, firestore-migration-20261225, firestore-resume-fast-20261226, firestore-doctor-review-20261226]
     paths:
       - 'src/**'
       - 'tests/**'

@@ -311,8 +311,11 @@ try{
   const get=id=>api("record.get",{target:{type:"visit",id}});
   const before=await get(ids[0]),untouched=await get(ids[1]);
   const g=await tab(debug);await g.role("admin");await g.click('[data-action="go"][data-value="menu"]');
+  assert.equal(await g.evaluate("document.querySelector('[data-value=doctorBatch]').parentElement.classList.contains('shortcuts')"),true);
   await g.click('[data-action="go"][data-value="doctorBatch"]');
   await g.ready("document.querySelector('#view').textContent.includes('変更対象：診察記録 1 件')");
+  assert.equal(await g.evaluate("document.querySelector('.doctor-batch-review').textContent.includes('行徳・その他の先生・名前なし（変更対象）：1 件')"),true);
+  assert.equal(await g.evaluate("document.querySelector('.doctor-batch-review').textContent.includes('行徳・その他（名前あり等）：1 件')"),true);
   await g.click('[data-action="doctorBatchApply"]');await g.click('[data-trash-confirm]');
   await g.ready("document.querySelector('#notice').textContent.includes('変更確認済み 1 / 1 件')&&!document.querySelector('#view').inert");
   const after=await get(ids[0]);assert.equal(after.item.doctor.kind,"primary");assert.equal(after.item.doctor.nameSnapshot,"荻野先生");
