@@ -2,7 +2,7 @@
 import {readFileSync,writeFileSync,mkdirSync} from "node:fs";
 import {join} from "node:path";
 import {buildGasBundle} from "../src/p03e/gas-bundle.mjs";
-const read=p=>readFileSync(new URL("../"+p,import.meta.url),"utf8"),base=buildGasBundle(read);
+const read=p=>readFileSync(new URL("../"+p,import.meta.url),"utf8"),base=buildGasBundle(read,{nativeOnly:true});
 const find=p=>{const m=base.match(new RegExp("// "+p.replaceAll(".","\\.")+"\\nconst (M\\d+)="));if(!m)throw Error("MODULE_NOT_FOUND "+p);return m[1]};
 const transport=read("src/p03e/native-firestore-transport.mjs").replace(/^export \{createNativeFirestoreTransport\};$/m,"return {createNativeFirestoreTransport};");
 const journal=read("src/p03e/native-firestore-journal.mjs").replace(/^import \{validateSnapshot,originalNamePlan\} from "\.\/snapshot-journal\.mjs";$/m,"const {validateSnapshot,originalNamePlan}="+find("src/p03e/snapshot-journal.mjs")+";").replace(/^export \{createNativeFirestoreJournal\};$/m,"return {createNativeFirestoreJournal};");
