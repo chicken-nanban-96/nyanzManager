@@ -1230,7 +1230,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
       if(committed.has(key))return no("ALREADY_COMMITTED");
       let bytes;try{bytes=binaryTransfer.decode(p.base64)}catch{return no("VALIDATION_ERROR")}
       const type=bytes instanceof Uint8Array&&bytes.length===p.size?detectMedia(bytes,p.mime):null;
-      if(!type||type.mime!==p.mime||hashBytes(bytes)!==p.sha256)return no("INTEGRITY_ERROR");
+      if(!type||type.mime!==p.mime||old&&hashBytes(bytes)!==p.sha256)return no("INTEGRITY_ERROR"); // New input is verified once by createComplete, before Drive write.
       if(old){if(!old.ready||!old.raw||old.name!==p.name||old.mime!==p.mime||old.size!==p.size||old.raw.sha256!==p.sha256)return no("OPERATION_MISMATCH");old.touched=t;persist();return ok(meta(old))}
       const stagedBytes=[...pending.values()].reduce((n,m)=>n+(m.size??m.bytes.length),0),committedBytes=media.reduce((n,m)=>n+(m.size??m.bytes.length),0);
       if(pending.size>=100||stagedBytes+p.size>stageLimit||pending.size+committed.size>=countLimit||stagedBytes+committedBytes+p.size>totalLimit)return no("MEDIA_LIMIT");
