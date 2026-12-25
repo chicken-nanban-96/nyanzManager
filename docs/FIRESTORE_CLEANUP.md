@@ -19,3 +19,6 @@ Native-v2 ordinary independent visit, examination and note create/update uses on
 
 ### Quick trial cleanup
 Keep only the native rehearsal runner in its generated bundle. Avoid repeated detail reads and unnecessary operation.status lookups on first execution; persist an in-flight operation marker and check its receipt only when resuming. Stop an orphan quick-test trigger if its state is missing. The workflow now produces a separately named, tested, owner-only native quick package. The package does not deploy the live app.
+
+### Editor cleanup
+Removed old draft form serialization/cloning, restoration, draft submit wrapper and sample-image controls/handlers from ordinary editor source. Existing saved draft values remain private and accessible read-only for manual recovery; no user records are deleted. Fixture originals remain supported by isolated tests, not by insertion buttons.
