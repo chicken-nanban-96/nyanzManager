@@ -1,7 +1,7 @@
 name: Firestore candidate focused checks
 on:
   push:
-    branches: [firestore-migration-20261225, firestore-resume-fast-20261226]
+    branches: [firestore-migration-20261225, firestore-resume-fast-20261226, firestore-io-audit-20261226]
 permissions:
   contents: read
 concurrency:
