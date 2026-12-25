@@ -300,10 +300,24 @@ function startNyanzPortableRestore(){
 
 // Record-graph release gate. These commands are owner-only and never accept
 // web requests or modify the old backup job. The benchmark root is isolated.
-const NYANZ_RECORD_RELEASE_="record-graph-v1";
+const NYANZ_RECORD_RELEASE_="record-graph-v2";
+// Profile only the isolated trial; never log args, data or credentials.
+function liveRecordTrialProfile_(d){
+ let active=null;
+ const drive={...d.drive};
+ for(const [name,fn] of Object.entries(d.drive)){
+  if(typeof fn!=="function")continue;
+  drive[name]=(...args)=>{const start=d.nowMs();try{return fn.apply(d.drive,args)}finally{if(active){const x=active[name]??{calls:0,ms:0};x.calls++;x.ms+=Math.max(0,d.nowMs()-start);active[name]=x}}};
+ }
+ return {deps:{...d,drive},begin(){active={}},end(){const result=active;active=null;return result}};
+}
+function liveRecordTrialSchema_(d,port){
+ return port.withLock(()=>{const h=port.readHead(),raw=port.getBlob(h.manifest.key);if(d.hash(raw)!==h.manifest.sha256||d.byteSize(raw)!==h.manifest.bytes)throw Error("TRIAL_SCHEMA_MISMATCH");return JSON.parse(raw).schemaVersion});
+}
 function liveRecordTrialPort_(d,create){
- const p=d.properties,key="P03L_RECORD_TRIAL_ROOT_ID",prefix="P03L_RECORD_TRIAL_",name="NyanzManager-RecordTrial-LIVE";
+ const p=d.properties,key="P03L_RECORD_TRIAL_V2_ROOT_ID",prefix="P03L_RECORD_TRIAL_V2_",name="NyanzManager-RecordTrialV2-LIVE";
  const root=livePortableFolder_(d,key,create,name);
+ if(root===d.rootId)throw Error("UNSAFE_ROOT");
  if(!d.lock.tryLock(5000))throw Error("BUSY");
  try{
   if(p.get(prefix+"ENABLE")===null){
@@ -312,16 +326,17 @@ function liveRecordTrialPort_(d,create){
   }
   if(p.get(prefix+"ENABLE")!=="LIVE_PRIVATE")throw Error("UNSAFE_ROOT");
  }finally{d.lock.releaseLock()}
- return createDrivePort({...d,rootId:root,keyPrefix:prefix,expectedRootName:name,filePrefix:"p03l-record-trial-",fastGuard:true,reuseCreatedMeta:true});
+ return createDrivePort({...d,rootId:root,keyPrefix:prefix,expectedRootName:name,filePrefix:"p03l-record-trial-v2-",fastGuard:true,reuseCreatedMeta:true});
 }
 function liveRecordJournal_(d,backend,recordOriented=false){
  return createP03gJournal_({mode:"LIVE_PRIVATE",backend,hash:d.hash,hashBytes:d.hashBytes,byteSize:d.byteSize,detectMedia:p03gDetectMedia_,compact:true,reuseParts:true,deferMedia:true,selectiveReads:true,recordOriented,...p03gCapacityProfile_(d.properties)});
 }
 function liveRecordTrialStep_(d,{create=false}={}){
- const p=d.properties,no=code=>({ok:false,code}),stateKey="P03L_RECORD_TRIAL_STATE",checkpointKey="P03L_RECORD_TRIAL_MIGRATION",release=NYANZ_RECORD_RELEASE_;
+ const p=d.properties,no=code=>({ok:false,code}),stateKey="P03L_RECORD_TRIAL_V2_STATE",checkpointKey="P03L_RECORD_TRIAL_V2_MIGRATION",release=NYANZ_RECORD_RELEASE_;
  if(d.mode!=="LIVE_PRIVATE"||p.get("P03L_INIT")!=="COMPLETE"||d.nativeOriginals!==true)return no("NOT_READY");
  const jobLock=LockService.getUserLock();if(!jobLock.tryLock(1000))return no("BUSY");
  try{
+  const profiler=liveRecordTrialProfile_(d);d=profiler.deps;
   const port=liveRecordTrialPort_(d,create),j=liveRecordJournal_(d,port),token="t".repeat(43),t=Math.floor(d.nowMs()/1000);
   const store=s=>{p.set(stateKey,JSON.stringify(s));return {ok:true,code:s.phase==="done"?"TRIAL_COMPLETE":"TRIAL_PROGRESS",data:s}};
   let state=JSON.parse(p.get(stateKey)||"null");
@@ -333,25 +348,35 @@ function liveRecordTrialStep_(d,{create=false}={}){
   port.withLock(()=>port.writeAuth({seq:0,challenges:[],members:[{userId:"fixture-admin",role:"admin",state:"active",displayName:"架空試験管理者"},{userId:"fixture-member",role:"member",state:"active",displayName:"架空試験利用者"}],sessions:[{tokenHash:d.hash(token),userId:"fixture-admin",last:t,expires:t+3600}]}));
   const server=recordOriented=>createP03gServer_({mode:"LIVE_PRIVATE",port,hash:d.hash,hashBytes:d.hashBytes,byteSize:d.byteSize,uuid:d.uuid,now:d.nowMs,authEnv:{hash:d.hash,equal:(a,b)=>a===b,derive:()=>"q".repeat(43),exchange:()=>{throw Error("TRIAL_ONLY")}},reuseParts:true,compact:true,deferMedia:true,cacheAuth:true,cacheHead:true,deltaViews:true,recordOriented,binaryTransfer:d.binaryTransfer,...p03gCapacityProfile_(p)});
   function send(s,action,payload={},extra={}){
-   const started=d.nowMs(),r=JSON.parse(s.handle(JSON.stringify({apiVersion:1,requestId:d.uuid(),action,auth:token,payload,...extra})));
-   if(!r.ok)throw Error("TRIAL_"+r.code);return {r,ms:d.nowMs()-started};
+   profiler.begin();const started=d.nowMs(),r=JSON.parse(s.handle(JSON.stringify({apiVersion:1,requestId:d.uuid(),action,auth:token,payload,...extra}))),io=profiler.end();
+   if(!r.ok)throw Error("TRIAL_"+r.code);return {r,ms:d.nowMs()-started,io};
   }
   if(!state){
    if(existing===null){const r=server(false).initializeFixtures();if(!r.ok)return r}
-   return store({release,phase:"legacy",measurements:{}});
+   return store({release,phase:"baseline",measurements:{},schemas:{},profiles:{}});
+  }
+  // v1 initialized a compact schema-5 snapshot. Establish the intended
+  // schema-7 baseline in a new isolated synthetic root before measuring.
+  if(state.phase==="baseline"){
+   const key="P03L_RECORD_TRIAL_V2_BASELINE_CHECKPOINT",started=d.nowMs(),r=j.repartitionStep({getCheckpoint:()=>JSON.parse(p.get(key)||"null"),setCheckpoint:x=>p.set(key,JSON.stringify(x)),clearCheckpoint:()=>p.remove(key),shouldYield:()=>d.nowMs()-started>=90000,maxWrites:8});
+   if(!r.ok)return r;
+   if(r.data.complete){if(liveRecordTrialSchema_(d,port)!==7)return no("TRIAL_SCHEMA_MISMATCH");state.phase="legacy"}
+   return store(state);
   }
   if(state.phase==="migrate"){
    const getCheckpoint=()=>JSON.parse(p.get(checkpointKey)||"null");
    const r=j.recordMigrationStep({getCheckpoint,setCheckpoint:x=>p.set(checkpointKey,JSON.stringify(x)),shouldYield:(()=>{const start=d.nowMs();return ()=>d.nowMs()-start>=90000})(),maxWrites:10,maxVerify:14});
    if(!r.ok&&r.code!=="ALREADY_INITIALIZED")return r;
    if(r.code==="ALREADY_INITIALIZED"||r.data?.complete){
-    const a=j.activateRecordGraph({getCheckpoint,rememberSource:h=>p.set("P03L_RECORD_TRIAL_LEGACY_HEAD",JSON.stringify(h))});if(!a.ok)return a;state.phase="record";
+    const a=j.activateRecordGraph({getCheckpoint,rememberSource:h=>p.set("P03L_RECORD_TRIAL_V2_LEGACY_HEAD",JSON.stringify(h))});if(!a.ok)return a;state.phase="record";
    }
    state.progress=r.data??null;return store(state);
   }
   if(!["legacy","record"].includes(state.phase))return no("INTEGRITY_ERROR");
   // Measure each request independently from a cold request cache.
-  const newer=state.phase==="record",s=server(newer),view=send(s,"view.load",{includeDrafts:true,historyMode:"paged"});
+  const newer=state.phase==="record",schema=liveRecordTrialSchema_(d,port);
+  if(schema!==(newer?8:7))return no("TRIAL_SCHEMA_MISMATCH");state.schemas[state.phase]=schema;
+  const s=server(newer),view=send(s,"view.load",{includeDrafts:true,historyMode:"paged"});
   const visits=view.r.data.shared.domain.shards.visit,visit=visits.find(x=>x.id==="visit-a")??visits[0];
   if(!visit||!visit.hospitalId||!visit.cats?.length)return no("TRIAL_FIXTURE_MISSING");
   const fields={date:visit.date.value,hospitalId:visit.hospitalId,doctorKind:visit.doctor?.kind??"none",doctorName:visit.doctor?.nameSnapshot??"",cats:visit.cats.map(c=>({catId:c.catId,weightGrams:c.weightGrams,regularCheck:c.regularCheck??null,body:{value:c.body,attachments:c.attachments}})),commonBody:"架空の性能試験 "+state.phase};
@@ -360,6 +385,7 @@ function liveRecordTrialStep_(d,{create=false}={}){
   const op=send(s,"operation.status",{operationId:"trial-update-"+state.phase});
   if(op.r.data.result.data.id!==visit.id||save.r.data.revision!==visit.revision+1||newer&&!save.r.viewDelta)return no("TRIAL_RESULT_MISMATCH");
   state.measurements[state.phase]={viewMs:view.ms,detailMs:detail.ms,updateMs:save.ms,operationMs:op.ms};
+  state.profiles[state.phase]={view:view.io,detail:detail.io,update:save.io,operation:op.io};
   state.phase=newer?"create":"migrate";
   // Keep the new-visit and attachment measurements in a separate invocation.
   if(newer)state.generation=save.r.viewDelta.generation;
@@ -369,22 +395,23 @@ function liveRecordTrialStep_(d,{create=false}={}){
 // Real Drive measurement for a new record, including a native original. Run
 // separately so a slow attachment cannot cause a partial trial to be repeated.
 function liveRecordTrialFinish_(d){
- const p=d.properties,stateKey="P03L_RECORD_TRIAL_STATE",state=JSON.parse(p.get(stateKey)||"null"),no=code=>({ok:false,code});
+ const p=d.properties,stateKey="P03L_RECORD_TRIAL_V2_STATE",state=JSON.parse(p.get(stateKey)||"null"),no=code=>({ok:false,code});
  if(!state||state.release!==NYANZ_RECORD_RELEASE_||!["create","attachment"].includes(state.phase))return no("NOT_READY");
  const jobLock=LockService.getUserLock();if(!jobLock.tryLock(1000))return no("BUSY");
  try{
+  const profiler=liveRecordTrialProfile_(d);d=profiler.deps;
   const port=liveRecordTrialPort_(d,false),token="t".repeat(43),t=Math.floor(d.nowMs()/1000);
   port.withLock(()=>port.writeAuth({seq:0,challenges:[],members:[{userId:"fixture-admin",role:"admin",state:"active",displayName:"架空試験管理者"},{userId:"fixture-member",role:"member",state:"active",displayName:"架空試験利用者"}],sessions:[{tokenHash:d.hash(token),userId:"fixture-admin",last:t,expires:t+3600}]}));
   const s=createP03gServer_({mode:"LIVE_PRIVATE",port,hash:d.hash,hashBytes:d.hashBytes,byteSize:d.byteSize,uuid:d.uuid,now:d.nowMs,authEnv:{hash:d.hash,equal:(a,b)=>a===b,derive:()=>"q".repeat(43),exchange:()=>{throw Error("TRIAL_ONLY")}},reuseParts:true,compact:true,deferMedia:true,cacheAuth:true,cacheHead:true,deltaViews:true,recordOriented:true,binaryTransfer:d.binaryTransfer,...p03gCapacityProfile_(p)});
   function send(action,payload={},extra={}){
-   const started=d.nowMs(),r=JSON.parse(s.handle(JSON.stringify({apiVersion:1,requestId:d.uuid(),action,auth:token,payload,...extra})));
-   if(!r.ok)throw Error("TRIAL_"+r.code);return {r,ms:d.nowMs()-started};
+   profiler.begin();const started=d.nowMs(),r=JSON.parse(s.handle(JSON.stringify({apiVersion:1,requestId:d.uuid(),action,auth:token,payload,...extra}))),io=profiler.end();
+   if(!r.ok)throw Error("TRIAL_"+r.code);return {r,ms:d.nowMs()-started,io};
   }
   const view=send("view.load",{includeDrafts:true,historyMode:"paged"}),v=view.r.data.shared.domain.shards.visit[0],fields={date:v.date.value,hospitalId:v.hospitalId,doctorKind:v.doctor?.kind??"none",doctorName:v.doctor?.nameSnapshot??"",cats:v.cats.map(c=>({catId:c.catId,weightGrams:c.weightGrams,regularCheck:c.regularCheck??null,body:"架空試験"})),commonBody:"架空試験"};
   if(state.phase==="create"){
    const z=send("record.create",{operationId:"trial-new-visit",type:"visit",fields},{includeView:true,historyMode:"paged",deltaBase:view.r.data.generation});
    if(!z.r.viewDelta||z.r.data.revision!==1)return no("TRIAL_RESULT_MISMATCH");
-   state.measurements.record.createMs=z.ms;state.phase="attachment";p.set(stateKey,JSON.stringify(state));return {ok:true,code:"TRIAL_PROGRESS",data:state};
+   state.measurements.record.createMs=z.ms;state.profiles.record.create=z.io;state.phase="attachment";p.set(stateKey,JSON.stringify(state));return {ok:true,code:"TRIAL_PROGRESS",data:state};
   }
   // A tiny valid JPEG-like fixture exercises actual native media and journal
   // reference publication, not upload time of a real user's large file.
@@ -395,8 +422,10 @@ function liveRecordTrialFinish_(d){
   const verified=send("media.readNative",{id:media.id});
   if(verified.r.data.sha256!==d.hashBytes(bytes))return no("TRIAL_RESULT_MISMATCH");
   state.measurements.record.uploadMs=upload.ms;state.measurements.record.attachmentSaveMs=note.ms;state.measurements.record.attachmentReadMs=verified.ms;
+  state.profiles.record.upload=upload.io;state.profiles.record.attachmentSave=note.io;state.profiles.record.attachmentRead=verified.io;
   state.phase="done";state.performanceTargetMs=5000;
-  state.meetsTarget=state.measurements.record.updateMs<=5000&&state.measurements.record.createMs<=5000;
+  state.regressions=Object.keys(state.measurements.legacy).filter(k=>state.measurements.record[k]>state.measurements.legacy[k]);
+  state.meetsTarget=state.schemas.legacy===7&&state.schemas.record===8&&state.measurements.record.updateMs<=5000&&state.measurements.record.createMs<=5000&&state.regressions.length===0;
   state.functionalPassed=true;state.finishedAt=d.nowMs();
   p.set(stateKey,JSON.stringify(state));
   return {ok:true,code:"TRIAL_COMPLETE",data:state};
@@ -409,11 +438,11 @@ function tickNyanzRecordTrial(){
 }
 function startNyanzRecordTrial(){
  const d=p03gLiveDeps_();
- const r=d.properties.get("P03L_RECORD_TRIAL_ROOT_ID")?liveRecordTrialResume_(d):liveRecordTrialStep_(d,{create:true});
+ const r=d.properties.get("P03L_RECORD_TRIAL_V2_ROOT_ID")?liveRecordTrialResume_(d):liveRecordTrialStep_(d,{create:true});
  if((r.ok&&r.code!=="TRIAL_COMPLETE"||r.code==="BUSY")&&!ScriptApp.getProjectTriggers().some(t=>t.getHandlerFunction()==="tickNyanzRecordTrial"))ScriptApp.newTrigger("tickNyanzRecordTrial").timeBased().everyMinutes(1).create();
  console.log(JSON.stringify(r));return r;
 }
-function showNyanzRecordTrial(){const r=JSON.parse(p03gLiveDeps_().properties.get("P03L_RECORD_TRIAL_STATE")||"null");console.log(JSON.stringify(r));return r}
+function showNyanzRecordTrial(){const r=JSON.parse(p03gLiveDeps_().properties.get("P03L_RECORD_TRIAL_V2_STATE")||"null");console.log(JSON.stringify(r));return r}
 
 // The real migration is never started by the trial or HTTP API.
 // Require the same verified portable archive generation AND disabled HTTP.
@@ -421,8 +450,8 @@ function liveRecordMigration_(d,activate=false){
  const p=d.properties,no=code=>({ok:false,code}),key="P03L_RECORD_MIGRATION_CHECKPOINT",oldKey="P03L_RECORD_MIGRATION_OLD_HEAD";
  try{
   if(d.mode!=="LIVE_PRIVATE"||p.get("P03L_INIT")!=="COMPLETE"||p.get("P03L_HTTP_ENABLE")!=="0")return no("HTTP_MUST_BE_DISABLED");
-  const trial=JSON.parse(p.get("P03L_RECORD_TRIAL_STATE")||"null");
-  if(trial?.release!==NYANZ_RECORD_RELEASE_||!trial.functionalPassed||!trial.meetsTarget)return no("TRIAL_NOT_PASSED");
+  const trial=JSON.parse(p.get("P03L_RECORD_TRIAL_V2_STATE")||"null");
+  if(trial?.release!==NYANZ_RECORD_RELEASE_||trial.schemas?.legacy!==7||trial.schemas?.record!==8||!trial.functionalPassed||!trial.meetsTarget)return no("TRIAL_NOT_PASSED");
   const {service,archiveId,sourceId}=livePortableService_(d,{restore:true});
   if(sourceId!==d.rootId)return no("BACKUP_SOURCE_CHANGED");
   const plan=service.openReadPort().plan,port=createDrivePort({...d,fastGuard:true,reuseCreatedMeta:true});
@@ -462,11 +491,11 @@ function activateNyanzRecordMigration(){const r=liveRecordMigration_(p03gLiveDep
 // isolated trial root. A local port lock avoids contention with live HTTP,
 // notification and backup jobs. Never pass this port to production code.
 function liveRecordTrialResume_(d){
- const p=d.properties,root=p.get("P03L_RECORD_TRIAL_ROOT_ID");
+ const p=d.properties,root=p.get("P03L_RECORD_TRIAL_V2_ROOT_ID");
  if(!root||root===d.rootId)return {ok:false,code:"UNSAFE_ROOT"};
  let held=false;
  const isolated={...d,lock:{tryLock(){if(held)return false;held=true;return true},releaseLock(){held=false}}};
- const phase=JSON.parse(p.get("P03L_RECORD_TRIAL_STATE")||"null")?.phase;
+ const phase=JSON.parse(p.get("P03L_RECORD_TRIAL_V2_STATE")||"null")?.phase;
  const r=["create","attachment"].includes(phase)?liveRecordTrialFinish_(isolated):liveRecordTrialStep_(isolated);
  return r.code==="TRIAL_BUSY"?{...r,code:"BUSY"}:r;
 }
