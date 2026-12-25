@@ -86,7 +86,7 @@ function createConnectedMedia({run,previewRun=run,makeThumbnail=resizeImage,uuid
   const e=epoch,m=known.get(id);if(!m||(!m.mime.startsWith("image/")&&m.mime!=="application/pdf"&&!m.mime.startsWith("video/")))return no("MEDIA_TYPE");
   let prior=thumbnailUrl(id);
   if(!prior&&!thumbAttempted.has(id)&&sharedThumbs&&published.has(id)){
-   const remote=await sharedPreview(id,false);if(remote.ok)return remote;if(e!==epoch)return no("CANCELLED");if(remote.code!=="THUMBNAIL_NOT_FOUND"&&remote.code!=="BUSY"&&remote.code!=="CANCELLED")thumbAttempted.add(id);
+   const remote=await sharedPreview(id,false);if(remote.ok)return remote;if(e!==epoch)return no("CANCELLED");if(["BUSY","CANCELLED"].includes(remote.code)&&!explicit&&!cache.has(id))return remote;if(remote.code!=="THUMBNAIL_NOT_FOUND"&&remote.code!=="BUSY"&&remote.code!=="CANCELLED")thumbAttempted.add(id);
   }
   if(!prior){
    if(!m.mime.startsWith("image/"))return no("THUMBNAIL_NOT_FOUND");
