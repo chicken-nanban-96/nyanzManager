@@ -97,3 +97,35 @@ assert.equal(reconstructed.data.snapshot.domain.shards.visit.at(-1).revision,2);
 const inv=j().portableInventory();assert.ok(inv.ok,inv.code);assert.ok(inv.data.entries.some(e=>e.kind==="original"));
 assert.ok(inv.data.entries.every(e=>src.files.has(e.ref.key)));
 console.log("Record-oriented journal: schema 8 opt-in, existing authenticated API, replay/conflicts, private draft/media, full history and independent backup/restore passed.");
+
+
+// General business-compatible writes still use the existing validators and
+// complete projection/pack path, but related row values share one immutable
+// blob. Exercise both create and update, history/replay and fallback.
+{
+ const noteFields={title:"架空メモの保存I/O",scope:{mode:"selected",catIds:["cat-a"]},hospitalId:null,folderId:null,tagIds:[],body:"本文"};
+ const examFields={catId:"cat-a",hospitalId:"hospital-a",examinationTypeId:s.medical.records.examinationType[0].id,date:"2026-12-25",title:"架空検査の保存I/O",body:"検査本文"};
+ for(const [type,fields] of [["note",noteFields],["examination",examFields]]){
+  let item=null;
+  for(const mode of ["create","update"]){
+   const operationId="pack-"+type+"-"+mode,params=mode==="create"?{operationId,type,fields}:{operationId,target:{type,id:item.id},expectedRevision:item.revision,fields:{...fields,body:"変更した本文"}};
+   const actor=mode==="create"?admin:member,actorId=mode==="create"?"fixture-admin":"fixture-member";
+   const current=j().readCurrent({metadataOnly:true}).data,existingKeys=new Set(src.files.keys());
+   src.reset();const result=send("record."+mode,params,actor,{includeView:true,historyMode:"paged",deltaBase:current.generation}),io=src.metrics();
+   assert.ok(result.ok,result.code);item=result.data;
+   const packs=[...src.files].filter(([k,v])=>!existingKeys.has(k)&&typeof v==="string").map(([k,v])=>[k,JSON.parse(v)]).filter(([k,v])=>v.kind==="visit-tx-v1"&&v.record?.id===item.id);
+   assert.equal(packs.length,1,"expected one co-located record/operation blob");
+   const [packKey,pack]=packs[0];assert.deepEqual(pack.record,item);assert.deepEqual(pack.history.after,item);assert.equal(pack.history.actor,actorId);
+   assert.deepEqual(pack.operation.result.data??pack.operation.result.item,item);
+   assert.deepEqual(j().readRecordCurrent(type,item.id).data.item,item);
+   const history=send("record.historyPage",{target:{type,id:item.id},offset:0,limit:30,generation:null},actor);
+   assert.ok(history.ok,history.code);assert.deepEqual(history.data.items[0],pack.history);
+   assert.equal(send("record."+mode,params,actor).data.id,item.id);
+   assert.equal(send("operation.status",{operationId},actor).data.result.data.id,item.id);
+   assert.equal(send("operation.status",{operationId},actor===admin?member:admin).code,"NOT_FOUND");
+   const inv=j().portableInventory();assert.ok(inv.ok,inv.code);assert.equal(inv.data.entries.filter(e=>e.ref.key===packKey).length,1);
+   assert.ok(j().readCurrent({metadataOnly:true}).ok);
+   console.log("Co-located "+type+" "+mode+" I/O: "+JSON.stringify(io));
+  }
+ }
+}

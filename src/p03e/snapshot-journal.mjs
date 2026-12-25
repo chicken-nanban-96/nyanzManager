@@ -360,13 +360,46 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
    const oldPlan=graphPlan(old.snapshot),dirty=new Map(),pm=prior.manifest;
    function editBucket(k){if(!dirty.has(k))dirty.set(k,Object.assign(Object.create(null),graphBucket(pm,k,prior.buckets)));return dirty.get(k)}
    for(const k of overlayIndex(pm).byBucket.keys())editBucket(k);
+   const changes=[];
    for(const key of new Set([...oldPlan.rows.keys(),...plan.rows.keys()])){
     const existed=oldPlan.rows.has(key),exists=plan.rows.has(key),before=oldPlan.rows.get(key),after=plan.rows.get(key);
     if(existed&&exists&&same(before,after))continue;
     const rows=editBucket(bucketOf(key)),d=rows[key];
     if(existed){if(!d||d.sha256!==hash(JSON.stringify(before))||!same(graphValue(d),before))throw Error("INTEGRITY_ERROR")}
     else if(d)throw Error("INTEGRITY_ERROR");
-    if(exists)rows[key]=putGraphValue(after,d??null);else delete rows[key];
+    changes.push({key,rows,d,existed,exists,before,after});
+   }
+   // The normal business model has already validated all fields and relations.
+   // For a simple note/examination write, co-locate only its changed record,
+   // appended history, new replay receipt and optional notification state.
+   // Reuse the existing immutable transaction envelope and field descriptors
+   // (historical name visit-tx-v1). No change to schema 8 or visit overlays.
+   // Other edits, multi-record actions, conflicts and oversized payloads
+   // keep the existing per-row path. Verify all previous descriptors first.
+   const bundled=new Map(),business=changes.filter(x=>!x.key.startsWith("legacyArchive/"));
+   if(business.length===1&&changes.every(x=>x.exists)){
+    const x=business[0],item=x.after,group=item?.type==="note"?"notes":item?.type==="examination"?"medical":null;
+    if(group&&x.key===graphKey(item.type,item.id)&&!item.deletedAt&&item.revision===(x.before?.revision??0)+1&&s[group].history.length===old.snapshot[group].history.length+1){
+     const hk=archiveKey([group,"history",old.snapshot[group].history.length]),nk=archiveKey(["notifications"]);
+     const newOps=Object.keys(s[group].ops).filter(k=>!Object.hasOwn(old.snapshot[group].ops,k));
+     if(newOps.length===1){
+      const opId=newOps[0],okey=archiveKey([group,"ops",opId]),h=changes.find(y=>y.key===hk),op=changes.find(y=>y.key===okey),n=changes.find(y=>y.key===nk);
+      if(h&&!h.existed&&op&&!op.existed&&changes.length===(n?4:3)){
+       let signature=null;try{signature=JSON.parse(op.after.signature)}catch{}
+       const req=signature?.request,event=h.after,result=op.after.result;
+       if(actors.includes(signature?.actor)&&req?.type===item.type&&req.operationId===opId&&req.id===(x.before?.id??null)&&req.revision===(x.before?.revision??0)&&result?.ok===true&&same(result.item??result.data,item)&&event?.type===item.type&&event.recordId===item.id&&event.actor===signature.actor&&same(event.before,x.before??null)&&same(event.after,item)){
+        const tx={kind:"visit-tx-v1",record:item,history:event,operation:op.after,notifications:n?n.after:null};
+        if(byteSize(JSON.stringify(tx))<=maxBytes){
+         const ref=put(tx);
+         for(const [key,field] of [[x.key,"record"],[hk,"history"],[okey,"operation"],...(n?[[nk,"notifications"]]:[])])bundled.set(key,{sha256:hash(JSON.stringify(tx[field])),txRef:ref,field});
+        }
+       }
+      }
+     }
+    }
+   }
+   for(const {key,rows,d,exists,after} of changes){
+    if(exists)rows[key]=bundled.get(key)??putGraphValue(after,d??null);else delete rows[key];
    }
    for(const [k,rows] of dirty){if(Object.keys(rows).length)rowBuckets[k]=putSegments(rows,pm.rowBuckets[k]??null,true);else delete rowBuckets[k]}
    const before=historyIndexes(old.snapshot),after=historyIndexes(s),canonical=v=>JSON.stringify(Object.entries(v??{}).sort((a,b)=>a[0].localeCompare(b[0])));
