@@ -46,6 +46,10 @@ try{
  const debug="http://127.0.0.1:"+ports;
  const a=await tab(debug);
  await test("実Chrome・モバイル幅で接続起動",async()=>{await a.role("admin");assert.equal(await a.evaluate("document.querySelectorAll('.catcard').length"),3);assert.equal(await a.evaluate("document.documentElement.scrollWidth<=window.innerWidth"),true)});
+ await test("処理中表示の認証・読込・保存・添付の切替",async()=>{
+  const labels=await a.evaluate("(()=>{const b=document.body,el=document.getElementById('nyanz-activity'),keys=['appBusy','appPhase','authBusy','mediaBusy'],before=Object.fromEntries(keys.map(k=>[k,b.dataset[k]]));try{b.dataset.appBusy='true';const visible=()=>Array.from(el.querySelectorAll('.activity-copy>span')).filter(x=>getComputedStyle(x).display!=='none').map(x=>x.textContent).join('');b.dataset.appPhase='loading';const load=visible();b.dataset.appPhase='saving';const save=visible();b.dataset.authBusy='true';const auth=visible();b.dataset.mediaBusy='true';const media=visible();return [load,save,auth,media]}finally{for(const k of keys){if(before[k]===undefined)delete b.dataset[k];else b.dataset[k]=before[k]}}})()");
+  assert.deepEqual(labels,["読み込み中","保存中","認証中","添付処理中"]);
+ });
  const title="架空ブラウザ試験メモ",body="下書きから本文を復元";
  await test("実DOMのメモ入力・下書きなし・明示保存",async()=>{await a.click('[data-action="go"][data-value="add"]');await a.click('[data-action="new"][data-value="note"]');await a.set('#edit-form [name="title"]',title);await a.set('[data-rich="body"] textarea',body);assert.equal(await a.evaluate("document.querySelectorAll('[data-action=persistDraft]').length"),0);assert.equal(await a.evaluate("document.querySelector('#nav').hidden"),false);await a.click('#edit-form button[type=submit]');await a.ready("!document.querySelector('#edit-form')&&document.querySelector('#view').textContent.includes("+JSON.stringify(title)+")")});
  const b=await tab(debug);await b.role("member");
