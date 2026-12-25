@@ -2445,8 +2445,8 @@ function nqEnv_(s){
  const cfg={mode:"SYNTHETIC_ONLY",hash:d.hash,hashBytes:d.hashBytes,byteSize:d.byteSize,detectMedia:p03fDetectMedia_,backend:port,store},j=nyanzNativeJournal_.createNativeFirestoreJournal(cfg);
  const token=d.sessionHash("native-"+s.run),member=d.sessionHash("native-member-"+s.run);
  function auth(){const at=Math.floor(Date.now()/1000);port.withLock(()=>port.writeAuth({seq:0,challenges:[],members:[{userId:"fixture-admin",role:"admin",state:"active",displayName:"架空管理者"},{userId:"fixture-member",role:"member",state:"active",displayName:"架空利用者"}],sessions:[{tokenHash:d.sessionHash(token),userId:"fixture-admin",last:at,expires:at+28800},{tokenHash:d.sessionHash(member),userId:"fixture-member",last:at,expires:at+28800}]}))}
- function call(action,payload={},extra={}){const server=createP03fServer_({...cfg,port,deferMedia:true,cacheAuth:true,deltaViews:true,uuid:d.uuid,now:()=>Date.now(),journalFactory:opt=>nyanzNativeJournal_.createNativeFirestoreJournal({...opt,store}),authEnv:{hash:d.sessionHash,equal:(a,b)=>a===b,derive:()=>{throw Error("TEST_ONLY")},exchange:()=>{throw Error("TEST_ONLY")}}});return JSON.parse(server.handle(JSON.stringify({apiVersion:1,requestId:d.uuid(),action,auth:token,payload,...extra})))}
- return {j,store,call,auth,metrics}
+ function call(action,payload={},extra={},asMember=false){const server=createP03fServer_({...cfg,port,binaryTransfer:{encode:b=>Utilities.base64Encode(Array.from(b,v=>v>127?v-256:v)),decode:s=>Uint8Array.from(Utilities.base64Decode(s),v=>v&255)},deferMedia:true,cacheAuth:true,deltaViews:true,uuid:d.uuid,now:()=>Date.now(),journalFactory:opt=>nyanzNativeJournal_.createNativeFirestoreJournal({...opt,store}),authEnv:{hash:d.sessionHash,equal:(a,b)=>a===b,derive:()=>{throw Error("TEST_ONLY")},exchange:()=>{throw Error("TEST_ONLY")}}});return JSON.parse(server.handle(JSON.stringify({apiVersion:1,requestId:d.uuid(),action,auth:asMember?member:token,payload,...extra})))}
+ return {j,store,call,auth,metrics,hashBytes:d.hashBytes}
 }
 function nqFixture_(){let i=0;const s=nyanzCandidateData_({uuid:()=>"fixture-"+ ++i,now:()=>"2026-12-25T00:00:00Z"}).snapshot(),rows=s.domain.shards.visit,v=rows[0];for(let n=rows.length;n<NATIVE_QUICK_COUNT_;n++)rows.push({...JSON.parse(JSON.stringify(v)),id:"native-visit-"+n});return s}
 function nqOk_(r){nqAssert_(r&&r.ok,r?.code||"QUICK_FAILED");return r.data}
@@ -2471,3 +2471,42 @@ function tickNyanzNativeQuick(){
  if(s.phase==="done")nqStop_(["tickNyanzNativeQuick"]);return nqReport_(s)
  }catch(e){if(!s){nqStop_(["tickNyanzNativeQuick"]);return {ok:false,code:"NOT_READY"}};s.error=/^[A-Z0-9_]{1,80}$/.test(e?.message||"")?e.message:"QUICK_RUNTIME_ERROR";nqSave_(s);nqStop_(["tickNyanzNativeQuick"]);return nqReport_(s)}finally{lock.releaseLock()}
 }
+
+/* Separate attachment trial in the completed V3 synthetic namespace. */
+const NATIVE_MEDIA_KEY_="NYANZ_NATIVE_MEDIA_V1";
+function nmRead_(){return JSON.parse(nqProps_().getProperty(NATIVE_MEDIA_KEY_)||"null")}
+function nmSave_(s){const raw=JSON.stringify(s);nqAssert_(raw.length<8000,"STATE_LIMIT");nqProps_().setProperty(NATIVE_MEDIA_KEY_,raw)}
+function nmReport_(s){const r=s?{ok:!s.error,phase:s.phase,complete:s.phase==="done",count:1000,error:s.error??null,measurements:s.measurements,apiCalls:s.apiCalls,checks:s.checks,thumbnail:s.thumbnail}: {ok:false,code:"INIT_FIRST"};console.log(JSON.stringify(r));return r}
+function statusNyanzNativeMedia(){return nmReport_(nmRead_())}
+function stopNyanzNativeMedia(){nqGuard_();nqStop_(["tickNyanzNativeMedia"]);return statusNyanzNativeMedia()}
+function nmBase_(){const q=nqRead_();nqAssert_(q?.phase==="done"&&q.project===nqGuard_()&&q.root&&q.visitId&&Number.isSafeInteger(q.generation),"COMPLETE_1000_FIRST");return q}
+function startNyanzNativeMedia(){return nmStart_([1048576,5242880])}
+function nmStart_(sizes){const q=nmBase_(),lock=LockService.getUserLock();if(!lock.tryLock(1000))return {ok:false,code:"BUSY"};try{let s=nmRead_();if(!s){s={run:q.run,sizes,phase:"upload1",generation:q.generation,measurements:{},apiCalls:{},checks:{},thumbnail:{},error:null};nmSave_(s)}nqAssert_(s.run===q.run,"RUN_CHANGED");if(s.phase==="done"){nqStop_(["tickNyanzNativeMedia"]);return nmReport_(s)}s.error=null;nmSave_(s);const rows=ScriptApp.getProjectTriggers().filter(t=>t.getHandlerFunction()==="tickNyanzNativeMedia");for(const t of rows.slice(1))ScriptApp.deleteTrigger(t);if(!rows.length)ScriptApp.newTrigger("tickNyanzNativeMedia").timeBased().everyMinutes(1).create()}finally{lock.releaseLock()}return tickNyanzNativeMedia()}
+function nmPdf_(size){
+ let p="%PDF-1.4\n",offsets=[0];const stream="BT /F1 12 Tf 20 40 Td (Synthetic Nyanz PDF) Tj ET\n",objects=["<< /Type /Catalog /Pages 2 0 R >>","<< /Type /Pages /Kids [3 0 R] /Count 1 >>","<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>","<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>","<< /Length "+stream.length+" >>\nstream\n"+stream+"endstream"];
+ objects.forEach((v,i)=>{offsets.push(p.length);p+=(i+1)+" 0 obj\n"+v+"\nendobj\n"});
+ const tail=x=>"xref\n0 6\n0000000000 65535 f \n"+offsets.slice(1).map(n=>String(n).padStart(10,"0")+" 00000 n \n").join("")+"trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n"+x+"\n%%EOF\n";
+ let pad=size-p.length-tail(size).length;for(let i=0;i<3;i++)pad=size-p.length-tail(p.length+pad).length;
+ nqAssert_(pad>=2,"PDF_SIZE");p+="%"+("x".repeat(78)+"\n%").repeat(Math.floor((pad-2)/80))+"x".repeat((pad-2)%80)+"\n";p+=tail(p.length);nqAssert_(p.length===size,"PDF_SIZE");return Uint8Array.from(Utilities.newBlob(p).getBytes(),v=>v&255)
+}
+function nmPacket_(id){return {value:{editorSchemaVersion:1,doc:{type:"doc",content:[{type:"paragraph",content:[{type:"attachment",attrs:{useId:"fixture-media-use"}}]}]}},attachments:[{id:"fixture-media-use",attachmentId:id,placement:"inline",displayMode:"card",previewSize:"medium"}]}}
+function nmOne_(s,q,e){
+ const phase=s.phase,advance=p=>{s.checks[phase]=true;s.phase=p},extra=()=>({includeView:true,historyMode:"paged",deltaBase:s.generation,compactDelta:true});
+ function measure(fn,allowMissing=false){const before={...e.metrics},at=Date.now(),response=fn();s.measurements[phase]=Date.now()-at;s.apiCalls[phase]=Object.fromEntries(Object.keys(before).map(k=>[k,e.metrics[k]-before[k]]));const gen=response.viewDelta?.generation??response.view?.generation;if(Number.isSafeInteger(gen))s.generation=gen;if(allowMissing&&["THUMBNAIL_NOT_FOUND","NOT_IMPLEMENTED","THUMBNAIL_UNAVAILABLE"].includes(response.code))return response;return nqOk_(response)}
+ function mutate(action,payload){const operationId="nm-"+phase;if(s.inFlight===operationId){const prior=e.call("operation.status",{operationId});if(prior.ok){nqAssert_(prior.data.result.ok,"REPLAY_FAILED");s.measurements[phase]=null;s.generation=prior.data.generation;s.inFlight=null;return prior.data.result.data??prior.data.result.item}nqAssert_(prior.code==="NOT_FOUND",prior.code)}else{s.inFlight=operationId;nmSave_(s)}const result=measure(()=>e.call(action,{operationId,...payload},extra()));s.inFlight=null;return result}
+ function upload(index){const bytes=nmPdf_(s.sizes[index]),sha256=e.hashBytes(bytes),base64=Utilities.base64Encode(Array.from(bytes,v=>v>127?v-256:v)),id="nm-pdf-"+(index+1);const data=measure(()=>e.call("media.upload",{uploadId:id,name:id+".pdf",mime:"application/pdf",size:bytes.length,sha256,base64}));nqAssert_(data.size===bytes.length,"UPLOAD_SIZE");s["id"+(index+1)]=data.id;s["sha"+(index+1)]=sha256}
+ function read(index){const id=s["id"+(index+1)],r=measure(()=>e.call("media.readNative",{id},{},true)),bytes=Uint8Array.from(Utilities.base64Decode(r.base64),v=>v&255);nqAssert_(bytes.length===s.sizes[index]&&r.sha256===s["sha"+(index+1)]&&e.hashBytes(bytes)===r.sha256,"ORIGINAL_MISMATCH")}
+ function thumb(index){const r=measure(()=>e.call("media.thumbnail.get",{id:s["id"+(index+1)]},{},true),true);s.thumbnail[phase]=r.code??(r.hex?"AVAILABLE":"UNKNOWN");if(r.hex)nqAssert_(r.hex.length>0,"THUMBNAIL_EMPTY")}
+ if(phase==="upload1"){upload(0);advance("noteCreate");return}
+ if(phase==="noteCreate"){const n=mutate("record.create",{type:"note",fields:{...nqNote_("架空PDF添付試験"),body:nmPacket_(s.id1)}});nqAssert_(n.attachments.some(x=>x.attachmentId===s.id1),"ATTACHMENT_MISSING");s.noteId=n.id;s.noteRevision=n.revision;advance("read1");return}
+ if(phase==="read1"){read(0);advance("thumb1");return}
+ if(phase==="thumb1"){thumb(0);advance("upload5");return}
+ if(phase==="upload5"){upload(1);advance("noteReplace");return}
+ if(phase==="noteReplace"){const n=mutate("record.update",{target:{type:"note",id:s.noteId},expectedRevision:s.noteRevision,fields:{...nqNote_("架空PDF添付差替"),body:nmPacket_(s.id2)}});nqAssert_(n.attachments.length===1&&n.attachments[0].attachmentId===s.id2,"ATTACHMENT_MISSING");advance("read5");return}
+ if(phase==="read5"){read(1);advance("thumb5");return}
+ if(phase==="thumb5"){thumb(1);advance("historyOriginal");return}
+ if(phase==="historyOriginal"){read(0);advance("visitAttach");return}
+ if(phase==="visitAttach"){const v=nqOk_(e.call("record.get",{target:{type:"visit",id:q.visitId}})).item;if(!s.visitRevision){s.visitRevision=v.revision;nmSave_(s)}const fields={date:v.date.value,hospitalId:v.hospitalId,doctorKind:v.doctor.kind,doctorName:v.doctor.nameSnapshot??"",cats:v.cats.map(c=>({catId:c.catId,weightGrams:c.weightGrams,body:{value:c.body,attachments:c.attachments},regularCheck:c.regularCheck??null})),commonBody:nmPacket_(s.id2)};const z=mutate("record.update",{target:{type:"visit",id:q.visitId},expectedRevision:s.visitRevision,fields});nqAssert_(z.commonAttachments?.some(x=>x.attachmentId===s.id2),"ATTACHMENT_MISSING");advance("done");return}
+ throw Error("INVALID_PHASE")
+}
+function tickNyanzNativeMedia(){const q=nmBase_(),lock=LockService.getUserLock();if(!lock.tryLock(1000))return {ok:false,code:"BUSY"};let s;try{s=nmRead_();nqAssert_(s&&s.run===q.run,"NOT_READY");if(s.error||s.phase==="done"){nqStop_(["tickNyanzNativeMedia"]);return nmReport_(s)}const e=nqEnv_(q);e.auth();const at=Date.now();while(s.phase!=="done"&&Date.now()-at<50000){nmOne_(s,q,e);nmSave_(s)}if(s.phase==="done")nqStop_(["tickNyanzNativeMedia"]);return nmReport_(s)}catch(e){nqStop_(["tickNyanzNativeMedia"]);if(!s)return {ok:false,code:"NOT_READY"};s.error=/^[A-Z0-9_]{1,80}$/.test(e?.message||"")?e.message:"MEDIA_RUNTIME_ERROR";nmSave_(s);return nmReport_(s)}finally{lock.releaseLock()}}
