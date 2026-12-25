@@ -351,3 +351,28 @@ body[data-theme=dark] .calendar :is(.saturday .day-number,.weekday.saturday){col
 .backup-progress-label{display:flex;align-items:baseline;justify-content:space-between;gap:6px;flex-wrap:wrap}
 .backup-progress progress{display:block;width:100%;height:10px;margin:10px 0;accent-color:var(--accent)}
 .backup-progress>small{display:block;line-height:1.5}
+
+/* Shared detail actions and membership status: preserve the existing
+   appearance settings and allow narrow screens to wrap action groups. */
+.benefit-heading{display:flex;align-items:baseline;justify-content:space-between;gap:4px 12px;flex-wrap:wrap}
+.benefit-heading>strong{min-width:0;overflow-wrap:anywhere}
+.benefit-count{color:var(--muted);font-size:.9em;white-space:nowrap}
+.benefit-count b{color:var(--ink);font-size:1.12em;font-variant-numeric:tabular-nums}
+.benefit-used{margin:4px 0 8px}
+.benefit-use-info{display:flex;gap:8px 24px;flex-wrap:wrap}
+.benefit-use-info p{margin:2px 0 8px;min-width:0}
+#view fieldset{min-width:0;max-width:100%}
+#view :is(input[type=date],input[type=time],select,textarea){min-width:0;max-width:100%}
+#view .section-head>h2,#view .section-head>strong{min-width:0;overflow-wrap:anywhere}
+#view .calendar .day[aria-current=date] .day-number{color:var(--card)}
+@media(max-width:360px){
+ .heading,.section-head{flex-wrap:wrap;gap:5px 8px}
+ .heading h1{max-width:100%;margin:8px 0}
+ .heading>.actions,.section-head>.actions{margin-left:auto}
+ .heading>button,.section-head>button{margin-left:auto;max-width:100%;white-space:normal}
+ .calendar-month-nav{margin-left:auto}
+ #edit-form>fieldset:not(.plain-editor){padding:8px}
+ .section{padding:10px}
+ .feature-button{padding:7px 8px;gap:6px}
+ .cat-checks .check{max-width:100%}
+}

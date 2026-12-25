@@ -38,7 +38,8 @@ async function tab(debug){
  const click=async selector=>{const q=JSON.stringify(selector);await ready("!!document.querySelector("+q+")&&!document.querySelector("+q+").closest('[inert]')&&!document.querySelector("+q+").disabled");await evaluate("document.querySelector("+q+").click(); true")};
  const set=async(selector,value)=>{const q=JSON.stringify(selector);await ready("!!document.querySelector("+q+")");await evaluate("(()=>{const e=document.querySelector("+q+");e.value="+JSON.stringify(value)+";e.dispatchEvent(new Event('input',{bubbles:true}));return true})()")};
  const role=async r=>{await ready("document.readyState==='complete'");await click("#fixture-"+r);try{await ready("!!document.querySelector('.shell-title') && !document.querySelector('#view').inert")}catch(e){throw Error(e.message+" / "+await evaluate("document.querySelector('#notice')?.textContent+' / '+document.querySelector('#view')?.textContent.slice(0,150)")+" / "+errors.join(";"))}};
- return {evaluate,ready,click,set,role,errors};
+ const resize=(width,height=844)=>cmd("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:true});
+ return {evaluate,ready,click,set,role,resize,errors};
 }
 const test=async(name,fn)=>{await fn();rows.push({name,ok:true});console.log("PASS "+name)};
 try{
@@ -62,6 +63,26 @@ try{
   assert.equal(await a.evaluate("document.querySelector('.calendar .day').dataset.value"),before);
   assert.equal(await a.evaluate("document.querySelector('.calendar').scrollWidth<=document.querySelector('.calendar').clientWidth+1"),true);
   await a.click('#nav [data-value="home"]');
+ });
+ await test("猫プロフィールのお気に入りを登録・一覧に反映・解除",async()=>{
+  const target=await a.evaluate("document.querySelector('.catcard').dataset.value");
+  await a.click('.catcard[data-value="'+target+'"]');
+  await a.ready("!!document.querySelector('.favorite-action')");
+  await a.click('.favorite-action');await a.ready("document.querySelector('.favorite-action').getAttribute('aria-pressed')==='true'");
+  await a.click('#nav [data-value=home]');await a.ready("!!document.querySelector('.catcard[data-value="+JSON.stringify(target)+"] .record-favorite-mark')");
+  await a.click('.catcard[data-value="'+target+'"]');await a.click('.favorite-action');await a.ready("document.querySelector('.favorite-action').getAttribute('aria-pressed')==='false'");
+  await a.click('#nav [data-value=home]');assert.equal(await a.evaluate("!!document.querySelector('.catcard[data-value="+JSON.stringify(target)+"] .record-favorite-mark')"),false);
+ });
+ await test("320px・390px・430pxで共通ヘッダーと主要画面の横幅確認",async()=>{
+  const check=async()=>{const v=await a.evaluate("(()=>{const main=document.querySelector('main'),head=document.querySelector('#header'),nav=document.querySelector('#nav');return {width:innerWidth,main:main.scrollWidth,header:head.scrollWidth,headerWidth:head.clientWidth,nav:nav.scrollWidth,navWidth:nav.clientWidth}})()");assert.ok(v.main<=v.width+1&&v.header<=v.headerWidth+1&&v.nav<=v.navWidth+1,JSON.stringify(v));};
+  for(const width of [320,390,430]){
+   await a.resize(width);await a.click('#nav [data-value=home]');await check();
+   await a.click('#nav [data-value=calendar]');await check();
+   await a.click('#nav [data-value=menu]');await a.click('[data-action=go][data-value=membership]');await check();
+   await a.click('#nav [data-value=add]');await a.click('[data-action=new][data-value=note]');await check();
+   await a.click('[data-action=back]');
+  }
+  await a.resize(390);await a.click('#nav [data-value=home]');
  });
  const title="架空ブラウザ試験メモ",body="下書きから本文を復元";
  await test("実DOMのメモ入力・下書きなし・明示保存",async()=>{await a.click('[data-action="go"][data-value="add"]');await a.click('[data-action="new"][data-value="note"]');await a.set('#edit-form [name="title"]',title);await a.set('[data-rich="body"] textarea',body);assert.equal(await a.evaluate("document.querySelectorAll('[data-action=persistDraft]').length"),0);assert.equal(await a.evaluate("document.querySelector('#nav').hidden"),false);await a.click('#edit-form button[type=submit]');await a.ready("!document.querySelector('#edit-form')&&document.querySelector('#view').textContent.includes("+JSON.stringify(title)+")")});
@@ -299,6 +320,30 @@ try{
   assert.deepEqual((await get(ids[1])).item,untouched.item);
   const history=await api("record.historyPage",{target:{type:"visit",id:ids[0]},offset:0,limit:10,generation:null});assert.equal(history.total,1);
   await g.click('[data-action="go"][data-value="menu"]');assert.equal(await g.evaluate("!!document.querySelector('[data-value=doctorBatch]')"),false);
+  assert.deepEqual(g.errors,[]);
+ });
+ await test("会員特典の利用登録・訂正・取消・復元を実画面で照合",async()=>{
+  const g=await tab(debug);await g.role("admin");
+  await g.click('#nav [data-value=menu]');await g.click('[data-action=go][data-value=membership]');
+  const membership=await g.evaluate("document.querySelector('[data-action=detail][data-value^=membership]').dataset.value");
+  await g.click('[data-action=detail][data-value="'+membership+'"]');
+  const first=await g.evaluate("(()=>{const x=document.querySelector('.benefit-status');return {id:x.dataset.benefitId,remaining:Number(x.dataset.remaining)}})()");
+  assert.ok(first.remaining>0);
+  const balance=()=>g.evaluate("Number(document.querySelector('.benefit-status[data-benefit-id="+JSON.stringify(first.id)+"]').dataset.remaining)");
+  await g.click('[data-action=medicalEdit][data-value^=benefit]');await g.set('[name=usedDate]',"2026-12-20");await g.click('[name=benefitIds][value="'+first.id+'"]');await g.set('[name=benefitMemo]',"架空利用メモ");
+  await g.click('#edit-form button[type=submit]');await g.ready("!!document.querySelector('.benefit-status')&&!document.querySelector('#view').inert");
+  assert.equal(await balance(),first.remaining-1);
+  const usage=await g.evaluate("document.querySelector('.benefit-status[data-benefit-id="+JSON.stringify(first.id)+"] [data-action=detail][data-value^=benefitUse]').dataset.value");
+  await g.click('[data-action=detail][data-value="'+usage+'"]');await g.ready("!!document.querySelector('.benefit-use-info')");
+  await g.click('[data-action=edit]');await g.set('[name=usedDate]',"2026-12-21");await g.set('[name=benefitMemo]',"訂正済みの利用メモ");await g.click('#edit-form button[type=submit]');
+  await g.ready("document.querySelector('.benefit-use-info')?.textContent.includes('利用日')&&document.querySelector('#view').textContent.includes('訂正済みの利用メモ')");
+  await g.click('[data-action=detail][data-value="'+membership+'"]');assert.equal(await balance(),first.remaining-1);
+  await g.click('[data-action=detail][data-value="'+usage+'"]');await g.click('[data-action=trashRecord]');await g.click('[data-trash-confirm]');
+  await g.ready("!!document.querySelector('input[name=trashSelection][value="+JSON.stringify(usage)+"]')&&!document.querySelector('#view').inert");
+  await g.click('#nav [data-value=menu]');await g.click('[data-action=go][data-value=membership]');await g.click('[data-action=detail][data-value="'+membership+'"]');assert.equal(await balance(),first.remaining);
+  await g.click('#nav [data-value=menu]');await g.click('[data-action=go][data-value=trash]');await g.click('[data-action=restoreTrash][data-value="'+usage+'"]');await g.click('[data-trash-confirm]');
+  await g.ready("!document.querySelector('input[name=trashSelection][value="+JSON.stringify(usage)+"]')&&!document.querySelector('#view').inert");
+  await g.click('#nav [data-value=menu]');await g.click('[data-action=go][data-value=membership]');await g.click('[data-action=detail][data-value="'+membership+'"]');assert.equal(await balance(),first.remaining-1);
   assert.deepEqual(g.errors,[]);
  });
  console.table(rows);console.log("Connected browser checks: "+rows.length+" checks passed");
