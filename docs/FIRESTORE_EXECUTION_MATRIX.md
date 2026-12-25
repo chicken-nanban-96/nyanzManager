@@ -37,3 +37,5 @@ Source audited: `730aaf9f1ad937b0693d0540fc82c512355e5814`. This is a source-lev
 
 ## Additional ordinary-path cleanup
 Notification preferences now read the head and two preference documents only, never either inbox. Native-v3 scheduled notifications use the atomic quota counters instead of scanning original metadata; existing notification source/relationship checks stay in place. On an ambiguous Firestore commit response, native-v3 compares the intended changed documents only if the head matches, because equal counters alone cannot identify the winning write. This adds no reads to normal successful saves; it preserves accurate unknown-result handling without restoring routine per-row hashing. Actual GAS/live performance remains unverified.
+
+- Additional bounded master create/edit paths: cat, hospital (single-record case), chart number, membership, folder, tag, template. Type-local dependencies, rank counts, membership benefit usage and linked exam validation retained. Primary hospital reassignment and invalid or incomplete indexes use existing safe full path. No old visit/history scan for ordinary master saves. Regression at 100/1000 visits.
