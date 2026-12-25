@@ -144,9 +144,11 @@ function liveBackupBatch_(d,step=p03gBackupStep_,budgetMs=150000,maxSteps=8){
  }
  return {...(result||{ok:false,code:"MAINTENANCE"}),batchSteps:count,elapsedMs:d.nowMs()-started};
 }
+function liveReconcileMaintenanceTrigger_(name,enabled,minutes,script=ScriptApp){const rows=script.getProjectTriggers().filter(t=>t.getHandlerFunction()===name);for(const t of rows.slice(enabled?1:0))script.deleteTrigger(t);if(enabled&&!rows.length)script.newTrigger(name).timeBased().everyMinutes(minutes).create()}
+function auditNyanzLiveTriggers(){const d=p03gLiveDeps_();if(d.mode!=="LIVE_PRIVATE")return {ok:false,code:"DISABLED"};const counts={};for(const t of ScriptApp.getProjectTriggers()){const k=t.getHandlerFunction();counts[k]=(counts[k]||0)+1}const r={ok:true,counts,legacyBackupPaused:d.properties.get("P03L_LEGACY_BACKUP_PAUSED")==="YES"};console.log(JSON.stringify(r));return r}
 function tickNyanzLiveBackup(){
  const d=p03gLiveDeps_(),p=d.properties;
- if(p.get("P03L_LEGACY_BACKUP_PAUSED")==="YES")return {ok:false,code:"BACKUP_PAUSED"};
+ if(p.get("P03L_LEGACY_BACKUP_PAUSED")==="YES"){liveReconcileMaintenanceTrigger_("tickNyanzLiveBackup",false,5);return {ok:false,code:"BACKUP_PAUSED"}}
  if(!p03gBackupConfigured_(d)||p.get("P03L_INIT")!=="COMPLETE"||!p03gHttpEnabled_(p))return {ok:false,code:"DISABLED"};
  if(!liveBackupDue_(p03gReadBackupStatus_(p),d.nowMs()))return {ok:true,code:"NOT_DUE"};
  const r=liveBackupBatch_(d);console.log(JSON.stringify(r));return r;
@@ -158,9 +160,8 @@ function installNyanzLiveMaintenance(){
    if(p.get("P03L_INIT")!=="COMPLETE"||!p03gHttpEnabled_(p)||!id||id===d.rootId||id===p.get("P03L_RESTORE_ROOT_ID")||!livePrivate_(d.drive.folder(id),d.ownerEmail)||d.drive.folder(id).name!=="NyanzManager-P03l-Backup-LIVE")return false;
    p.set("P03L_BACKUP_ENABLE","LIVE_PRIVATE");return true
   });if(!ready)return {ok:false,code:"NOT_READY"};
-  const names=ScriptApp.getProjectTriggers().map(x=>x.getHandlerFunction());
-  if(p.get("P03L_LEGACY_BACKUP_PAUSED")!=="YES"&&!names.includes("tickNyanzLiveBackup"))ScriptApp.newTrigger("tickNyanzLiveBackup").timeBased().everyMinutes(5).create();
-  if(!names.includes("runP03gNotifications"))ScriptApp.newTrigger("runP03gNotifications").timeBased().everyMinutes(15).create();
+  liveReconcileMaintenanceTrigger_("tickNyanzLiveBackup",p.get("P03L_LEGACY_BACKUP_PAUSED")!=="YES",5);
+  liveReconcileMaintenanceTrigger_("runP03gNotifications",true,15);
   return {ok:true,code:"MAINTENANCE_INSTALLED"};
  }catch{return {ok:false,code:"MAINTENANCE_SETUP_FAILED"}}
 }

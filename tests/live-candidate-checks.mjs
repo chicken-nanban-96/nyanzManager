@@ -42,7 +42,13 @@ assert.equal(step(d,seed,()=>{}).code,"INITIALIZED_HTTP_DISABLED");
 assert.equal(step(d,{...seed,sourceSHA256:"b".repeat(64)},()=>{}).code,"ALREADY_INITIALIZED");
 assert.equal(req().code,"DISABLED");assert.equal(held,false);
 assert.equal(props.has("P03L_STAGE_HEAD"),false);assert.equal(props.has("P03L_SEED_STAGE_HEAD"),true);
-console.log("Live candidate: RS256 verification, owner-only seed, idempotence, and disabled HTTP checks passed.");
+const reconcile=new Function(body+"\nreturn liveReconcileMaintenanceTrigger_;")();
+const keep={getHandlerFunction:()=>"other"},triggerRows=[keep,...Array.from({length:3},()=>({getHandlerFunction:()=>"tickNyanzLiveBackup"}))];
+const script={getProjectTriggers:()=>triggerRows.slice(),deleteTrigger:t=>triggerRows.splice(triggerRows.indexOf(t),1),newTrigger:name=>({timeBased(){return this},everyMinutes(n){assert.equal(n,15);return this},create(){triggerRows.push({getHandlerFunction:()=>name})}})};
+reconcile("tickNyanzLiveBackup",true,5,script);assert.equal(triggerRows.length,2);
+reconcile("tickNyanzLiveBackup",false,5,script);assert.deepEqual(triggerRows,[keep]);
+reconcile("runP03gNotifications",true,15,script);reconcile("runP03gNotifications",true,15,script);assert.equal(triggerRows.length,2);
+console.log("Live candidate: RS256 verification, owner-only seed, idempotence, disabled HTTP and scoped trigger reconciliation checks passed.");
 
 const t=()=>Math.floor(Date.now()/1000);let claims;
 d.fetch=(url,opts)=>{

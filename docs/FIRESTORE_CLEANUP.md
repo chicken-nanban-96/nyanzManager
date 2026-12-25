@@ -31,3 +31,6 @@ Extend the same dependency-limited native write path to independent concern, app
 
 ### Import checkpoint separation
 The first full regression identified a genuine dependency: large multi-attachment import used the old draft storage API as a private checkpoint. Preserve this required durability path with an explicitly scoped importCheckpoints adapter, input shape and owner-specific attachment checks; hide migration checkpoints from old-input recovery. Ordinary editor draft writes remain removed. Legacy server recovery contracts continue to be tested directly without a current-client draft editor. Tests now reject incompatible/mixed view generations without redundant retries.
+
+### CSS and trigger cleanup
+Removed 12 obsolete CSS rules (old fixed cat IDs, unused buttons/labels and attachment selectors), preserving dynamic color, shape, photo positioning and indentation classes. The owner-only quick rehearsal now removes superseded and duplicate rehearsal triggers even after completion/error and exposes a read-only trigger inventory. The old live maintenance installer reconciles only its own known backup/notification trigger names; paused legacy backup triggers self-remove. Other handlers are never deleted by these functions. Actual installed GAS triggers have not been inspected because the runtime is not connected.

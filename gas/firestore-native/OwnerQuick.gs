@@ -7,13 +7,15 @@ function nqRead_(){return JSON.parse(nqProps_().getProperty(NATIVE_QUICK_KEY_)||
 function nqSave_(s){const raw=JSON.stringify(s);nqAssert_(raw.length<8000,"STATE_LIMIT");nqProps_().setProperty(NATIVE_QUICK_KEY_,raw)}
 function nqGuard_(){const p=nqProps_();for(const k of ["P03L_ENABLE","P03L_ROOT_ID","P03G_ENABLE","P03G_ROOT_ID","P03F_ENABLE","P03F_ROOT_ID","LAB_V2_STATE"])nqAssert_(p.getProperty(k)===null,"REHEARSAL_GAS_ONLY");const project=p.getProperty("NYANZ_FS_REHEARSAL_PROJECT");nqAssert_(/^nyanz-lab-[a-z0-9][a-z0-9-]{2,17}$/.test(project||"")&&!project.endsWith("-"),"LAB_PROJECT_REQUIRED");return project}
 function nqStop_(handlers){for(const t of ScriptApp.getProjectTriggers())if(handlers.includes(t.getHandlerFunction()))ScriptApp.deleteTrigger(t)}
+function nqEnsureSingle_(){const name="tickNyanzNativeQuick",rows=ScriptApp.getProjectTriggers().filter(t=>t.getHandlerFunction()===name);for(const t of rows.slice(1))ScriptApp.deleteTrigger(t);if(!rows.length)ScriptApp.newTrigger(name).timeBased().everyMinutes(1).create()}
+function auditNyanzNativeQuickTriggers(){nqGuard_();const counts={};for(const t of ScriptApp.getProjectTriggers()){const k=t.getHandlerFunction();counts[k]=(counts[k]||0)+1}const r={ok:true,counts};console.log(JSON.stringify(r));return r}
 function nqReport_(s){const report={ok:!s.error,phase:s.phase,complete:s.phase==="done",count:100,error:s.error??null,measurements:s.measurements,apiCalls:s.apiCalls,checks:s.checks};console.log(JSON.stringify(report));return report}
 function statusNyanzNativeQuick(){const s=nqRead_();return s?nqReport_(s):{ok:false,code:"INIT_FIRST"}}
-function stopNyanzNativeQuick(){nqStop_(["tickNyanzNativeQuick"]);return statusNyanzNativeQuick()}
+function stopNyanzNativeQuick(){nqGuard_();nqStop_(["tickNyanzNativeQuick","tickNyanzFirestoreRehearsal"]);return statusNyanzNativeQuick()}
 function startNyanzNativeQuick(){
  const project=nqGuard_(),lock=LockService.getUserLock();if(!lock.tryLock(1000))return {ok:false,code:"BUSY"};
- try{let s=nqRead_();if(!s){s={run:Utilities.getUuid().replace(/-/g,"").slice(0,16),project,phase:"seed",root:null,inFlight:null,measurements:{},apiCalls:{},checks:{},error:null};nqSave_(s)}nqAssert_(s.project===project,"PROJECT_CHANGED");if(s.phase==="done")return nqReport_(s);
-  nqStop_(["tickNyanzFirestoreRehearsal"]);s.error=null;nqSave_(s);if(!ScriptApp.getProjectTriggers().some(t=>t.getHandlerFunction()==="tickNyanzNativeQuick"))ScriptApp.newTrigger("tickNyanzNativeQuick").timeBased().everyMinutes(1).create()
+ try{let s=nqRead_();if(!s){s={run:Utilities.getUuid().replace(/-/g,"").slice(0,16),project,phase:"seed",root:null,inFlight:null,measurements:{},apiCalls:{},checks:{},error:null};nqSave_(s)}nqAssert_(s.project===project,"PROJECT_CHANGED");nqStop_(["tickNyanzFirestoreRehearsal"]);if(s.phase==="done"){nqStop_(["tickNyanzNativeQuick"]);return nqReport_(s)}
+  s.error=null;nqSave_(s);nqEnsureSingle_()
  }finally{lock.releaseLock()}
  return tickNyanzNativeQuick()
 }
@@ -59,7 +61,7 @@ function nqOne_(s,e){
 }
 function tickNyanzNativeQuick(){
  nqGuard_();const lock=LockService.getUserLock();if(!lock.tryLock(1000))return {ok:false,code:"BUSY"};let s;
- try{s=nqRead_();nqAssert_(s&&s.project===nqGuard_(),"NOT_READY");if(s.phase==="done"){nqStop_(["tickNyanzNativeQuick"]);return nqReport_(s)}if(s.error)return nqReport_(s);
+ try{s=nqRead_();nqAssert_(s&&s.project===nqGuard_(),"NOT_READY");if(s.phase==="done"){nqStop_(["tickNyanzNativeQuick"]);return nqReport_(s)}if(s.error){nqStop_(["tickNyanzNativeQuick"]);return nqReport_(s)}
  const started=Date.now(),env=nqEnv_(s);while(s.phase!=="done"&&Date.now()-started<75000){nqOne_(s,env);nqSave_(s)}
  if(s.phase==="done")nqStop_(["tickNyanzNativeQuick"]);return nqReport_(s)
  }catch(e){if(!s){nqStop_(["tickNyanzNativeQuick"]);return {ok:false,code:"NOT_READY"}};s.error=/^[A-Z0-9_]{1,80}$/.test(e?.message||"")?e.message:"QUICK_RUNTIME_ERROR";nqSave_(s);nqStop_(["tickNyanzNativeQuick"]);return nqReport_(s)}finally{lock.releaseLock()}
