@@ -289,3 +289,22 @@ body[data-media-busy=true] #nyanz-activity .activity-media{display:inline}
 #nyanz-activity .activity-wait{display:block;font-size:.73rem;line-height:1.3;visibility:hidden;max-height:0;overflow:hidden}
 body:is([data-app-busy=true],[data-auth-busy=true],[data-media-busy=true]) #nyanz-activity .activity-wait{animation:nyanz-wait-hint 0s 12s forwards}
 @keyframes nyanz-wait-hint{to{visibility:visible;max-height:3em;margin-top:3px}}
+
+/* Medical notes: consistent headings and a visible divider, including common
+   notes and the editor. Preserve the user's selected font and density. */
+.visit-memo-block{margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
+.visit-memo-block>h3{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 12px;margin:0 0 8px;line-height:1.4}
+.visit-cat-heading{display:inline-flex;align-items:center;gap:6px;min-width:0}
+.visit-cat-heading .stripes{flex-shrink:0}
+.visit-weight{font-weight:400;color:var(--muted);white-space:nowrap}
+.visit-common-editor{border-top:1px solid var(--line);margin-top:18px;padding-top:10px}
+.visit-common-editor>legend{padding-right:8px}
+.visit-memo-block>.rich-view{margin:8px 0}
+.attachment-row>.item{margin:0;padding:8px 2px}
+.native-attachment .attachment-toolbar{justify-content:flex-start;gap:6px;padding-top:6px;border-top:1px solid var(--line)}
+.native-attachment .attachment-toolbar button{margin:0;min-height:32px;border-radius:7px}
+.native-attachment .attachment-sizes{flex-wrap:wrap}
+.native-attachment .attachment-placeholder{overflow-wrap:anywhere}
+.native-attachment>.muted{margin:6px 0 0}
+.native-edit-file .attachment-edit-kind{display:block;margin:0 0 5px}
+.native-edit-file>.toolbar{margin-top:6px}
