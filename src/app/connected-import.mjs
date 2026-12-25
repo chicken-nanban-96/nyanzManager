@@ -207,22 +207,22 @@ function createConnectedImport(data,{digest=sha}={}){
    // retries. Existing gateway rejects reuse for another actor or different payload.
    const type=bulk?row.recordType||"note":"note";let body=row.raw;const uploaded=[];
    // A candidate may contain more originals than fit in the server's temporary
-   // upload area. Commit each original to an owner-private checkpoint draft
+   // upload area. Commit each original to an owner-private import checkpoint
    // first; preserve the candidate as ONE record and keep the original bytes.
    const draftId="import-stage-"+row.id,paths=new Set(row.attachments.filter(a=>a.attachable).map(a=>a.path));
    const limits=typeof data.mediaLimits==="function"?data.mediaLimits():{},stageLimit=limits.maxStageBytes??24*1024*1024;
-   const existing=()=>data.drafts?.items?.().find(x=>x.id===draftId);
+   const existing=()=>data.importCheckpoints?.items?.().find(x=>x.id===draftId);
    let checkpoint=bulk?existing():null;
    const checkpointValid=r=>r?.value?.kind==="migration-media-v1"&&r.value.operationId===row.id&&Array.isArray(r.value.originals)&&r.value.originals.every(a=>typeof a?.attachmentId==="string"&&a.attachmentId.startsWith("local-"+meta.actor+"-imp-"));
    if(checkpoint&&!checkpointValid(checkpoint))return no("OPERATION_MISMATCH");
    const useCheckpoint=bulk&&(!!checkpoint||[...paths].reduce((n,p)=>n+(originals.get(p)?.byteSize??0),0)>stageLimit);
-   if(useCheckpoint&&(!data.drafts?.save||!data.drafts?.remove))return no("IMPORT_STAGE_UNAVAILABLE");
+   if(useCheckpoint&&(!data.importCheckpoints?.save||!data.importCheckpoints?.remove))return no("IMPORT_STAGE_UNAVAILABLE");
    async function keepOriginal(attachmentId){
     if(!useCheckpoint)return;
     const saved=existing();if(saved&&!checkpointValid(saved))throw Error("OPERATION_MISMATCH");
     if(saved?.value.originals.some(a=>a.attachmentId===attachmentId)){checkpoint=saved;return}
     const value={kind:"migration-media-v1",operationId:row.id,originals:[...(saved?.value.originals??[]),{attachmentId}]};
-    const z=await data.drafts.save(draftId,saved?.revision??0,value);
+    const z=await data.importCheckpoints.save(draftId,saved?.revision??0,value);
     if(!z.ok)throw Error(z.code);if(e!==epoch||!available()||z.refreshRequired)throw Error("REFRESH_REQUIRED");
     checkpoint=existing();if(!checkpointValid(checkpoint)||!checkpoint.value.originals.some(a=>a.attachmentId===attachmentId))throw Error("IMPORT_STAGE_UNVERIFIED");
    }
@@ -231,7 +231,7 @@ function createConnectedImport(data,{digest=sha}={}){
     if(!saved)return {ok:true};
     if(!checkpointValid(saved))return no("OPERATION_MISMATCH");
     if(e!==epoch||!available())return no("REFRESH_REQUIRED");
-    const z=await data.drafts.remove(draftId,saved.revision);
+    const z=await data.importCheckpoints.remove(draftId,saved.revision);
     if(z.ok&&z.refreshRequired)return {...z,refreshRequired:true};
     return z;
    }

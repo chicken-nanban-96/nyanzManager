@@ -210,11 +210,11 @@ try{
    let calls=0;const add=d.media.add;d.media.add=async(...args)=>{calls++;return calls===2?{ok:false,code:"SIMULATED_INTERRUPTION"}:add(...args)};
    let failed;try{failed=await m.commitAll({confirmed:true})}finally{d.media.add=add}
    assert.equal(failed.code,"SIMULATED_INTERRUPTION");assert.equal(failed.data.imported,0);
-   const stage=d.drafts.items().find(r=>r.value?.kind==="migration-media-v1");assert.ok(stage);assert.equal(stage.value.originals.length,1);
-   const other=createConnectedData({client:await client("member"),uuid:randomUUID});assert.equal((await other.refresh()).ok,true);assert.ok(!other.drafts.items().some(x=>x.id===stage.id));assert.equal((await other.media.info(stage.value.originals[0].attachmentId)).code,"NOT_FOUND");other.disconnect();
+   const stage=d.importCheckpoints.items().find(r=>r.value?.kind==="migration-media-v1");assert.ok(stage);assert.equal(stage.value.originals.length,1);
+   const other=createConnectedData({client:await client("member"),uuid:randomUUID});assert.equal((await other.refresh()).ok,true);assert.ok(!other.importCheckpoints.items().some(x=>x.id===stage.id));assert.ok(!d.drafts.items().some(x=>x.id===stage.id));assert.equal((await other.media.info(stage.value.originals[0].attachmentId)).code,"NOT_FOUND");other.disconnect();
    const fresh=createConnectedImport(d);assert.equal((await fresh.load(file("stage-again.zip",a))).ok,true);
    const done=await fresh.commitAll({confirmed:true});assert.equal(done.ok,true,done.code);
-   const note=d.get("note",fresh.list().candidates[0].recordId);assert.equal(note.attachments.length,2);assert.equal(d.drafts.items().some(x=>x.id===stage.id),false);
+   const note=d.get("note",fresh.list().candidates[0].recordId);assert.equal(note.attachments.length,2);assert.equal(d.importCheckpoints.items().some(x=>x.id===stage.id),false);
    for(const [j,attachment] of note.attachments.entries()){assert.equal((await d.media.load(attachment.attachmentId)).ok,true);assert.equal(Buffer.from(d.media.bytes(attachment.attachmentId)).toString(),"%PDF-stage-"+["a","b"][j])}
    assert.equal(d.list("note").filter(r=>r.importSource?.path==="stage-note.md").length,1);
   }finally{d.mediaLimits=actualLimits}

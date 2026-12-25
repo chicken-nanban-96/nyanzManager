@@ -28,3 +28,6 @@ Removed legacy two-request view/draft fallback, fallback retries on schema rejec
 
 ### Broader bounded saves
 Extend the same dependency-limited native write path to independent concern, appointment, examination plan, free calendar event, medicine, examination type and appointment purpose records. Preserve existing rank rules, notify only shared visible types and append concern status timeline deltas. Attachment-set changes, linked records, tagged creations and multi-record commands still take validated fallback paths.
+
+### Import checkpoint separation
+The first full regression identified a genuine dependency: large multi-attachment import used the old draft storage API as a private checkpoint. Preserve this required durability path with an explicitly scoped importCheckpoints adapter, input shape and owner-specific attachment checks; hide migration checkpoints from old-input recovery. Ordinary editor draft writes remain removed. Legacy server recovery contracts continue to be tested directly without a current-client draft editor. Tests now reject incompatible/mixed view generations without redundant retries.

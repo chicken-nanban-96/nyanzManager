@@ -62,7 +62,18 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
  }
  const media=createConnectedMedia({run:auxiliary,previewRun:previewRead,uuid,...mediaOptions});
  // Legacy values are read-only in the current client.
- const drafts={items:()=>clone(draftRows)};
+ const isImportCheckpoint=r=>typeof r?.id==="string"&&r.id.startsWith("import-stage-")&&r.value?.kind==="migration-media-v1";
+ const drafts={items:()=>clone(draftRows.filter(r=>!isImportCheckpoint(r)))};
+ // Import checkpoints pin staged originals across interrupted bulk imports.
+ // They are not user drafts; ordinary editing cannot call these wrappers.
+ const importCheckpoints={
+  items:()=>clone(draftRows.filter(isImportCheckpoint)),
+  save:(id,expectedRevision,value)=>{
+   if(typeof id!=="string"||!/^import-stage-[A-Za-z0-9_-]+$/.test(id)||value?.kind!=="migration-media-v1"||id!=="import-stage-"+value.operationId||!Array.isArray(value.originals)||!projection||!value.originals.every(r=>typeof r?.attachmentId==="string"&&r.attachmentId.startsWith("local-"+projection.actor+"-imp-")))return Promise.resolve(no("VALIDATION_ERROR"));
+   return write("draft.save",{id,expectedRevision,value})
+  },
+  remove:(id,expectedRevision)=>draftRows.some(r=>r.id===id&&isImportCheckpoint(r))?write("draft.remove",{id,expectedRevision}):Promise.resolve(no("NOT_FOUND"))
+ };
  function acceptInline(v){
   try{if(!plain(v)||v.drafts?.generation!==v.generation||!Array.isArray(v.drafts?.items))throw Error("INVALID_VIEW");install(v);draftRows=clone(v.drafts.items);status(pending?"unknown":"ready");return {ok:true,code:"OK",data:v}}catch(err){media.clear();model=null;projection=null;draftRows=[];status("stale",err.message);return no(err.message)}
  }
@@ -222,7 +233,7 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
  const backups={prepareZip:progress=>auxiliary(call=>prepareBackupZip(call,progress)),status:()=>auxiliary(call=>call("backup.status",{})),request:()=>auxiliary(call=>call("backup.request",{})),schedule:schedule=>auxiliary(call=>call("backup.schedule",{schedule})),restoreList:(offset=0,generation=null)=>auxiliary(call=>call("backup.restoreList",{offset,limit:30,generation})),restorePreview:(selection,generation)=>auxiliary(call=>call("backup.restorePreview",{selection,generation})),restorePlan:(selection,generation)=>auxiliary(call=>call("backup.restorePlan",{selection,generation}))};
  const conflicts={list:(offset=0,limit=30)=>auxiliary(call=>call("conflict.list",{offset,limit})),get:id=>auxiliary(call=>call("conflict.get",{id}))};
  const mediaLimits=()=>clone(projection?.mediaLimits??{maxFile:12*1024*1024,maxCommittedBytes:24*1024*1024,maxCommittedCount:100,maxStageBytes:24*1024*1024});
- const api={mode:"CONNECTED_SYNTHETIC_ONLY",publicProfile:id=>clone(projection?.publicProfiles?.[id]??(id===projection?.actor?projection?.settings?.userProfile??null:null)),operationStatus,deviceNotifications,storageUsage,storageAudit,recordPages,backups,conflicts,mediaLimits,refresh,disconnect,state,write,resolveUnknown,retryUnknown,acknowledgeUnknown,settings,notifications,media,drafts,...methods};
+ const api={mode:"CONNECTED_SYNTHETIC_ONLY",publicProfile:id=>clone(projection?.publicProfiles?.[id]??(id===projection?.actor?projection?.settings?.userProfile??null:null)),operationStatus,deviceNotifications,storageUsage,storageAudit,recordPages,backups,conflicts,mediaLimits,refresh,disconnect,state,write,resolveUnknown,retryUnknown,acknowledgeUnknown,settings,notifications,media,drafts,importCheckpoints,...methods};
  for(const k of readMethods)api[k]=(...args)=>requireModel()[k](...args);
  for(const k of ["actor","otherActor","names","visible","trashTypes","relationKinds"])Object.defineProperty(api,k,{get:()=>requireModel()[k],enumerable:true});
  return api;
