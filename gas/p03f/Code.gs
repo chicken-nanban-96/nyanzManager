@@ -1130,7 +1130,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
      if(!exact(p,["operationId"])||!id(p.operationId))return no("VALIDATION_ERROR");
      const z=journal.readOperationCurrent(actor,p.operationId);if(z.ok)return ok({operationId:p.operationId,result:resultOf(z.data.entry),generation:z.data.generation});if(z.code!=="NOT_IMPLEMENTED")return z;
     }
-    if(r.action==="settings.get"&&typeof journal.readSettingsCurrent==="function"){if(!exact(p,[]))return no("VALIDATION_ERROR");return journal.readSettingsCurrent(actor)}
+    if(r.action==="settings.get"&&typeof journal.readSettingsCurrent==="function"){if(!exact(p,[]))return no("VALIDATION_ERROR");const z=journal.readSettingsCurrent(actor);return z.ok?ok(z.data):z}
     if(["draft.list","draft.get"].includes(r.action)&&typeof journal.readDraftsCurrent==="function"){const get=r.action==="draft.get";if(get?!exact(p,["id"])||!id(p.id)||["__proto__","constructor","prototype"].includes(p.id):!exact(p,[]))return no("VALIDATION_ERROR");const z=journal.readDraftsCurrent(actor,get?p.id:null);return z.ok?ok(z.data):z}
     if(["record.list","record.page"].includes(r.action)&&typeof journal.readTypeCurrent==="function"){
      const page=r.action==="record.page";if(page?!exact(p,["type","offset","limit","generation"])||!revision(p.offset)||!Number.isSafeInteger(p.limit)||p.limit<1||p.limit>30||!(p.generation===null||revision(p.generation)):!exact(p,["type"]))return no("VALIDATION_ERROR");
