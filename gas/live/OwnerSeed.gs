@@ -549,8 +549,31 @@ function liveFreshBackupStep_(d,{create=false}={}){
 function liveFreshBackupLog_(r){
  const x=r.data||{};console.log(JSON.stringify({ok:r.ok,code:r.code,complete:x.complete??false,verified:x.verified??false,progress:x.progress??null,total:x.total??null,originals:x.originals??null,sourceGeneration:x.sourceGeneration??null}));return r;
 }
+// Only aggregate counts and status leave the owner maintenance job.
+// The archive identity, HEAD reference and account data remain private.
+function liveFreshBackupStatus_(d){
+ const p=d.properties,num=x=>Number.isSafeInteger(x)&&x>=0,read=k=>{try{return JSON.parse(p.get(k)||"null")}catch{return null}};
+ const pinned=read("P03L_FRESH_BACKUP_SOURCE"),head=read("P03L_HEAD"),saved=read("P03L_FRESH_BACKUP_STATUS"),receipt=read("P03L_RECORD_ARCHIVE_VERIFIED");
+ if(!pinned||!num(pinned.generation))return null;
+ const sameSource=!!saved&&saved.sourceGeneration===pinned.generation&&saved.sourceHash===d.hash(JSON.stringify(pinned));
+ const verified=!!receipt&&JSON.stringify(receipt.head)===JSON.stringify(pinned)&&receipt.sourceId===d.rootId&&typeof receipt.archiveId==="string"&&/^[a-f0-9]{64}$/.test(receipt.snapshotHash??"")&&/^[a-f0-9]{64}$/.test(receipt.mediaHash??"");
+ const checkpoint=read("P03L_PORTABLE_PROGRESS");
+ const progress=sameSource&&num(saved.progress)?saved.progress:null,total=sameSource&&num(saved.total)&&progress!==null&&saved.total>=progress?saved.total:null;
+ return {sourceGeneration:pinned.generation,current:JSON.stringify(head)===JSON.stringify(pinned),paused:p.get("P03L_LEGACY_BACKUP_PAUSED")==="YES",verified,progress,total,at:sameSource&&num(saved.at)?saved.at:null,code:verified?"FRESH_BACKUP_VERIFIED":sameSource&&typeof saved.code==="string"&&/^[A-Z_]{1,60}$/.test(saved.code)?saved.code:"NOT_CHECKED",checkpointPresent:!!checkpoint};
+}
+function liveFreshBackupRemember_(d,r){
+ const p=d.properties,raw=p.get("P03L_FRESH_BACKUP_SOURCE");
+ if(!raw)return;
+ const h=JSON.parse(raw),sourceHash=d.hash(JSON.stringify(h)),old=liveFreshBackupStatus_(d),x=r.data??{},num=v=>Number.isSafeInteger(v)&&v>=0;
+ const valid=num(x.progress)&&num(x.total)&&x.progress<=x.total&&x.sourceGeneration===h.generation;
+ // BUSY or a temporary failure must not erase the last recorded counts.
+ p.set("P03L_FRESH_BACKUP_STATUS",JSON.stringify({sourceGeneration:h.generation,sourceHash,at:d.nowMs(),code:r.code??"MAINTENANCE",progress:valid?x.progress:old?.progress??null,total:valid?x.total:old?.total??null}));
+}
+function showNyanzFreshBackup(){const r=liveFreshBackupStatus_(p03gLiveDeps_());console.log(JSON.stringify(r));return r}
 function tickNyanzFreshBackup(){
- const r=liveFreshBackupStep_(p03gLiveDeps_(),{create:true});
+ const d=p03gLiveDeps_(),r=liveFreshBackupStep_(d,{create:true});
+ // Do not contend with or overwrite the checkpoint of another active run.
+ if(r.code!=="BUSY")liveFreshBackupRemember_(d,r);
  if(r.code==="FRESH_BACKUP_VERIFIED"||!r.ok&&r.code!=="BUSY")for(const t of ScriptApp.getProjectTriggers())if(t.getHandlerFunction()==="tickNyanzFreshBackup")ScriptApp.deleteTrigger(t);
  return liveFreshBackupLog_(r);
 }
