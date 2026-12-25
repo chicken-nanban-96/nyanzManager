@@ -22,3 +22,6 @@ Keep only the native rehearsal runner in its generated bundle. Avoid repeated de
 
 ### Editor cleanup
 Removed old draft form serialization/cloning, restoration, draft submit wrapper and sample-image controls/handlers from ordinary editor source. Existing saved draft values remain private and accessible read-only for manual recovery; no user records are deleted. Fixture originals remain supported by isolated tests, not by insertion buttons.
+
+### Current client protocol
+Removed legacy two-request view/draft fallback, fallback retries on schema rejection, and client draft mutation/submit wrappers. A refresh now accepts only a single generation-consistent view or verified not-modified reply. Saved legacy draft values remain available read-only. Old incompatible servers must be paired with their old client; the new client does not silently downgrade.

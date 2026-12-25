@@ -7,7 +7,7 @@ const readMethods=["list","get","ids","title","date","text","body","matches","fi
 const ref=r=>({type:r.type,id:r.id}),revRef=r=>({...ref(r),revision:r.revision});
 function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onChange=()=>{},mediaOptions={},preferPagedHistory=false,busyDelay=ms=>new Promise(resolve=>setTimeout(resolve,ms))}){
  if(!client||typeof client.call!=="function"||typeof uuid!=="function")throw Error("INVALID_CONFIG");
- let model=null,projection=null,phase="disconnected",lastCode=null,held=false,epoch=0,pending=null,draftRows=[],combinedView=true,inlineView=false,deltaView=false,wantPaged=preferPagedHistory===true;
+ let model=null,projection=null,phase="disconnected",lastCode=null,held=false,epoch=0,pending=null,draftRows=[],inlineView=false,deltaView=false,wantPaged=preferPagedHistory===true;
  const state=()=>({phase,lastCode,generation:projection?.generation??null,actor:projection?.actor??null,historyMode:projection?.historyMode??"full",pending:pending?{action:pending.action,operationId:pending.payload.operationId??null}:null});
  function notify(){try{onChange(state())}catch{}}
  function status(p,code=null){phase=p;lastCode=code;notify()}
@@ -61,13 +61,8 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
   try{return await fn(call)}catch{return no("OUTCOME_UNKNOWN")}finally{previewHeld=false}
  }
  const media=createConnectedMedia({run:auxiliary,previewRun:previewRead,uuid,...mediaOptions});
- const drafts={
-  items:()=>clone(draftRows),list:()=>auxiliary(call=>call("draft.list",{})),
-  get:id=>auxiliary(call=>call("draft.get",{id})),
-  save:(id,expectedRevision,value)=>write("draft.save",{id,expectedRevision,value}),
-  remove:(id,expectedRevision)=>write("draft.remove",{id,expectedRevision}),
-  submit:(id,expectedRevision,operationId)=>write("draft.submit",{id,expectedRevision,operationId}).then(resultItem)
- };
+ // Legacy values are read-only in the current client.
+ const drafts={items:()=>clone(draftRows)};
  function acceptInline(v){
   try{if(!plain(v)||v.drafts?.generation!==v.generation||!Array.isArray(v.drafts?.items))throw Error("INVALID_VIEW");install(v);draftRows=clone(v.drafts.items);status(pending?"unknown":"ready");return {ok:true,code:"OK",data:v}}catch(err){media.clear();model=null;projection=null;draftRows=[];status("stale",err.message);return no(err.message)}
  }
@@ -102,24 +97,17 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
   }catch{media.clear();model=null;projection=null;draftRows=[];status("stale","INVALID_DELTA");return no("INVALID_DELTA")}
  }
  async function refreshInner(e,forceFull=false){
-  // New servers return private drafts and the shared view in one verified generation.
-  // Older deployments explicitly reject the option; retain their two-read fallback.
-  for(let attempt=0;attempt<3;attempt++){
-   const params=()=>({includeDrafts:true,...(wantPaged?{historyMode:"paged"}:{}),...(!forceFull&&deltaView&&projection&&model&&(projection.historyMode==="paged")===wantPaged?{knownGeneration:projection.generation}:{})});
-   let z=await callBusy("view.load",combinedView?params():{}, {},e);
-   if(e!==epoch)return no("CANCELLED");
-   if(combinedView&&wantPaged&&!z.ok&&z.code==="VALIDATION_ERROR"){wantPaged=false;z=await client.call("view.load",params());if(e!==epoch)return no("CANCELLED")}
-   if(combinedView&&!z.ok&&z.code==="VALIDATION_ERROR"){combinedView=false;z=await client.call("view.load");if(e!==epoch)return no("CANCELLED")}
-   if(!z.ok){if(expired(z)){disconnect();return z}status("stale",z.code);return z}
-   if(z.data?.notModified===true){if(!deltaView||!projection||!model||z.data.actor!==projection.actor||z.data.generation!==projection.generation||(z.data.historyMode??"full")!==(projection.historyMode??"full")){status("stale","INVALID_VIEW");return no("INVALID_VIEW")}try{media.configure(z.data.mediaLimits);if(z.data.mediaLimits)projection.mediaLimits=clone(z.data.mediaLimits)}catch{status("stale","INVALID_MEDIA_LIMIT");return no("INVALID_MEDIA_LIMIT")}status(pending?"unknown":"ready");return {ok:true,code:"OK",data:{...clone(projection),drafts:{generation:projection.generation,items:clone(draftRows)}}}}
-   const dr=combinedView?{ok:true,data:z.data?.drafts}:await client.call("draft.list",{});if(e!==epoch)return no("CANCELLED");
-   if(!dr.ok){if(expired(dr)){disconnect();return dr}status("stale",dr.code);return dr}
-   if(!Number.isSafeInteger(dr.data?.generation)){status("stale","INVALID_DRAFT_LIST");return no("INVALID_DRAFT_LIST")}
-   if(dr.data.generation!==z.data?.generation)continue;
-   try{if(!Array.isArray(dr.data.items))throw Error("INVALID_DRAFT_LIST");install(z.data);draftRows=clone(dr.data.items)}catch(err){media.clear();model=null;projection=null;draftRows=[];status("stale",err.message);return no(err.message)}
-   status(pending?"unknown":"ready");return z;
+  // All supported paired deployments use one generation-consistent view.
+  const params={includeDrafts:true,...(wantPaged?{historyMode:"paged"}:{}),...(!forceFull&&deltaView&&projection&&model&&(projection.historyMode==="paged")===wantPaged?{knownGeneration:projection.generation}:{})};
+  const z=await callBusy("view.load",params,{},e);
+  if(e!==epoch)return no("CANCELLED");
+  if(!z.ok){if(expired(z)){disconnect();return z}status("stale",z.code);return z}
+  if(z.data?.notModified===true){
+   if(!deltaView||!projection||!model||z.data.actor!==projection.actor||z.data.generation!==projection.generation||(z.data.historyMode??"full")!==(projection.historyMode??"full")){status("stale","INVALID_VIEW");return no("INVALID_VIEW")}
+   try{media.configure(z.data.mediaLimits);if(z.data.mediaLimits)projection.mediaLimits=clone(z.data.mediaLimits)}catch{status("stale","INVALID_MEDIA_LIMIT");return no("INVALID_MEDIA_LIMIT")}
+   status(pending?"unknown":"ready");return {ok:true,code:"OK",data:{...clone(projection),drafts:{generation:projection.generation,items:clone(draftRows)}}}
   }
-  status("stale","STALE_VIEW");return no("STALE_VIEW");
+  return acceptInline(z.data);
  }
  async function refresh(initialView=null){
   if(held)return no("BUSY");held=true;const e=epoch;status("loading");
@@ -183,7 +171,6 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
  async function acknowledgeUnknown(){if(held)return no("BUSY");if(!pending)return no("NOT_FOUND");held=true;const e=epoch;try{const r=await refreshInner(e);if(r.ok){pending=null;status("ready")}return r}finally{held=false}}
  const settings=()=>requireModel().settings(),op=()=>uuid();
  const resultItem=z=>z.ok?{...z,item:z.data}:z;
- async function submitDraft(id,revision,action,payload,form){const z=await drafts.save(id,revision,{action,payload,form});if(!z.ok)return z;if(z.refreshRequired)return {...no("REFRESH_REQUIRED"),draftSaved:true,draftRevision:z.data.revision};const result=await drafts.submit(id,z.data.revision,payload.operationId);return {...result,draftRevision:z.data.revision}}
  const save=(type,fields,old=null,operationId=op())=>write(old?"record.update":"record.create",old?{operationId,target:ref(old),expectedRevision:old.revision,fields}:{operationId,type,fields}).then(resultItem);
  const targetCommand=(action,r,extra={},operationId=op())=>write(action,{operationId,target:ref(r),expectedRevision:r.revision,...extra});
  const idCommand=(action,r,extra={},operationId=op())=>write(action,{operationId,id:r.id,expectedRevision:r.revision,...extra});
@@ -234,7 +221,7 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
  const backups={prepareZip:progress=>auxiliary(call=>prepareBackupZip(call,progress)),status:()=>auxiliary(call=>call("backup.status",{})),request:()=>auxiliary(call=>call("backup.request",{})),schedule:schedule=>auxiliary(call=>call("backup.schedule",{schedule})),restoreList:(offset=0,generation=null)=>auxiliary(call=>call("backup.restoreList",{offset,limit:30,generation})),restorePreview:(selection,generation)=>auxiliary(call=>call("backup.restorePreview",{selection,generation})),restorePlan:(selection,generation)=>auxiliary(call=>call("backup.restorePlan",{selection,generation}))};
  const conflicts={list:(offset=0,limit=30)=>auxiliary(call=>call("conflict.list",{offset,limit})),get:id=>auxiliary(call=>call("conflict.get",{id}))};
  const mediaLimits=()=>clone(projection?.mediaLimits??{maxFile:12*1024*1024,maxCommittedBytes:24*1024*1024,maxCommittedCount:100,maxStageBytes:24*1024*1024});
- const api={mode:"CONNECTED_SYNTHETIC_ONLY",publicProfile:id=>clone(projection?.publicProfiles?.[id]??(id===projection?.actor?projection?.settings?.userProfile??null:null)),operationStatus,deviceNotifications,storageUsage,storageAudit,recordPages,backups,conflicts,mediaLimits,refresh,disconnect,state,write,resolveUnknown,retryUnknown,acknowledgeUnknown,settings,notifications,media,drafts,submitDraft,...methods};
+ const api={mode:"CONNECTED_SYNTHETIC_ONLY",publicProfile:id=>clone(projection?.publicProfiles?.[id]??(id===projection?.actor?projection?.settings?.userProfile??null:null)),operationStatus,deviceNotifications,storageUsage,storageAudit,recordPages,backups,conflicts,mediaLimits,refresh,disconnect,state,write,resolveUnknown,retryUnknown,acknowledgeUnknown,settings,notifications,media,drafts,...methods};
  for(const k of readMethods)api[k]=(...args)=>requireModel()[k](...args);
  for(const k of ["actor","otherActor","names","visible","trashTypes","relationKinds"])Object.defineProperty(api,k,{get:()=>requireModel()[k],enumerable:true});
  return api;
