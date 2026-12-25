@@ -34,7 +34,7 @@ assert.equal(send("draft.get",{id:"draft"}).code,"NOT_FOUND");
 const card={operationId:"card-new",type:"chartNumber",fields:{catId:"cat-a",hospitalId:"hospital-a",number:"0012"}};
 const before=src.head(),prior=j().readCurrent({metadataOnly:true}).data;
 src.fail();const failure=send("record.create",card,member);assert.equal(failure.code,"OUTCOME_UNKNOWN");assert.deepEqual(src.head(),before);
-server=make();const z=send("record.create",card,member,{includeView:true,historyMode:"paged",deltaBase:prior.generation});assert.ok(z.ok,z.code);assert.ok(z.view||z.viewDelta);
+server=make();src.reset();const z=send("record.create",card,member,{includeView:true,historyMode:"paged",deltaBase:prior.generation});console.log("Compatibility record create IO:",JSON.stringify(src.metrics()));assert.ok(z.ok,z.code);assert.ok(z.view||z.viewDelta);
 assert.equal(send("record.create",card,member).data.id,z.data.id);assert.equal(send("operation.status",{operationId:card.operationId},member).data.result.data.id,z.data.id);assert.equal(send("operation.status",{operationId:card.operationId}).code,"NOT_FOUND");
 const fields={date:first.date.value,hospitalId:first.hospitalId,doctorKind:first.doctor.kind,doctorName:first.doctor.nameSnapshot??"",cats:first.cats.map(c=>({catId:c.catId,weightGrams:c.weightGrams,body:{value:c.body,attachments:c.attachments},regularCheck:c.regularCheck??null})),commonBody:"変更した共通メモ"};
 const req={operationId:"visit-edit",target:{type:"visit",id:first.id},expectedRevision:first.revision,fields};

@@ -283,7 +283,7 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
   for(const k of keys)if(canonical(historyBucket(m,k))!==canonical(expected.get(k)))throw Error("INTEGRITY_ERROR");
  }
  function graphRefs(m,g){
-  return [...m.layout.segments,...Object.values(m.rowBuckets).flatMap(d=>d.segments),...m.access.segments,...m.concernHistory.segments,...m.relationTargets.segments,...Object.values(m.historyBuckets).flatMap(d=>d.segments),...m.overlay.map(x=>x.ref),...Object.values(m.viewBase).flatMap(d=>d.segments),...g.rowRefs];
+  return [...m.layout.segments,...Object.values(m.rowBuckets).flatMap(d=>d.segments),...m.access.segments,...m.concernHistory.segments,...m.relationTargets.segments,...Object.values(m.historyBuckets).flatMap(d=>d.segments),...m.overlay.map(x=>x.ref),...Object.values(m.viewBase).flatMap(d=>d.segments),...Object.values(m.archiveBase).flatMap(d=>d.segments),...(g.rowRefs??readGraph(m).rowRefs)];
  }
  function relationTargets(s){return [...new Set((s.medical.records.relation||[]).filter(r=>!r.deletedAt).flatMap(r=>[graphKey(r.from.type,r.from.id),graphKey(r.to.type,r.to.id)]))].sort()}
  function graphHash(m){const {graphHash,...body}=m;return hash(JSON.stringify(body))}
@@ -327,28 +327,63 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
   if(m.viewBase.drafts)s.drafts=readSegments(m.viewBase.drafts);
   return s;
  }
- function putGraph(s,generation,old,media){
-  const prior=old?.recordGraph,plan=graphPlan(s),buckets=new Map(),rowRefs=[];
-  for(const [key,value] of plan.rows){
-   const b=bucketOf(key),oldValue=prior?.buckets.get(b)?.[key],d=putGraphValue(value,oldValue);
-   if(!buckets.has(b))buckets.set(b,Object.create(null));buckets.get(b)[key]=d;rowRefs.push(...graphDescriptor(d));
+ // Packed compatibility archive is independently checked against the
+ // authoritative individual records by owner reads and backups.
+ const archiveKeys=Object.keys(groups).flatMap(k=>[k+"History",k+"Conflicts",k+"Ops"]);
+ function archiveValues(s){const values=selectiveValues(s);return Object.fromEntries(archiveKeys.map(k=>[k,values[k]]))}
+ function readGraphPacked(m){
+  const parts={...m.viewBase,...m.archiveBase,concernHistory:m.concernHistory},s={schemaVersion:2,mode:"SYNTHETIC_ONLY"},same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+  for(const k of Object.keys(groups))s[k]=selectBase({parts},k,true);
+  s.notifications=readSegments(m.viewBase.notifications);if(m.viewBase.drafts)s.drafts=readSegments(m.viewBase.drafts);
+  for(const x of m.overlay){
+   const tx=JSON.parse(read(x.ref));
+   if(!exact(tx,["kind","record","history","operation","notifications"])||tx.kind!=="visit-tx-v1"||Object.keys(x.hashes).some(k=>hash(JSON.stringify(tx[k]))!==x.hashes[k]))throw Error("INTEGRITY_ERROR");
+   const a=s.domain.shards.visit,i=a.findIndex(r=>r.id===x.visitId),event=tx.history,item=tx.record;
+   if(i<0||item.id!==x.visitId||item.type!=="visit"||!same(event.before,a[i])||!same(event.after,item)||event.recordId!==item.id||item.revision!==a[i].revision+1||x.historyIndex!==s.domain.history.length||x.domainGeneration!==s.domain.generation+1||Object.hasOwn(s.domain.operations,x.operationId)||Object.hasOwn(s.medical.ops,x.operationId)||Object.hasOwn(s.notes.ops,x.operationId))throw Error("INTEGRITY_ERROR");
+   a.splice(i,1);a.push(item);s.domain.history.push(event);Object.defineProperty(s.domain.operations,x.operationId,{value:tx.operation,enumerable:true,writable:true,configurable:true});s.domain.generation=x.domainGeneration;s.notifications=tx.notifications;
   }
-  const rowBuckets={};
-  for(const [k,rows] of [...buckets].sort((a,b)=>a[0].localeCompare(b[0])))rowBuckets[k]=putSegments(rows,prior?.manifest.rowBuckets[k]??null,true);
-  const historyBuckets={};
-  for(const [k,rows] of [...historyIndexes(s)].sort((a,b)=>a[0].localeCompare(b[0])))historyBuckets[k]=putSegments(rows,prior?.manifest.historyBuckets[k]??null,true);
+  return s;
+ }
+ function putGraph(s,generation,old,media){
+  const prior=old?.recordGraph,plan=graphPlan(s),buckets=new Map(),rowBuckets=prior?{...prior.manifest.rowBuckets}:{},historyBuckets=prior?{...prior.manifest.historyBuckets}:{},same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+  if(prior){
+   const oldPlan=graphPlan(old.snapshot),dirty=new Map(),pm=prior.manifest;
+   function editBucket(k){if(!dirty.has(k))dirty.set(k,Object.assign(Object.create(null),graphBucket(pm,k,prior.buckets)));return dirty.get(k)}
+   for(const k of overlayIndex(pm).byBucket.keys())editBucket(k);
+   for(const key of new Set([...oldPlan.rows.keys(),...plan.rows.keys()])){
+    const existed=oldPlan.rows.has(key),exists=plan.rows.has(key),before=oldPlan.rows.get(key),after=plan.rows.get(key);
+    if(existed&&exists&&same(before,after))continue;
+    const rows=editBucket(bucketOf(key)),d=rows[key];
+    if(existed){if(!d||d.sha256!==hash(JSON.stringify(before))||!same(graphValue(d),before))throw Error("INTEGRITY_ERROR")}
+    else if(d)throw Error("INTEGRITY_ERROR");
+    if(exists)rows[key]=putGraphValue(after,d??null);else delete rows[key];
+   }
+   for(const [k,rows] of dirty){if(Object.keys(rows).length)rowBuckets[k]=putSegments(rows,pm.rowBuckets[k]??null,true);else delete rowBuckets[k]}
+   const before=historyIndexes(old.snapshot),after=historyIndexes(s),canonical=v=>JSON.stringify(Object.entries(v??{}).sort((a,b)=>a[0].localeCompare(b[0])));
+   for(const k of new Set([...before.keys(),...after.keys(),...overlayIndex(pm).historyByBucket.keys()])){
+    const x=before.get(k),y=after.get(k);
+    if(canonical(x)===canonical(y)&&!overlayIndex(pm).historyByBucket.has(k))continue;
+    if(canonical(historyBucket(pm,k))!==canonical(x))throw Error("INTEGRITY_ERROR");
+    if(y)historyBuckets[k]=putSegments(y,pm.historyBuckets[k]??null,true);else delete historyBuckets[k];
+   }
+  }else{
+   for(const [key,value] of plan.rows){const b=bucketOf(key);if(!buckets.has(b))buckets.set(b,Object.create(null));buckets.get(b)[key]=putGraphValue(value)}
+   for(const [k,rows] of buckets)rowBuckets[k]=putSegments(rows);
+   for(const [k,rows] of historyIndexes(s))historyBuckets[k]=putSegments(rows);
+  }
   const viewBase={};for(const [k,v] of Object.entries(viewValues(s)))viewBase[k]=putSegments(v,prior?.manifest.viewBase?.[k]??null,true);
-  const m={schemaVersion:8,generation,historyBuckets,layout:putSegments(plan.layout,prior?.manifest.layout??null,true),rowBuckets,viewBase,viewOverlay:{},
+  const archiveBase={};for(const [k,v] of Object.entries(archiveValues(s)))archiveBase[k]=putSegments(v,prior?.manifest.archiveBase?.[k]??null,true);
+  const m={schemaVersion:8,generation,historyBuckets,layout:putSegments(plan.layout,prior?.manifest.layout??null,true),rowBuckets,viewBase,archiveBase,viewOverlay:{},
    mediaIndex:putSegments(media,old?.mediaIndexDescriptor??null,true),access:putSegments(mediaAccess(s),prior?.manifest.access??null,true),concernHistory:putSegments(concernHistory(s),prior?.manifest.concernHistory??null,true),relationTargets:putSegments(relationTargets(s),prior?.manifest.relationTargets??null,true),visitContext:visitContext(s),overlay:[],chunkBytes};
   m.graphHash=graphHash(m);const manifest=put(m);
-  return {manifest,state:{generation,snapshot:clone(s),media:media.map(mediaMetadata),mediaIndex:clone(media),parts:{},segmentedParts:null,selectiveParts:null,recordGraph:{manifest:m,buckets,rowRefs},manifestRef:manifest,mediaIndexSegments:m.mediaIndex.segments,mediaIndexDescriptor:m.mediaIndex}};
+  return {manifest,state:{generation,snapshot:clone(s),media:media.map(mediaMetadata),mediaIndex:clone(media),parts:{},segmentedParts:null,selectiveParts:null,recordGraph:{manifest:m,buckets:new Map(),rowRefs:null},manifestRef:manifest,mediaIndexSegments:m.mediaIndex.segments,mediaIndexDescriptor:m.mediaIndex}};
  }
  function manifestHead(){
   const h=backend.readHead();if(!exact(h,["generation","manifest"])||!gen(h.generation))throw Error("INTEGRITY_ERROR");
   const m=JSON.parse(read(h.manifest));if(!plain(m)||m.generation!==h.generation||m.chunkBytes!==chunkBytes||![3,4,5,6,7,8].includes(m.schemaVersion))throw Error("INTEGRITY_ERROR");
   if(m.schemaVersion===7&&(!exact(m,["schemaVersion","generation","parts","mediaIndex","chunkBytes"])||!(exact(m.parts,selectiveKeys)||exact(m.parts,[...selectiveKeys,"drafts"]))))throw Error("INTEGRITY_ERROR");
-  if(m.schemaVersion===8&&(!exact(m,["schemaVersion","generation","graphHash","layout","rowBuckets","mediaIndex","access","concernHistory","relationTargets","historyBuckets","visitContext","overlay","viewBase","viewOverlay","chunkBytes"])||!plain(m.historyBuckets)||Object.keys(m.historyBuckets).some(k=>!/^[a-f0-9]{2}$/.test(k))||!digest(m.graphHash)||m.graphHash!==graphHash(m)||!plain(m.rowBuckets)||Object.keys(m.rowBuckets).some(k=>!/^[a-f0-9]{2}$/.test(k))))throw Error("INTEGRITY_ERROR");
-  if(m.schemaVersion===8){overlayIndex(m);checkViewOverlay(m)}
+  if(m.schemaVersion===8&&(!exact(m,["schemaVersion","generation","graphHash","layout","rowBuckets","mediaIndex","access","concernHistory","relationTargets","historyBuckets","visitContext","overlay","viewBase","archiveBase","viewOverlay","chunkBytes"])||!plain(m.historyBuckets)||Object.keys(m.historyBuckets).some(k=>!/^[a-f0-9]{2}$/.test(k))||!digest(m.graphHash)||m.graphHash!==graphHash(m)||!plain(m.rowBuckets)||Object.keys(m.rowBuckets).some(k=>!/^[a-f0-9]{2}$/.test(k))))throw Error("INTEGRITY_ERROR");
+  if(m.schemaVersion===8){if(!exact(m.archiveBase,archiveKeys))throw Error("INTEGRITY_ERROR");overlayIndex(m);checkViewOverlay(m)}
   return {h,m};
  }
  function selectBase(m,k,full){
@@ -368,9 +403,11 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
   if(metadataOnly){const cached=cachedFull();if(cached)return cached}
   const {h,m}=manifestHead();let s,parts={},segmentedParts=null,selectiveParts=null,recordGraph=null,mediaIndex=m.media;
   if(m.schemaVersion===8){
-   const g=readGraph(m);s=g.snapshot;recordGraph={manifest:m,buckets:g.buckets,rowRefs:g.rowRefs};mediaIndex=indexedMedia(m);
+   const packed=metadataOnly&&!!scope(),g=packed?null:readGraph(m);s=packed?readGraphPacked(m):g.snapshot;
+   recordGraph={manifest:m,buckets:g?.buckets??new Map(),rowRefs:g?.rowRefs??null};mediaIndex=indexedMedia(m);
    if(JSON.stringify(readSegments(m.access))!==JSON.stringify(mediaAccess(s))||JSON.stringify(readSegments(m.concernHistory))!==JSON.stringify(concernHistory(s))||JSON.stringify(readSegments(m.relationTargets))!==JSON.stringify(relationTargets(s))||JSON.stringify(m.visitContext)!==JSON.stringify(visitContext(s)))throw Error("INTEGRITY_ERROR");
-   verifyHistoryIndexes(m,s);if(JSON.stringify(readGraphView(m))!==JSON.stringify(snapshotView(s)))throw Error("INTEGRITY_ERROR");
+   if(packed){if(JSON.stringify(effectiveLayout(m))!==JSON.stringify(graphPlan(s).layout))throw Error("INTEGRITY_ERROR")}
+   else{verifyHistoryIndexes(m,s);if(JSON.stringify(readGraphView(m))!==JSON.stringify(snapshotView(s))||JSON.stringify(readGraphPacked(m))!==JSON.stringify(s))throw Error("INTEGRITY_ERROR")}
   }else if(m.schemaVersion===7){
    selectiveParts=m.parts;s={schemaVersion:2,mode:"SYNTHETIC_ONLY"};for(const k of Object.keys(groups))s[k]=selectBase(m,k,true);s.notifications=readSegments(m.parts.notifications);if(m.parts.drafts)s.drafts=readSegments(m.parts.drafts);mediaIndex=indexedMedia(m);
    if(JSON.stringify(readSegments(m.parts.concernHistory))!==JSON.stringify(concernHistory(s))||JSON.stringify(readSegments(m.parts.access))!==JSON.stringify(mediaAccess(s)))throw Error("INTEGRITY_ERROR");
@@ -539,6 +576,7 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
    const meta={layout:plan.layout,mediaIndex:old.mediaIndex,access:mediaAccess(s),concernHistory:concernHistory(s),relationTargets:relationTargets(s)};
    for(const [k,v] of [...historyIndexes(s)].sort((a,b)=>a[0].localeCompare(b[0])))meta["history-"+k]=v;
    for(const [k,v] of Object.entries(viewValues(s)))meta["view-"+k]=v;
+   for(const [k,v] of Object.entries(archiveValues(s)))meta["archive-"+k]=v;
    const metaKeys=Object.keys(meta),same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
    const saved=getCheckpoint();
    let st=saved===null?null:JSON.parse(read(saved));
@@ -566,6 +604,7 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
     if(k==="mediaIndex")return old.mediaIndexDescriptor;
     if(k==="access"||k==="concernHistory")return old.selectiveParts?.[k]??null;
     if(k.startsWith("view-"))return old.selectiveParts?.[k.slice(5)]??null;
+    if(k.startsWith("archive-"))return old.selectiveParts?.[k.slice(8)]??null;
     return null;
    }
    while(!st.candidate&&Object.keys(st.bucketDone).length===bucketKeys.length&&Object.keys(st.metaDone).length<metaKeys.length&&writes<maxWrites&&!shouldYield()){
@@ -579,9 +618,9 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
     if(p.at===raw.length){st.metaDone[k]={units:p.units,sha256:p.sha256,segments:p.segments};st.partialMeta=null}else st.partialMeta=p;
    }
    if(!st.candidate&&Object.keys(st.bucketDone).length===bucketKeys.length&&Object.keys(st.metaDone).length===metaKeys.length&&writes<maxWrites&&!shouldYield()){
-    const historyBuckets={},viewBase={};
-    for(const k of metaKeys){const d=st.metaDone[k],raw=JSON.stringify(meta[k]);if(!d||d.units!==raw.length||d.sha256!==hash(raw))throw Error("INTEGRITY_ERROR");d.segments.forEach(checkRef);if(k.startsWith("history-"))historyBuckets[k.slice(8)]=d;if(k.startsWith("view-"))viewBase[k.slice(5)]=d}
-    const next={schemaVersion:8,generation:h.generation+1,historyBuckets,layout:st.metaDone.layout,rowBuckets:st.bucketDone,viewBase,viewOverlay:{},mediaIndex:st.metaDone.mediaIndex,access:st.metaDone.access,concernHistory:st.metaDone.concernHistory,relationTargets:st.metaDone.relationTargets,visitContext:visitContext(s),overlay:[],chunkBytes};
+    const historyBuckets={},viewBase={},archiveBase={};
+    for(const k of metaKeys){const d=st.metaDone[k],raw=JSON.stringify(meta[k]);if(!d||d.units!==raw.length||d.sha256!==hash(raw))throw Error("INTEGRITY_ERROR");d.segments.forEach(checkRef);if(k.startsWith("history-"))historyBuckets[k.slice(8)]=d;if(k.startsWith("view-"))viewBase[k.slice(5)]=d;if(k.startsWith("archive-"))archiveBase[k.slice(8)]=d}
+    const next={schemaVersion:8,generation:h.generation+1,historyBuckets,layout:st.metaDone.layout,rowBuckets:st.bucketDone,viewBase,archiveBase,viewOverlay:{},mediaIndex:st.metaDone.mediaIndex,access:st.metaDone.access,concernHistory:st.metaDone.concernHistory,relationTargets:st.metaDone.relationTargets,visitContext:visitContext(s),overlay:[],chunkBytes};
     next.graphHash=graphHash(next);st.candidate=put(next);writes++;
    }
    // Re-read each individual record in bounded verification batches. Do not
@@ -596,7 +635,7 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
      st.verified++;count++;
     }
     if(st.verified===ordered.length&&!shouldYield()){
-     if(!same(readSegments(next.layout),plan.layout)||!same(indexedMedia(next),old.mediaIndex)||!same(readGraphView(next),snapshotView(s))||!same(readSegments(next.access),mediaAccess(s))||!same(readSegments(next.relationTargets),relationTargets(s)))throw Error("INTEGRITY_ERROR");
+     if(!same(readSegments(next.layout),plan.layout)||!same(indexedMedia(next),old.mediaIndex)||!same(readGraphView(next),snapshotView(s))||!same(readGraphPacked(next),s)||!same(readSegments(next.access),mediaAccess(s))||!same(readSegments(next.relationTargets),relationTargets(s)))throw Error("INTEGRITY_ERROR");
      st.ready=true;
     }
    }
