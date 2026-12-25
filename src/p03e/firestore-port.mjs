@@ -6,8 +6,8 @@ const hashId=v=>typeof v==="string"&&/^[0-9a-f]{64}$/.test(v);
 const assert=(v,code="INTEGRITY_ERROR")=>{if(!v)throw Error(code)};
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const clone=v=>JSON.parse(JSON.stringify(v));
-function createFirestoreTransport({project,namespace,request}){
- assert(/^nyanz-fs-[a-z0-9][a-z0-9-]{2,17}$/.test(project||"")&&!project.endsWith("-")&&/^candidate_[a-z0-9]{12,32}$/.test(namespace||"")&&typeof request==="function","INVALID_CONFIG");
+function createFirestoreTransport({project,namespace,request,allowLab=false}){
+ assert((/^nyanz-fs-[a-z0-9][a-z0-9-]{2,17}$/.test(project||"")||allowLab===true&&/^nyanz-lab-[a-z0-9][a-z0-9-]{2,17}$/.test(project||""))&&!project.endsWith("-")&&/^candidate_[a-z0-9]{12,32}$/.test(namespace||"")&&typeof request==="function","INVALID_CONFIG");
  const base="projects/"+project+"/databases/(default)/documents",prefix=base+"/"+namespace+"/";
  // Document IDs are controlled by the storage adapter, never the browser.
  const name=id=>{assert(safeId(id));return prefix+id};
@@ -43,41 +43,56 @@ function createFirestoreTransport({project,namespace,request}){
 // media and actual original bytes stay on the independently guarded Drive port.
 function createFirestoreJournalPort({store,drivePort,hash,byteSize,enabled}){
  assert(store&&drivePort&&[store.get,store.getMany,store.commit,drivePort.withLock,hash,byteSize,enabled].every(f=>typeof f==="function"),"INVALID_CONFIG");
- const max=2*1024*1024,units=64*1024;let held=false,observed=undefined;
+ const max=2*1024*1024,units=64*1024;let held=false,observed=undefined,batch=null,cache=null,cachedBytes=0;
  const requireLock=()=>{assert(held,"LOCK_REQUIRED");assert(enabled()===true,"DISABLED")};
- function withLock(fn){assert(enabled()===true,"DISABLED");assert(!held,"BUSY");return drivePort.withLock(()=>{held=true;observed=undefined;try{requireLock();return fn()}finally{held=false;observed=undefined}})}
+ function withLock(fn){assert(enabled()===true,"DISABLED");assert(!held,"BUSY");return drivePort.withLock(()=>{held=true;observed=undefined;batch=null;cache=new Map();cachedBytes=0;try{requireLock();return fn()}finally{held=false;observed=undefined;batch=null;cache=null;cachedBytes=0}})}
  function split(raw){const out=[];for(let start=0;start<raw.length;){let end=Math.min(start+units,raw.length);if(end<raw.length&&/[\uD800-\uDBFF]/.test(raw[end-1]))end--;out.push(raw.slice(start,end));start=end}return out.length?out:[""]}
  const idFor=(key,i)=>key+"-"+i;
- function getBlob(key){requireLock();assert(typeof key==="string"&&/^fs-[a-f0-9]{64}$/.test(key));const first=store.get(idFor(key,0));assert(first);
-  const a=first.value;assert(a?.format===1&&a.index===0&&Number.isSafeInteger(a.count)&&a.count>=1&&a.count<=33&&Number.isSafeInteger(a.bytes)&&a.bytes>=0&&a.bytes<=max&&a.sha===key.slice(3));
-  const remaining=store.getMany(Array.from({length:a.count-1},(_,i)=>idFor(key,i+1)));const all=[first,...remaining];
+ function remember(key,raw){if(!cache.has(key)&&cachedBytes+byteSize(raw)<=16*1024*1024){cache.set(key,raw);cachedBytes+=byteSize(raw)}}
+ function partHeader(first,key){assert(first);const a=first.value;assert(a?.format===1&&a.index===0&&Number.isSafeInteger(a.count)&&a.count>=1&&a.count<=33&&Number.isSafeInteger(a.bytes)&&a.bytes>=0&&a.bytes<=max&&a.sha===key.slice(3));return a}
+ function joinParts(key,first,remaining){const a=partHeader(first,key),all=[first,...remaining];assert(all.length===a.count);
   const raw=all.map((v,i)=>{assert(v&&v.value?.format===1&&v.value.sha===a.sha&&v.value.index===i&&v.value.count===a.count&&v.value.bytes===a.bytes&&typeof v.value.text==="string"&&v.value.text.length<=units);return v.value.text}).join("");
-  assert(byteSize(raw)===a.bytes&&hash(raw)===a.sha);return raw
+  assert(byteSize(raw)===a.bytes&&hash(raw)===a.sha);remember(key,raw);return raw
  }
- function putBlob(raw){requireLock();assert(typeof raw==="string"&&byteSize(raw)<=max,"SIZE_LIMIT");const sha=hash(raw);assert(hashId(sha));const key="fs-"+sha,parts=split(raw),bytes=byteSize(raw);
-  const rows=parts.map((text,index)=>({id:idFor(key,index),version:null,value:{format:1,index,count:parts.length,bytes,sha,text}}));
-  // Bound each commit below 10 MiB even for JSON escaping. No head references
-  // the object until every part is durably created and verified.
-  for(let at=0;at<rows.length;at+=8){const batch=rows.slice(at,at+8);try{store.commit(batch)}catch(e){
-   // An ambiguous provider response must not permit a partial object. A
-   // pre-existing identical content-addressed part is safe to reuse.
-   const existing=store.getMany(batch.map(x=>x.id));
-   if(existing.some((x,i)=>x&&!same(x.value,batch[i].value)))throw Error("INTEGRITY_ERROR");
-   const missing=batch.filter((_,i)=>!existing[i]);if(missing.length){if(e.message!=="FIRESTORE_CONFLICT")throw e;store.commit(missing)}
-  }}
-  return key
+ function keyOK(key){assert(typeof key==="string"&&/^fs-[a-f0-9]{64}$/.test(key))}
+ function getBlob(key){requireLock();keyOK(key);if(batch?.has(key))return batch.get(key);if(cache.has(key))return cache.get(key);const first=store.get(idFor(key,0)),a=partHeader(first,key);return joinParts(key,first,store.getMany(Array.from({length:a.count-1},(_,i)=>idFor(key,i+1))))}
+ // Batch read validated immutable blobs. Bound the response size and retain
+ // only a request-local cache; never cache across a physical lock.
+ function prefetchBlobs(refs){
+  requireLock();const pending=new Map();for(const ref of refs){keyOK(ref.key);assert(Number.isSafeInteger(ref.bytes)&&ref.bytes>=0&&ref.bytes<=max&&ref.key==="fs-"+ref.sha256);if(!cache.has(ref.key)&&!batch?.has(ref.key))pending.set(ref.key,ref)}
+  let group=[],size=0;
+  function fetchGroup(){if(!group.length)return;const first=store.getMany(group.map(r=>idFor(r.key,0)));for(let i=0;i<group.length;i++){const key=group[i].key,a=partHeader(first[i],key);assert(a.bytes===group[i].bytes);joinParts(key,first[i],store.getMany(Array.from({length:a.count-1},(_,j)=>idFor(key,j+1))))}group=[];size=0}
+  for(const r of pending.values()){if(group.length>=50||group.length&&size+r.bytes>2*1024*1024)fetchGroup();group.push(r);size+=r.bytes}fetchGroup()
+ }
+ function makeRows(key,raw){const sha=key.slice(3),parts=split(raw),bytes=byteSize(raw);return parts.map((text,index)=>({id:idFor(key,index),version:null,value:{format:1,index,count:parts.length,bytes,sha,text}}))}
+ function durableRows(rows){
+  // Avoid a failed write for content-addressed objects already present.
+  const prior=store.getMany(rows.map(x=>x.id));for(let i=0;i<rows.length;i++)if(prior[i])assert(same(prior[i].value,rows[i].value));
+  const missing=rows.filter((_,i)=>!prior[i]);if(missing.length){try{store.commit(missing)}catch(e){const check=store.getMany(missing.map(x=>x.id));if(!check.every((x,i)=>x&&same(x.value,missing[i].value)))throw e}}
+  const actual=store.getMany(rows.map(x=>x.id));assert(actual.every((x,i)=>x&&same(x.value,rows[i].value)));
+ }
+ function flushBatch(){
+  requireLock();if(!batch)return;
+  let rows=[],bytes=0;const flush=()=>{if(rows.length)durableRows(rows);rows=[];bytes=0};
+  for(const [key,raw] of batch){for(const row of makeRows(key,raw)){const n=byteSize(JSON.stringify(row));if(rows.length>=40||rows.length&&bytes+n>2*1024*1024)flush();rows.push(row);bytes+=n}}flush();
+  for(const [key,raw] of batch)remember(key,raw);batch=null
+ }
+ function beginBatch(){requireLock();assert(batch===null);batch=new Map()}
+ function putBlob(raw){requireLock();assert(typeof raw==="string"&&byteSize(raw)<=max,"SIZE_LIMIT");const sha=hash(raw);assert(hashId(sha));const key="fs-"+sha;
+  if(batch){if(batch.has(key))assert(batch.get(key)===raw);else batch.set(key,raw);return key}
+  const rows=makeRows(key,raw);for(let at=0;at<rows.length;at+=8)durableRows(rows.slice(at,at+8));remember(key,raw);return key
  }
  function validateHead(v){assert(plain(v)&&Object.keys(v).length===2&&Number.isSafeInteger(v.generation)&&v.generation>=0&&plain(v.manifest)&&/^fs-[a-f0-9]{64}$/.test(v.manifest.key)&&hashId(v.manifest.sha256)&&v.manifest.key==="fs-"+v.manifest.sha256&&Number.isSafeInteger(v.manifest.bytes)&&v.manifest.bytes>=0&&v.manifest.bytes<=max)}
  function readHead(){requireLock();const d=store.get("head");if(!d){assert(store.get("initialized")===null);observed=null;return null}validateHead(d.value);observed=d;return clone(d.value)}
- function writeHead(v){requireLock();validateHead(v);if(observed===undefined)readHead();const old=observed;assert(v.generation===(old?old.value.generation+1:0));assert(byteSize(getBlob(v.manifest.key))===v.manifest.bytes);
+ function writeHead(v){requireLock();validateHead(v);flushBatch();if(observed===undefined)readHead();const old=observed;assert(v.generation===(old?old.value.generation+1:0));assert(byteSize(getBlob(v.manifest.key))===v.manifest.bytes);
   const rows=[{id:"head",value:clone(v),version:old?.version??null}];if(!old)rows.push({id:"initialized",value:{format:1},version:null});
   observed=undefined;store.commit(rows)
  }
  // Import checkpoint is isolated from Drive upload staging and from live HEAD.
  function readStageHead(){requireLock();const d=store.get("restore-stage");if(!d)return null;const v=d.value;validateHead(v);assert(v.generation>=1);return clone(v)}
- function writeStageHead(v){requireLock();validateHead(v);const old=store.get("restore-stage");if(old)validateHead(old.value);assert(v.generation===(old?old.value.generation+1:1));assert(byteSize(getBlob(v.manifest.key))===v.manifest.bytes);store.commit([{id:"restore-stage",value:clone(v),version:old?.version??null}])}
+ function writeStageHead(v){requireLock();validateHead(v);flushBatch();const old=store.get("restore-stage");if(old)validateHead(old.value);assert(v.generation===(old?old.value.generation+1:1));assert(byteSize(getBlob(v.manifest.key))===v.manifest.bytes);store.commit([{id:"restore-stage",value:clone(v),version:old?.version??null}])}
  function empty(){requireLock();return store.get("head")===null&&store.get("initialized")===null&&store.get("restore-stage")===null}
- const port={withLock,putBlob,getBlob,readHead,writeHead,readStageHead,writeStageHead,empty};
+ const port={withLock,putBlob,getBlob,readHead,writeHead,readStageHead,writeStageHead,empty,beginBatch,flushBatch,prefetchBlobs};
  for(const k of ["putOriginal","getOriginal","getOriginalThumbnail","renameOriginal"])if(typeof drivePort[k]==="function")port[k]=(...args)=>{requireLock();return drivePort[k](...args)};
  return port
 }

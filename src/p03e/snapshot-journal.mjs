@@ -243,6 +243,7 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
  }
  function readGraph(m,{view=false}={}){
   const buckets=new Map(),used=new Set(),layout=effectiveLayout(m),rowRefs=[];
+  if(typeof backend.prefetchBlobs==="function"&&!view){backend.prefetchBlobs(Object.values(m.rowBuckets).flatMap(d=>d.segments));const refs=[];for(const k of graphBucketKeys(m))for(const d of Object.values(graphBucket(m,k,buckets)))refs.push(...graphDescriptor(d));backend.prefetchBlobs(refs)}
   function walk(node,path){
    if(!plain(node))throw Error("INTEGRITY_ERROR");
    if(view&&path.length===2&&Object.hasOwn(groups,path[0])){
@@ -446,6 +447,7 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
   if(metadataOnly){const cached=cachedFull();if(cached)return cached}
   const {h,m}=manifestHead();let s,parts={},segmentedParts=null,selectiveParts=null,recordGraph=null,mediaIndex=m.media;
   if(m.schemaVersion===8){
+   if(typeof backend.prefetchBlobs==="function")backend.prefetchBlobs([...m.layout.segments,...m.mediaIndex.segments,...m.access.segments,...m.concernHistory.segments,...m.relationTargets.segments,...Object.values(m.historyBuckets).flatMap(d=>d.segments),...Object.values(m.viewBase).flatMap(d=>d.segments),...Object.values(m.archiveBase).flatMap(d=>d.segments),...m.overlay.map(x=>x.ref)]);
    const packed=metadataOnly&&!!scope(),g=packed?null:readGraph(m);s=packed?readGraphPacked(m):g.snapshot;
    recordGraph={manifest:m,buckets:g?.buckets??new Map(),rowRefs:g?.rowRefs??null};mediaIndex=indexedMedia(m);
    if(JSON.stringify(readSegments(m.access))!==JSON.stringify(mediaAccess(s))||JSON.stringify(readSegments(m.concernHistory))!==JSON.stringify(concernHistory(s))||JSON.stringify(readSegments(m.relationTargets))!==JSON.stringify(relationTargets(s))||JSON.stringify(m.visitContext)!==JSON.stringify(visitContext(s)))throw Error("INTEGRITY_ERROR");
@@ -474,6 +476,7 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
  function locked(fn){try{return backend.withLock(fn)}catch(e){return no(code(e))}}
  function publish(s,generation,old=null,lookup=resolveMedia){const media=collect(s,old?.mediaIndex||[],lookup).map(x=>x.existing||putMedia(x.m,x.meta));const result=publishIndex(s,generation,old,media);if(result.ok&&typeof backend.renameOriginal==="function"){try{const names=originalNamePlan(s,media,hash),previous=old?originalNamePlan(old.snapshot,old.mediaIndex,hash):new Map();for(const m of media)if(m.raw&&previous.get(m.id)!==names.get(m.id))backend.renameOriginal(m.raw,m,names.get(m.id))}catch{} /* owner sweep repairs any transient naming failure without replaying a record save */}return result}
  function publishIndex(s,generation,old,media){let manifest,verifiedNext=null;
+  if(typeof backend.beginBatch==="function")backend.beginBatch();
   // Keep one small immutable JSON snapshot per generation; originals remain separate.
   // Above the existing per-blob limit, retain the independently validated shard format.
   const packed={schemaVersion:5,generation,snapshot:s,media,chunkBytes};

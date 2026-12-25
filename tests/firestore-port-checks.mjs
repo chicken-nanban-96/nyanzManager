@@ -36,3 +36,11 @@ f.docs.delete(f.prefix+"head");port.withLock(()=>assert.throws(()=>port.readHead
 enabled=false;assert.throws(()=>port.withLock(()=>{}),/DISABLED/);
 console.log("Firestore REST: Unicode multi-document immutable object, repeat, CAS conflict, response loss, missing object/head, disabled and isolated project passed.");
 export {fakeFirestore};
+
+const g=fakeFirestore(),tr=createFirestoreTransport({project:"nyanz-fs-fixture",namespace:"candidate_123456789abc",request:g.request}),bp=createFirestoreJournalPort({store:tr,drivePort,hash,byteSize,enabled:()=>true});
+const value=JSON.stringify({seed:"batch",text:"猫🐾"});const key="fs-"+hash(value),rh={key,sha256:hash(value),bytes:byteSize(value)};
+bp.withLock(()=>{bp.beginBatch();assert.equal(bp.putBlob(value),key);assert.equal(bp.getBlob(key),value);assert.equal(g.docs.size,0)});
+bp.withLock(()=>{assert.equal(bp.readHead(),null);bp.beginBatch();bp.putBlob(value);bp.writeHead({generation:0,manifest:rh});assert.equal(bp.readHead().generation,0)});
+bp.withLock(()=>{bp.prefetchBlobs([rh,rh]);assert.equal(bp.getBlob(key),value)});
+bp.withLock(()=>{bp.readHead();bp.beginBatch();const next=bp.putBlob('{"next":true}');g.fail("before");assert.throws(()=>bp.writeHead({generation:1,manifest:{key:next,sha256:next.slice(3),bytes:13}}));assert.equal(bp.readHead().generation,0)});
+console.log("Firestore verified batch publication, request-local prefetch, and non-publication on failure passed.");
