@@ -55,7 +55,13 @@ server=make();assert.deepEqual(get("visit",second.id).data.item,oldSecond);asser
 assert.equal(send("record.update",req).data.id,first.id);
 assert.equal(send("record.update",{...req,operationId:"stale-visit"}).code,"CONFLICT");
 const page=send("record.historyPage",{target:{type:"visit",id:first.id},offset:0,limit:30,generation:null});assert.ok(page.ok,page.code);assert.ok(page.data.items.length>=1);
-const after=j().readCurrent({metadataOnly:true});assert.ok(after.ok,after.code);assert.ok(after.data.snapshot.domain.history.some(h=>h.recordId===first.id));
+const hist=send("record.historyPage",{target:{type:"visit",id:first.id},offset:0,limit:1,generation:null});assert.ok(hist.ok,hist.code);assert.deepEqual(hist.data.items,page.data.items.slice(0,1));assert.equal(hist.data.total,page.data.total);
+const staleHist=send("record.historyPage",{target:{type:"visit",id:first.id},offset:0,limit:1,generation:0});assert.equal(staleHist.code,"STALE_GENERATION");
+src.reset();assert.ok(send("record.historyPage",{target:{type:"visit",id:first.id},offset:0,limit:1,generation:null}).ok);assert.ok(src.metrics().reads<=7,JSON.stringify(src.metrics()));
+src.reset();assert.ok(send("operation.status",{operationId:"visit-edit"}).ok);assert.ok(src.metrics().reads<=5,JSON.stringify(src.metrics()));
+assert.equal(send("operation.status",{operationId:"visit-edit"},member).code,"NOT_FOUND");
+assert.equal(send("record.historyPage",{target:{type:"visit",id:first.id},offset:0,limit:1,generation:null},"x".repeat(43)).code,"SESSION_EXPIRED");
+const after=j().readCurrent({metadataOnly:true});assert.ok(after.ok,after.code);assert.ok(after.data.snapshot.domain.history.some(h=>h.recordId===first.id));assert.deepEqual(page.data.items,after.data.snapshot.domain.history.filter(h=>h.recordId===first.id&&h.type==="visit").reverse());
 assert.ok(after.data.snapshot.domain.operations["visit-edit"]);assert.equal(after.data.snapshot.drafts.owners["fixture-member"].draft.value.title,"private draft");
 assert.ok(j().readMediaCurrent("fixture-member").ok);
 const arc=memory("arc-"),dst=memory("dst-"),backup=createIndependentBackup({mode:"SYNTHETIC_ONLY",sourceId:"src",archiveId:"arc",archivePort:arc.p,emptyArchive:arc.empty,hash,hashBytes:hash,byteSize,detectMedia,now});

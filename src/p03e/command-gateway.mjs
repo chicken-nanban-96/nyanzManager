@@ -124,6 +124,14 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
      if(z.ok)return z.data.item.deletedAt?no("NOT_FOUND"):ok(z.data);
      if(z.code!=="NOT_IMPLEMENTED"&&z.code!=="VALIDATION_ERROR")return z;
     }
+    if(r.action==="record.historyPage"&&typeof journal.readHistoryCurrent==="function"){
+     if(!exact(p,["offset","limit","generation","target"])||!exact(p.target,["type","id"])||![...types,"benefitUse"].includes(p.target.type)||!id(p.target.id)||!revision(p.offset)||!Number.isSafeInteger(p.limit)||p.limit<1||p.limit>30||!(p.generation===null||revision(p.generation)))return no("VALIDATION_ERROR");
+     const z=journal.readHistoryCurrent({type:p.target.type,key:p.target.id,offset:p.offset,limit:p.limit,generation:p.generation});if(z.code!=="NOT_IMPLEMENTED")return z;
+    }
+    if(r.action==="operation.status"&&typeof journal.readOperationCurrent==="function"){
+     if(!exact(p,["operationId"])||!id(p.operationId))return no("VALIDATION_ERROR");
+     const z=journal.readOperationCurrent(actor,p.operationId);if(z.ok)return ok({operationId:p.operationId,result:resultOf(z.data.entry),generation:z.data.generation});if(z.code!=="NOT_IMPLEMENTED")return z;
+    }
     const read=r.action==="view.load"&&p.historyMode==="paged"&&p.includeDrafts===true&&typeof journal.readViewCurrent==="function"&&deferMedia?journal.readViewCurrent():journal.readCurrent(deferMedia?{metadataOnly:true}:undefined);if(!read.ok)return read;
     const {snapshot:s,generation,media=[]}=read.data,committed=new Map(media.map(m=>[m.id,m])),t=now();
     const draftState=s.drafts||{generation:0,owners:{"fixture-admin":{},"fixture-member":{}}};
