@@ -3616,7 +3616,7 @@ function disableNyanzLive(){return disableP03g()}
    const p=d.properties;if(p.get("P03L_HTTP_ENABLE")!=="0")return no("HTTP_MUST_BE_DISABLED");
    p03gConfig_(p);
    const port=createDrivePort({...d,fastGuard:true,reuseCreatedMeta:true}),cache=new Map();let units=0;
-   const backend={...port,withLock(fn){return port.withLock(()=>{if(p.get("P03L_HTTP_ENABLE")!=="0"||p.get("P03L_INIT")!=="COMPLETE"||p.get("P03L_NATIVE_SEED_COMPLETE")!=="YES"||!port.readAuth())throw Error("DISABLED");try{return fn()}finally{cache.clear();units=0}})},getBlob(k){if(cache.has(k))return cache.get(k);const v=port.getBlob(k);if(typeof v==="string"&&units+v.length<=8*1024*1024){cache.set(k,v);units+=v.length}return v}};
+   const backend={...port,withLock(fn){return port.withLock(()=>{if(!nfLegacyAllowed_(d)||p.get("P03L_HTTP_ENABLE")!=="0"||p.get("P03L_INIT")!=="COMPLETE"||p.get("P03L_NATIVE_SEED_COMPLETE")!=="YES"||!port.readAuth())throw Error("DISABLED");try{return fn()}finally{cache.clear();units=0}})},getBlob(k){if(cache.has(k))return cache.get(k);const v=port.getBlob(k);if(typeof v==="string"&&units+v.length<=8*1024*1024){cache.set(k,v);units+=v.length}return v}};
    const j=createP03gJournal_({mode:"LIVE_PRIVATE",backend,hash:d.hash,hashBytes:d.hashBytes,byteSize:d.byteSize,detectMedia:p03gDetectMedia_,compact:true,reuseParts:true,deferMedia:true,selectiveReads:true,...p03gCapacityProfile_(p)});
    const key="P03L_OPTIMIZE_CHECKPOINT",started=d.nowMs();
    const z=j.repartitionStep({getCheckpoint:()=>{const v=p.get(key);return v===null?null:JSON.parse(v)},setCheckpoint:r=>p.set(key,JSON.stringify(r)),clearCheckpoint:()=>{if(p.get(key)!==null)p.remove(key)},shouldYield:()=>d.nowMs()-started>=90000,maxWrites:3});
@@ -3690,7 +3690,7 @@ function tickNyanzLiveBackup(){
  const r=liveBackupBatch_(d);console.log(JSON.stringify(r));return r;
 }
 function installNyanzLiveMaintenance(){
- const d=p03gLiveDeps_(),p=d.properties,id=p.get("P03L_BACKUP_ROOT_ID");if(p.get(NYANZ_FS_LIVE_BACKEND_)==="NATIVE"){if(!nfRoute_(d))return {ok:false,code:"DISABLED"};for(const name of ["tickNyanzLiveImport","tickNyanzOriginalNames","tickNyanzPortableBackup","tickNyanzPortableRestore","tickNyanzRecordTrial","tickNyanzRecordMigration","tickNyanzFreshBackup","tickNyanzThumbnailWarmup"])liveReconcileMaintenanceTrigger_(name,false,5);liveReconcileMaintenanceTrigger_("tickNyanzLiveBackup",true,5);liveReconcileMaintenanceTrigger_("runP03gNotifications",true,15);return {ok:true,code:"MAINTENANCE_INSTALLED"}}if(!nfLegacyAllowed_(d))return {ok:false,code:"DISABLED"};
+ const d=p03gLiveDeps_(),p=d.properties,id=p.get("P03L_BACKUP_ROOT_ID");if(p.get(NYANZ_FS_LIVE_BACKEND_)==="NATIVE"){if(!nfRoute_(d))return {ok:false,code:"DISABLED"};for(const name of ["tickNyanzLiveImport","tickNyanzOriginalNames","tickNyanzPortableBackup","tickNyanzPortableRestore","tickNyanzRecordTrial","tickNyanzRecordMigration","tickNyanzFreshBackup","tickNyanzThumbnailWarmup","tickNyanzLiveStorageOptimization","resumeNyanzRecordTrial","tickNyanzFirestoreMigration"])liveReconcileMaintenanceTrigger_(name,false,5);liveReconcileMaintenanceTrigger_("tickNyanzLiveBackup",true,5);liveReconcileMaintenanceTrigger_("runP03gNotifications",true,15);return {ok:true,code:"MAINTENANCE_INSTALLED"}}if(!nfLegacyAllowed_(d))return {ok:false,code:"DISABLED"};
  try{
   const ready=createDrivePort(d).withLock(()=>{
    if(p.get("P03L_INIT")!=="COMPLETE"||!p03gHttpEnabled_(p)||!id||id===d.rootId||id===p.get("P03L_RESTORE_ROOT_ID")||!livePrivate_(d.drive.folder(id),d.ownerEmail)||d.drive.folder(id).name!=="NyanzManager-P03l-Backup-LIVE")return false;
@@ -4799,7 +4799,7 @@ function createLogicalArchive({archive,sourceId,archiveId,hash,hashBytes,byteSiz
  function index(snapshot,media){assert(plain(snapshot)&&Array.isArray(media)&&media.length<=10000,"SIZE_LIMIT");const ids=new Set(),needed=new Set();let size=0;for(const m of media){verifyMeta(m);assert(!ids.has(m.id));ids.add(m.id);size+=m.size}
  assert(size<=2*1024**3,"SIZE_LIMIT");function walk(x){if(!x||typeof x!=="object")return;if(Object.hasOwn(x,"attachmentId")&&!["sample-photo","sample-pdf","sample-video"].includes(x.attachmentId))needed.add(x.attachmentId);for(const v of Object.values(x))walk(v)}walk(snapshot);assert(needed.size===ids.size&&[...needed].every(v=>ids.has(v)),"MEDIA_NOT_CONNECTED");validateSnapshot(snapshot,ids);
  return {snapshotHash:hash(JSON.stringify(snapshot)),mediaHash:hash(JSON.stringify(media)),originalBytes:size}}
- function write(name,text){assert(typeof text==="string"&&byteSize(text)<=safeMax,"SIZE_LIMIT");const old=archive.readText(name);if(old===null)archive.putText(name,text);else assert(old===text);assert(archive.readText(name)===text,"WRITE_FAILED")}
+ function write(name,text){assert(typeof text==="string"&&byteSize(text)<=safeMax,"SIZE_LIMIT");const old=archive.readText(name);if(old!==null){assert(old===text);return}archive.putText(name,text);assert(archive.readText(name)===text,"WRITE_FAILED")}
  function parse(filename){const raw=archive.readText(filename);if(raw===null)return null;assert(typeof raw==="string"&&byteSize(raw)<=safeMax,"SIZE_LIMIT");try{return JSON.parse(raw)}catch{fail("INTEGRITY_ERROR")}}
  function load(run,{complete=true}={}){
   const m=parse(name(run,"manifest"));if(!m)fail("NOT_READY");
@@ -4824,23 +4824,27 @@ function createLogicalArchive({archive,sourceId,archiveId,hash,hashBytes,byteSiz
   write(name(run,"capture-plan"),JSON.stringify({sourceHead:inv.head,refs}));
   write(name(run,"manifest"),JSON.stringify(m));return ok(m)
  }
- function captureStep({run,sourceJournal,sourcePort,maxFiles=4}={}){
+ function captureStep({run,sourceJournal,sourcePort,maxFiles=4,offset=0}={}){
   return guard(()=>{
    assert(id(run)&&sourceJournal&&sourcePort&&int(maxFiles)&&maxFiles>=1&&maxFiles<=20,"INVALID_CONFIG");
    const manifestName=name(run,"manifest");if(archive.readText(manifestName)===null){assert(archive.readText(name(run,"complete"))===null);const z=sourcePlan(run,sourceJournal);if(!z.ok)return z}
    const x=load(run,{complete:false}),m=x.manifest;assert(m.sourceId===sourceId,"SOURCE_MISMATCH");const plan=parse(name(run,"capture-plan"));assert(plan&&hash(JSON.stringify(plan.sourceHead))===m.sourceHeadHash&&Array.isArray(plan.refs)&&plan.refs.length===m.media.length);
    for(let i=0;i<m.media.length;i++){const e=plan.refs[i],v=m.media[i];assert(same(e.meta,v)&&id(e.ref.key)&&e.ref.sha256===v.sha256&&e.ref.bytes===v.size)}
-   if(archive.readText(name(run,"complete"))!==null){load(run);return ok({complete:true,progress:m.media.length,total:m.media.length,sourceGeneration:m.sourceGeneration})}
-   // Progress inferred from immutable verified receipts, not a mutable counter.
-   let progress=0,copied=0;
-   for(const e of plan.refs){const meta=e.meta,receipt=name(run,"verified-"+meta.id),seen=parse(receipt);
+   const complete=parse(name(run,"complete"));if(complete){assert(complete.format===m.format&&complete.manifestHash===x.manifestHash&&complete.originals===m.media.length,"INTEGRITY_ERROR");return ok({complete:true,progress:m.media.length,total:m.media.length,sourceGeneration:m.sourceGeneration})}
+   // A saved cursor skips prior work. Recheck all immutable receipts before marking complete.
+   assert(int(offset)&&offset<=plan.refs.length,"INVALID_REFERENCE");
+   const receiptValue=meta=>({id:meta.id,sha256:meta.sha256,size:meta.size});
+   const receiptFor=meta=>parse(name(run,"verified-"+meta.id));
+   if(offset>0){const meta=plan.refs[offset-1].meta,seen=receiptFor(meta);if(seen===null)offset=0;else assert(same(seen,receiptValue(meta)))}
+   let progress=offset,copied=0;
+   for(let i=offset;i<plan.refs.length;i++){const e=plan.refs[i],meta=e.meta,receipt=name(run,"verified-"+meta.id),seen=receiptFor(meta);
     if(seen){assert(same(seen,{id:meta.id,sha256:meta.sha256,size:meta.size}));progress++;continue}
     if(copied>=maxFiles)break;
     let bytes=original(meta);if(!bytes){const b=sourcePort.withLock(()=>sourcePort.getOriginal(e.ref,meta));assert(b instanceof Uint8Array&&b.length===meta.size&&hashBytes(b)===meta.sha256);
      archive.putBinary(bin(meta),b,meta.mime);bytes=original(meta);assert(bytes,"WRITE_FAILED")}
     write(receipt,JSON.stringify({id:meta.id,sha256:meta.sha256,size:meta.size}));progress++;copied++;
    }
-   if(progress===m.media.length){write(name(run,"complete"),JSON.stringify({format:m.format,manifestHash:hash(JSON.stringify(m)),originals:progress}));load(run)}
+   if(progress===m.media.length){if(offset>0){for(let i=0;i<offset;i++){const meta=plan.refs[i].meta,seen=receiptFor(meta);if(seen===null){progress=i;break}assert(same(seen,receiptValue(meta)))}}if(progress===m.media.length)write(name(run,"complete"),JSON.stringify({format:m.format,manifestHash:x.manifestHash,originals:progress}))}
    return ok({complete:progress===m.media.length,progress,total:m.media.length,sourceGeneration:m.sourceGeneration,copied})
   })
  }
@@ -4852,10 +4856,11 @@ function createLogicalArchive({archive,sourceId,archiveId,hash,hashBytes,byteSiz
   return true
  }
  function verifyReady(run){return guard(()=>{const x=load(run);return verified(x,run)?ok({sourceGeneration:x.manifest.sourceGeneration,snapshotHash:x.manifest.snapshotHash,mediaHash:x.manifest.mediaHash}):no("BACKUP_NOT_VERIFIED")})}
- function verifyStep(run,offset=0,limit=4){return guard(()=>{
+ function verifyStep(run,offset=0,limit=4,{sequential=false}={}){return guard(()=>{
   const x=load(run);assert(int(offset)&&offset<=x.media.length&&int(limit)&&limit>=1&&limit<=20,"INVALID_REFERENCE");const end=Math.min(x.media.length,offset+limit);
   for(const m of x.media.slice(offset,end)){assert(original(m),"MEDIA_NOT_CONNECTED");write(name(run,"integrity-"+m.id),JSON.stringify(verifyReceipt(x,m)))}
-  let progress=0;for(const m of x.media){const receipt=parse(name(run,"integrity-"+m.id));if(receipt===null)break;assert(same(receipt,verifyReceipt(x,m)));progress++}
+  let progress=0;if(sequential&&offset>0&&end<x.media.length){const m=x.media[offset-1],receipt=parse(name(run,"integrity-"+m.id));if(receipt!==null){assert(same(receipt,verifyReceipt(x,m)));progress=end}}
+  if(progress===0){for(const m of x.media){const receipt=parse(name(run,"integrity-"+m.id));if(receipt===null)break;assert(same(receipt,verifyReceipt(x,m)));progress++}}
   if(progress===x.media.length)write(name(run,"integrity"),JSON.stringify({manifestHash:x.manifestHash,originals:progress}));
   return ok({complete:progress===x.media.length,progress,total:x.media.length,sourceGeneration:x.manifest.sourceGeneration,snapshotHash:x.manifest.snapshotHash,mediaHash:x.manifest.mediaHash})
  })}
@@ -4887,7 +4892,7 @@ function createLogicalArchive({archive,sourceId,archiveId,hash,hashBytes,byteSiz
  function exportManifest(run){return guard(()=>{const {x,raw,media,bytes}=browserExport(run);return ok({sourceGeneration:x.manifest.sourceGeneration,createdAt:x.manifest.createdAt,snapshotHash:hash(raw),mediaHash:hash(JSON.stringify(media)),snapshotUnits:raw.length,snapshotBytes:bytes,originals:media.length,media})})}
  function exportSnapshot(run,offset){return guard(()=>{const {raw}=browserExport(run);assert(int(offset)&&offset<raw.length&&offset%(512*1024)===0,"INVALID_REFERENCE");const text=raw.slice(offset,offset+512*1024);return ok({offset,text,eof:offset+text.length===raw.length})})}
  function exportOriginal(run,key,offset){return guard(()=>{const {x}=browserExport(run),m=x.media.find(v=>v.id===key);assert(m,"NOT_FOUND");assert(int(offset)&&offset<m.size&&offset%(1024*1024)===0,"INVALID_REFERENCE");const o=original(m);assert(o,"MEDIA_NOT_CONNECTED");const end=Math.min(m.size,offset+1024*1024),hex=Array.from(o.bytes.subarray(offset,end),v=>v.toString(16).padStart(2,"0")).join("");return ok({id:key,offset,hex,eof:end===m.size})})}
- function catalogue(run,offset,limit){return guard(()=>{const x=load(run);assert(int(offset)&&int(limit)&&limit>=1&&limit<=30,"INVALID_REFERENCE");const types=new Set(["cat","hospital","visit","chartNumber","examination","concern","appointment","membership","examinationPlan","calendarEvent","medicine","folder","tag","template","examinationType","appointmentPurpose"]);const rows=[...Object.values(x.snapshot.domain.shards),...Object.values(x.snapshot.medical.records),...Object.values(x.snapshot.notes.records)].flat().filter(r=>types.has(r.type)).map(r=>({id:r.id,type:r.type,title:String(r.title||r.name||r.courseName||r.purposeText||r.typeNameSnapshot||r.hospitalNameSnapshot||r.type).slice(0,200),date:r.date?.value??r.scheduled?.date??r.plannedDate?.value??r.eventDate??"",deleted:!!r.deletedAt}));rows.sort((a,b)=>String(b.date).localeCompare(String(a.date))||a.type.localeCompare(b.type)||a.id.localeCompare(b.id));const items=rows.slice(offset,offset+limit);return ok({sourceGeneration:x.manifest.sourceGeneration,createdAt:x.manifest.createdAt,total:rows.length,offset,nextOffset:offset+items.length<rows.length?offset+items.length:null,items})})}
+ function catalogue(run,offset,limit){return guard(()=>{const x=load(run);assert(int(offset)&&int(limit)&&limit>=1&&limit<=30,"INVALID_REFERENCE");const types=new Set(["cat","hospital","visit","chartNumber","examination","concern","appointment","membership","examinationPlan","calendarEvent","medicine","folder","tag","template","note","examinationType","appointmentPurpose"]);const rows=[...Object.values(x.snapshot.domain.shards),...Object.values(x.snapshot.medical.records),...Object.values(x.snapshot.notes.records)].flat().filter(r=>types.has(r.type)).map(r=>({id:r.id,type:r.type,title:String(r.title||r.name||r.courseName||r.purposeText||r.typeNameSnapshot||r.hospitalNameSnapshot||r.type).slice(0,200),date:r.date?.value??r.scheduled?.date??r.plannedDate?.value??r.eventDate??"",deleted:!!r.deletedAt}));rows.sort((a,b)=>String(b.date).localeCompare(String(a.date))||a.type.localeCompare(b.type)||a.id.localeCompare(b.id));const items=rows.slice(offset,offset+limit);return ok({sourceGeneration:x.manifest.sourceGeneration,createdAt:x.manifest.createdAt,total:rows.length,offset,nextOffset:offset+items.length<rows.length?offset+items.length:null,items})})}
  function restorePreview(run,selection){return guard(()=>{const x=load(run),y=selection===null?x:selectSnapshot(x,selection),media=y.media;return ok({sourceGeneration:x.manifest.sourceGeneration,selected:selection===null?null:selection.length,dependencies:selection===null?null:y.dependencies.length,originals:media.length,originalBytes:media.reduce((n,m)=>n+m.size,0)})})}
  return {captureStep,verifyStep,verifyReady,exportJson,exportCsv,restoreStep,previewSelection,status,exportManifest,exportSnapshot,exportOriginal,catalogue,restorePreview}
 }
@@ -4999,7 +5004,7 @@ function createLogicalBackupController({archive,sourceJournal,sourcePort,readSta
     if(s.active.paused)return null;return copy(s.active)
    });if(!plan)return {ok:true,code:"NOT_DUE"};
    const at=now();let r;
-   try{r=plan.phase==="capture"?archive.captureStep({run:plan.run,sourceJournal,sourcePort,maxFiles:2}):archive.verifyStep(plan.run,plan.offset,2)}catch{r=no("MAINTENANCE")}
+   try{r=plan.phase==="capture"?archive.captureStep({run:plan.run,sourceJournal,sourcePort,maxFiles:2,offset:plan.offset}):archive.verifyStep(plan.run,plan.offset,2,{sequential:true})}catch{r=no("MAINTENANCE")}
    // Independent final archive verification may read many files. Never hold the application state lock for it.
    if(r.ok&&r.data?.complete&&plan.phase==="verify"){try{const v=archive.verifyReady(plan.run);if(!v.ok)r=v}catch{r=no("MAINTENANCE")}}
    return withStateLock(()=>{
@@ -5007,7 +5012,7 @@ function createLogicalBackupController({archive,sourceJournal,sourcePort,readSta
     const x=r.data??{},complete=r.ok&&x.complete&&plan.phase==="verify";
     s.lastStep={at,code:r.ok?"OK":r.code,complete:!!complete,progress:x.progress??null,total:x.total??null,sourceGeneration:x.sourceGeneration??null,backupGeneration:plan.generation};
     if(!r.ok){if(r.code!=="BUSY")s.active.paused=true;save(s);return r}
-    if(plan.phase==="capture"&&x.complete){s.active.phase="verify";s.active.offset=0}
+    if(plan.phase==="capture"){s.active.offset=x.progress;if(x.complete){s.active.phase="verify";s.active.offset=0}}
     else if(plan.phase==="verify"){s.active.offset=x.progress;if(complete){
      s.history.push({at:now(),backupGeneration:plan.generation,sourceGeneration:x.sourceGeneration,originals:x.total,run:plan.run});s.history=s.history.slice(-12);s.lastCompleteAt=now();s.lastCheckedAt=now();s.lastCompleteGeneration=plan.generation;s.active=null;if(s.requestedAt!==null&&s.requestedAt<=at)s.requestedAt=null;
     }}
@@ -5058,8 +5063,8 @@ function nfPrepare_(d){
 function nfStep_(d){
  let s=nfState_(d);nfAssert_(s&&["capture","verify","migrate","restore","ready"].includes(s.phase)&&d.properties.get("P03L_HTTP_ENABLE")==="0"&&d.properties.get(NYANZ_FS_LIVE_BACKEND_)==="DRIVE","HTTP_MUST_BE_DISABLED");if(s.phase==="ready")return nfOk_({phase:"ready",complete:true});
  const archive=nfArchive_(d,s,true),archiveId=d.properties.get("P03L_FS_ARCHIVE_ROOT_ID");nfAssert_(!s.archiveId||s.archiveId===archiveId,"BACKUP_SOURCE_CHANGED");s.archiveId=archiveId;const port=nfDrive_(d),source=livePortableJournal_(d,port);let z;
- if(s.phase==="capture"){z=archive.captureStep({run:s.run,sourceJournal:source,sourcePort:port,maxFiles:2});if(z.ok&&z.data.complete){s.phase="verify";s.offset=0}}
- else if(s.phase==="verify"){z=archive.verifyStep(s.run,s.offset,2);if(z.ok){s.offset=z.data.progress;if(z.data.complete)s.phase="migrate"}}
+ if(s.phase==="capture"){z=archive.captureStep({run:s.run,sourceJournal:source,sourcePort:port,maxFiles:2,offset:s.offset});if(z.ok){s.offset=z.data.progress;if(z.data.complete){s.phase="verify";s.offset=0}}}
+ else if(s.phase==="verify"){z=archive.verifyStep(s.run,s.offset,2,{sequential:true});if(z.ok){s.offset=z.data.progress;if(z.data.complete)s.phase="migrate"}}
  else if(s.phase==="migrate"){const store=nfStore_(d,s),destination=nfJournal_(d,s,port,store),migration=nyanzLiveArchive_.createFirestoreMigration({sourceJournal:source,sourcePort:port,destinationJournal:destination,sourceId:s.sourceId,destinationId:s.namespace,archiveService:archive,run:s.run,emptyDestination:()=>store.query().length===0,hash:d.hash,hashBytes:d.hashBytes,readPlan:()=>s.plan,writePlan:v=>{s.plan=v;nfSave_(d,s)}});z=migration.step();if(z.ok&&z.data.complete){s.proof={snapshotHash:z.data.snapshotHash,mediaHash:z.data.mediaHash,sourceGeneration:z.data.sourceGeneration};s.phase="restore"}}
  else if(s.phase==="restore"){const restoreId=livePortableFolder_(d,"P03L_FS_RESTORE_ROOT_ID",true,"NyanzManager-FirestoreRestore-LIVE"),restorePort=nfDrive_(d,{restoreId}),store=nfStore_(d,s,s.restoreNamespace);nfAssert_(!s.restoreId||s.restoreId===restoreId,"RESTORE_MISMATCH");s.restoreId=restoreId;nfLock_(d.lock,()=>{const p=d.properties;for(const [k,v] of [["P03L_FS_RESTORE_ENABLE","LIVE_PRIVATE"],["P03L_FS_RESTORE_ROOT_ID",restoreId]]){const old=p.get(k);nfAssert_(old===null||old===v,"UNSAFE_ROOT");if(old===null)p.set(k,v)}});z=archive.restoreStep({run:s.run,destinationId:restoreId,destinationJournal:nfJournal_(d,s,restorePort,store),emptyDestination:()=>store.query().length===0&&d.drive.empty(restoreId)});if(z.ok&&z.data.complete){nfAssert_(z.data.snapshotHash===s.proof.snapshotHash);s.phase="ready"}}
  if(!z.ok)return z;nfSave_(d,s);return nfOk_({phase:s.phase,complete:s.phase==="ready",progress:z.data.progress??null,total:z.data.total??null,recordsDone:z.data.recordsDone??null,recordsTotal:z.data.recordsTotal??null})
@@ -5113,12 +5118,12 @@ function nfPrepareRecovery_(d,selected=false){
 }
 function nfRecoveryStep_(d){
  const p=d.properties,s=nfState_(d),r=nfRecoveryState_(d);nfAssert_(nfRoute_(d)&&r?.phase==="restore"&&r.project===s.project&&r.namespace!==s.namespace&&r.namespace!==s.restoreNamespace,"NOT_READY");
- const archive=nfArchive_(d,s),check=archive.verifyReady(r.run);if(!check.ok)return check;
+ const archive=nfArchive_(d,s);if(!r.root){const check=archive.verifyReady(r.run);if(!check.ok)return check}
  const root=livePortableFolder_(d,"P03L_FS_RECOVERY_ROOT_ID",true,"NyanzManager-FirestoreRecovery-LIVE");
  nfAssert_(![s.archiveId,s.restoreId,s.sourceId].includes(root)&&(!r.root||r.root===root),"UNSAFE_ROOT");r.root=root;
  nfLock_(d.lock,()=>{p.set("P03L_FS_RECOVERY_ENABLE","LIVE_PRIVATE");p.set("P03L_FS_RECOVERY_STATE",JSON.stringify(r))});
  const port=nfDrive_(d,{restoreId:root,recovery:true}),store=nfStore_(d,s,r.namespace),journal=nfJournal_(d,s,port,store),z=archive.restoreStep({run:r.run,destinationId:root,destinationJournal:journal,emptyDestination:()=>store.query().length===0&&d.drive.empty(root),selection:nfReadSelection_(d,r)});
- if(!z.ok)return z;if(z.data.complete){const actual=journal.readPortableCurrent();nfAssert_(actual.ok&&actual.data.inventory.snapshotHash===z.data.snapshotHash,"RESTORE_MISMATCH");r.phase="complete";r.proof={snapshotHash:actual.data.inventory.snapshotHash,mediaHash:actual.data.inventory.mediaHash};nfLock_(d.lock,()=>{p.set("P03L_FS_RECOVERY_STATE",JSON.stringify(r));const backup=JSON.parse(p.get("P03L_FS_BACKUP_STATE")||"null"),plan=backup?.restorePlan;if(plan&&plan.run===r.run&&plan.backupGeneration===r.backupGeneration&&(plan.selectionRef&&r.selectionRef?plan.selectionRef===r.selectionRef:nfSame_(nfReadSelection_(d,plan),nfReadSelection_(d,r)))){backup.restorePlan=null;p.set("P03L_FS_BACKUP_STATE",JSON.stringify(backup))}})}
+ if(!z.ok)return z;if(z.data.complete){const check=archive.verifyReady(r.run);if(!check.ok)return check;const actual=journal.readPortableCurrent();nfAssert_(actual.ok&&actual.data.inventory.snapshotHash===z.data.snapshotHash,"RESTORE_MISMATCH");r.phase="complete";r.proof={snapshotHash:actual.data.inventory.snapshotHash,mediaHash:actual.data.inventory.mediaHash};nfLock_(d.lock,()=>{p.set("P03L_FS_RECOVERY_STATE",JSON.stringify(r));const backup=JSON.parse(p.get("P03L_FS_BACKUP_STATE")||"null"),plan=backup?.restorePlan;if(plan&&plan.run===r.run&&plan.backupGeneration===r.backupGeneration&&(plan.selectionRef&&r.selectionRef?plan.selectionRef===r.selectionRef:nfSame_(nfReadSelection_(d,plan),nfReadSelection_(d,r)))){backup.restorePlan=null;p.set("P03L_FS_BACKUP_STATE",JSON.stringify(backup))}})}
  return nfOk_({phase:r.phase,complete:r.phase==="complete",progress:z.data.progress??null,total:z.data.total??null,recordsDone:z.data.recordsDone??null,recordsTotal:z.data.recordsTotal??null})
 }
 // Cancel only the pending intent / isolated recovery; retain every archived and restored file.

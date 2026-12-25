@@ -42,7 +42,7 @@ function createLogicalBackupController({archive,sourceJournal,sourcePort,readSta
     if(s.active.paused)return null;return copy(s.active)
    });if(!plan)return {ok:true,code:"NOT_DUE"};
    const at=now();let r;
-   try{r=plan.phase==="capture"?archive.captureStep({run:plan.run,sourceJournal,sourcePort,maxFiles:2}):archive.verifyStep(plan.run,plan.offset,2)}catch{r=no("MAINTENANCE")}
+   try{r=plan.phase==="capture"?archive.captureStep({run:plan.run,sourceJournal,sourcePort,maxFiles:2,offset:plan.offset}):archive.verifyStep(plan.run,plan.offset,2,{sequential:true})}catch{r=no("MAINTENANCE")}
    // Independent final archive verification may read many files. Never hold the application state lock for it.
    if(r.ok&&r.data?.complete&&plan.phase==="verify"){try{const v=archive.verifyReady(plan.run);if(!v.ok)r=v}catch{r=no("MAINTENANCE")}}
    return withStateLock(()=>{
@@ -50,7 +50,7 @@ function createLogicalBackupController({archive,sourceJournal,sourcePort,readSta
     const x=r.data??{},complete=r.ok&&x.complete&&plan.phase==="verify";
     s.lastStep={at,code:r.ok?"OK":r.code,complete:!!complete,progress:x.progress??null,total:x.total??null,sourceGeneration:x.sourceGeneration??null,backupGeneration:plan.generation};
     if(!r.ok){if(r.code!=="BUSY")s.active.paused=true;save(s);return r}
-    if(plan.phase==="capture"&&x.complete){s.active.phase="verify";s.active.offset=0}
+    if(plan.phase==="capture"){s.active.offset=x.progress;if(x.complete){s.active.phase="verify";s.active.offset=0}}
     else if(plan.phase==="verify"){s.active.offset=x.progress;if(complete){
      s.history.push({at:now(),backupGeneration:plan.generation,sourceGeneration:x.sourceGeneration,originals:x.total,run:plan.run});s.history=s.history.slice(-12);s.lastCompleteAt=now();s.lastCheckedAt=now();s.lastCompleteGeneration=plan.generation;s.active=null;if(s.requestedAt!==null&&s.requestedAt<=at)s.requestedAt=null;
     }}
