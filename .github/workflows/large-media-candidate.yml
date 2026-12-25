@@ -16,3 +16,4 @@ jobs:
           node-version: '22'
       - run: node tests/drive-resumable-checks.mjs
       - run: node tests/incremental-sha256-checks.mjs
+      - run: node tests/large-media-controller-checks.mjs

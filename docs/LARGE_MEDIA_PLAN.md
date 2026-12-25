@@ -15,3 +15,5 @@ Remaining integration gates:
 Google documentation: https://developers.google.com/workspace/drive/api/guides/manage-uploads and https://developers.google.com/apps-script/guides/services/quotas
 
 Additional candidate primitives: incremental SHA-256 over bounded browser slices, and provider-side original copy with reserved destination ID plus digest/metadata verification. Copy API behavior and sharing still require real Drive smoke tests. These are not connected to current application routes.
+
+Implemented the durable actor-scoped upload workflow and bounded browser sender; tests cover an actual 25 MiB+ byte stream with simulated provider, response-loss resume, idempotent finalization and other supported file types. Caller must still connect authenticated gateway, private Drive adapter and verified staging adopter. No production route advertises the feature yet.
