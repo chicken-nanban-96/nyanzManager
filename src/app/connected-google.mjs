@@ -13,7 +13,7 @@ function showLoggedOut(confirmed){
  const img=document.createElement("img");img.src=document.body.dataset.liveUi==="true"?"./icon-brand-192.png":"./icon-192.png";img.alt="";
  const title=document.createElement("h1");title.textContent="にゃんまね";
  const subtitle=document.createElement("p");subtitle.className="logout-message";subtitle.textContent=confirmed?"ログアウトしました。":"端末の認証情報を消去しました。サーバー側の失効は未確認です。";
- const farewell=document.createElement("p");farewell.className="login-subtitle";farewell.textContent=confirmed?"またね、にゃん！ 🐾":"ログイン画面から再接続できます。";
+ const farewell=document.createElement("p");farewell.className="login-subtitle";farewell.textContent=confirmed?"またね、でし！":"ログイン画面から再接続できます。";
  const b=document.createElement("button");b.type="button";b.className="primary";b.textContent="ログイン画面に戻る";b.addEventListener("click",()=>location.replace(REDIRECT));
  panel.append(img,title,subtitle,farewell,b);view.replaceChildren(panel);
 }
