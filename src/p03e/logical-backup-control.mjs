@@ -3,7 +3,7 @@
 // separate worker lock and acquires the state lock only for state transitions.
 const ok=data=>({ok:true,code:"OK",data}),no=code=>({ok:false,code}),int=x=>Number.isSafeInteger(x)&&x>=0,copy=x=>JSON.parse(JSON.stringify(x)),same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const schedules={off:0,daily:1,weekly:7,monthly:30};
-function createLogicalBackupController({archive,sourceJournal,sourcePort,readState,writeState,withStateLock,withWorkerLock,uuid,now=()=>Date.now()}){
+function createLogicalBackupController({archive,sourceJournal,sourcePort,readState,writeState,withStateLock,withWorkerLock,uuid,packSelection=selection=>({selection:copy(selection)}),readSelection=plan=>plan.selection,now=()=>Date.now()}){
  const initial=()=>({schedule:"weekly",requestedAt:null,lastStep:null,lastCompleteAt:null,lastCompleteGeneration:null,lastCheckedAt:null,history:[],active:null,next:0,restorePlan:null});
  const state=()=>{const s=readState()??initial();if(!Object.hasOwn(schedules,s.schedule)||!int(s.next)||!Array.isArray(s.history)||s.history.length>12)throw Error("INTEGRITY_ERROR");return copy(s)};
  const save=s=>writeState(copy(s)),status=s=>({configured:true,schedule:s.schedule,requestedAt:s.requestedAt,lastStep:s.lastStep,lastCompleteAt:s.lastCompleteAt,lastCompleteGeneration:s.lastCompleteGeneration,lastCheckedAt:s.lastCheckedAt,history:s.history.map(({run,...v})=>v)});
@@ -16,6 +16,8 @@ function createLogicalBackupController({archive,sourceJournal,sourcePort,readSta
    if(action==="schedule"){if(!Object.hasOwn(schedules,p.schedule))return no("VALIDATION_ERROR");s.schedule=p.schedule;save(s);return ok(status(s))}
    if(action==="purgeGuard"){if(s.active||s.requestedAt!==null)return no("BACKUP_IN_PROGRESS");if(!last)return no("BACKUP_REQUIRED");const v=archive.verifyReady(last.run);return v.ok?ok({}):no("BACKUP_REQUIRED")}
    if(action==="auditStatus")return ok(null);
+   // A pending restore stays pinned even when newer backups roll the display history forward.
+   if(action==="restorePlan"&&s.restorePlan){const plan=s.restorePlan;if(plan.backupGeneration!==p.generation||!same(readSelection(plan),p.selection))return no("RESTORE_PLAN_EXISTS");return report(archive.restorePreview(plan.run,p.selection),{backupGeneration:plan.backupGeneration,requestedAt:plan.requestedAt})}
    if(!last)return no("BACKUP_REQUIRED");
    if(p.generation!==undefined&&p.generation!==null&&p.generation!==last.backupGeneration)return no("STALE_GENERATION");
    const g=last.backupGeneration,run=last.run;
@@ -26,8 +28,7 @@ function createLogicalBackupController({archive,sourceJournal,sourcePort,readSta
    if(action==="restorePreview"||action==="restorePlan"){
     const preview=archive.restorePreview(run,p.selection);if(!preview.ok)return preview;
     if(action==="restorePreview")return report(preview,{backupGeneration:g});
-    if(s.restorePlan){if(s.restorePlan.backupGeneration!==g||!same(s.restorePlan.selection,p.selection))return no("RESTORE_PLAN_EXISTS");return report(preview,{backupGeneration:g,requestedAt:s.restorePlan.requestedAt})}
-    s.restorePlan={backupGeneration:g,run,selection:copy(p.selection),requestedAt:now()};save(s);return report(preview,{backupGeneration:g,requestedAt:s.restorePlan.requestedAt})
+    s.restorePlan={backupGeneration:g,run,...packSelection(p.selection),requestedAt:now()};save(s);return report(preview,{backupGeneration:g,requestedAt:s.restorePlan.requestedAt})
    }
    return no("VALIDATION_ERROR")
   }catch{return no("MAINTENANCE")}

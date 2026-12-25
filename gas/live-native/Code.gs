@@ -4807,14 +4807,15 @@ function createLogicalArchive({archive,sourceId,archiveId,hash,hashBytes,byteSiz
   const snapshot={schemaVersion:m.schemaVersion,mode:m.mode};const seen=new Set();
   for(const p of m.parts){assert(groups.includes(p.kind)&&!seen.has(p.kind)&&digest(p.sha256)&&int(p.bytes)&&p.bytes<=safeMax);seen.add(p.kind);const raw=archive.readText(name(run,p.kind));assert(typeof raw==="string"&&byteSize(raw)===p.bytes&&hash(raw)===p.sha256);try{snapshot[p.kind]=JSON.parse(raw)}catch{fail("INTEGRITY_ERROR")}}
   assert(groups.slice(0,4).every(k=>seen.has(k)));const h=index(snapshot,m.media);assert(h.snapshotHash===m.snapshotHash&&h.mediaHash===m.mediaHash&&h.originalBytes===m.originalBytes);
-  if(complete){const z=parse(name(run,"complete"));assert(z&&z.format===m.format&&z.manifestHash===hash(JSON.stringify(m))&&z.originals===m.media.length,"NOT_READY")}
-  return {manifest:m,snapshot,media:m.media}
+  const manifestHash=hash(JSON.stringify(m));if(complete){const z=parse(name(run,"complete"));assert(z&&z.format===m.format&&z.manifestHash===manifestHash&&z.originals===m.media.length,"NOT_READY")}
+  return {manifest:m,manifestHash,snapshot,media:m.media}
  }
  function original(m){verifyMeta(m);const b=archive.readBinary(bin(m));if(b===null)return null;assert(b instanceof Uint8Array&&b.length===m.size&&hashBytes(b)===m.sha256);return {...m,bytes:b}}
  function sourcePlan(run,journal){
   const d=readPortableSource(journal);if(!d.ok)return d;
   const {inventory:inv,snapshot,media,generation}=d.data,h=index(snapshot,media.map(clean));assert(generation===inv.head.generation&&h.snapshotHash===inv.snapshotHash&&h.mediaHash===inv.mediaHash,"STALE_GENERATION");
-  const refs=media.map(clean).map(m=>{const row=inv.entries.find(e=>e.kind==="original"&&e.meta.id===m.id);assert(row&&same(row.meta,m)&&row.ref.sha256===m.sha256&&row.ref.bytes===m.size,"NATIVE_ORIGINAL_REQUIRED");return {meta:m,ref:row.ref}});
+  const originals=new Map(inv.entries.filter(e=>e.kind==="original").map(e=>[e.meta.id,e]));
+  const refs=media.map(clean).map(m=>{const row=originals.get(m.id);assert(row&&same(row.meta,m)&&row.ref.sha256===m.sha256&&row.ref.bytes===m.size,"NATIVE_ORIGINAL_REQUIRED");return {meta:m,ref:row.ref}});
   const parts=groups.filter(k=>Object.hasOwn(snapshot,k)).map(kind=>{const raw=JSON.stringify(snapshot[kind]);assert(byteSize(raw)<=safeMax,"SIZE_LIMIT");return {kind,bytes:byteSize(raw),sha256:hash(raw)}});
   // Persist plain JSON per logical group; manifest written last. If interrupted
   // before manifest, the same source generation can be retried without overwrite.
@@ -4843,10 +4844,10 @@ function createLogicalArchive({archive,sourceId,archiveId,hash,hashBytes,byteSiz
    return ok({complete:progress===m.media.length,progress,total:m.media.length,sourceGeneration:m.sourceGeneration,copied})
   })
  }
- function verifyReceipt(x,m){return {manifestHash:hash(JSON.stringify(x.manifest)),id:m.id,sha256:m.sha256,size:m.size}}
+ function verifyReceipt(x,m){return {manifestHash:x.manifestHash,id:m.id,sha256:m.sha256,size:m.size}}
  function verified(x,run){
   const receipt=parse(name(run,"integrity"));if(receipt===null)return false;
-  assert(same(receipt,{manifestHash:hash(JSON.stringify(x.manifest)),originals:x.media.length}));
+  assert(same(receipt,{manifestHash:x.manifestHash,originals:x.media.length}));
   for(const m of x.media)assert(same(parse(name(run,"integrity-"+m.id)),verifyReceipt(x,m)));
   return true
  }
@@ -4855,7 +4856,7 @@ function createLogicalArchive({archive,sourceId,archiveId,hash,hashBytes,byteSiz
   const x=load(run);assert(int(offset)&&offset<=x.media.length&&int(limit)&&limit>=1&&limit<=20,"INVALID_REFERENCE");const end=Math.min(x.media.length,offset+limit);
   for(const m of x.media.slice(offset,end)){assert(original(m),"MEDIA_NOT_CONNECTED");write(name(run,"integrity-"+m.id),JSON.stringify(verifyReceipt(x,m)))}
   let progress=0;for(const m of x.media){const receipt=parse(name(run,"integrity-"+m.id));if(receipt===null)break;assert(same(receipt,verifyReceipt(x,m)));progress++}
-  if(progress===x.media.length)write(name(run,"integrity"),JSON.stringify({manifestHash:hash(JSON.stringify(x.manifest)),originals:progress}));
+  if(progress===x.media.length)write(name(run,"integrity"),JSON.stringify({manifestHash:x.manifestHash,originals:progress}));
   return ok({complete:progress===x.media.length,progress,total:x.media.length,sourceGeneration:x.manifest.sourceGeneration,snapshotHash:x.manifest.snapshotHash,mediaHash:x.manifest.mediaHash})
  })}
  // CSV is a convenience export, not a substitute for the full JSON archive.
@@ -4941,8 +4942,8 @@ function createFirestoreMigration({sourceJournal,sourcePort,destinationJournal,s
    if(!z.ok||!z.data.complete)return z;
    const after=sourceJournal.portableInventory();if(!after.ok)return after;assert(same(after.data.head,plan.head),"STALE_GENERATION");
    const actual=readPortableSource(destinationJournal);if(!actual.ok)return actual;assert(same(actual.data.snapshot,snapshot)&&same(actual.data.media.map(clean),expected));
-   const nextInv=ok(actual.data.inventory);
-   for(const m of expected){const a=inv.entries.find(e=>e.kind==="original"&&e.meta.id===m.id),b=nextInv.data.entries.find(e=>e.kind==="original"&&e.meta.id===m.id);assert(a&&b&&same(a.ref,b.ref)&&same(a.meta,b.meta),"ORIGINAL_REF_CHANGED")}
+   const sourceRefs=new Map(inv.entries.filter(e=>e.kind==="original").map(e=>[e.meta.id,e])),destinationRefs=new Map(actual.data.inventory.entries.filter(e=>e.kind==="original").map(e=>[e.meta.id,e]));
+   for(const m of expected){const a=sourceRefs.get(m.id),b=destinationRefs.get(m.id);assert(a&&b&&same(a.ref,b.ref)&&same(a.meta,b.meta),"ORIGINAL_REF_CHANGED")}
    return ok({...z.data,sourceGeneration:generation,snapshotHash:plan.snapshotHash,mediaHash:plan.mediaHash,readyForReview:true,activated:false})
   }catch(e){return no(/^[A-Z_]{3,50}$/.test(e.message||"")?e.message:"MAINTENANCE")}
  }
@@ -4959,7 +4960,7 @@ const nyanzLiveBackup_=(()=>{
 // separate worker lock and acquires the state lock only for state transitions.
 const ok=data=>({ok:true,code:"OK",data}),no=code=>({ok:false,code}),int=x=>Number.isSafeInteger(x)&&x>=0,copy=x=>JSON.parse(JSON.stringify(x)),same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const schedules={off:0,daily:1,weekly:7,monthly:30};
-function createLogicalBackupController({archive,sourceJournal,sourcePort,readState,writeState,withStateLock,withWorkerLock,uuid,now=()=>Date.now()}){
+function createLogicalBackupController({archive,sourceJournal,sourcePort,readState,writeState,withStateLock,withWorkerLock,uuid,packSelection=selection=>({selection:copy(selection)}),readSelection=plan=>plan.selection,now=()=>Date.now()}){
  const initial=()=>({schedule:"weekly",requestedAt:null,lastStep:null,lastCompleteAt:null,lastCompleteGeneration:null,lastCheckedAt:null,history:[],active:null,next:0,restorePlan:null});
  const state=()=>{const s=readState()??initial();if(!Object.hasOwn(schedules,s.schedule)||!int(s.next)||!Array.isArray(s.history)||s.history.length>12)throw Error("INTEGRITY_ERROR");return copy(s)};
  const save=s=>writeState(copy(s)),status=s=>({configured:true,schedule:s.schedule,requestedAt:s.requestedAt,lastStep:s.lastStep,lastCompleteAt:s.lastCompleteAt,lastCompleteGeneration:s.lastCompleteGeneration,lastCheckedAt:s.lastCheckedAt,history:s.history.map(({run,...v})=>v)});
@@ -4972,6 +4973,8 @@ function createLogicalBackupController({archive,sourceJournal,sourcePort,readSta
    if(action==="schedule"){if(!Object.hasOwn(schedules,p.schedule))return no("VALIDATION_ERROR");s.schedule=p.schedule;save(s);return ok(status(s))}
    if(action==="purgeGuard"){if(s.active||s.requestedAt!==null)return no("BACKUP_IN_PROGRESS");if(!last)return no("BACKUP_REQUIRED");const v=archive.verifyReady(last.run);return v.ok?ok({}):no("BACKUP_REQUIRED")}
    if(action==="auditStatus")return ok(null);
+   // A pending restore stays pinned even when newer backups roll the display history forward.
+   if(action==="restorePlan"&&s.restorePlan){const plan=s.restorePlan;if(plan.backupGeneration!==p.generation||!same(readSelection(plan),p.selection))return no("RESTORE_PLAN_EXISTS");return report(archive.restorePreview(plan.run,p.selection),{backupGeneration:plan.backupGeneration,requestedAt:plan.requestedAt})}
    if(!last)return no("BACKUP_REQUIRED");
    if(p.generation!==undefined&&p.generation!==null&&p.generation!==last.backupGeneration)return no("STALE_GENERATION");
    const g=last.backupGeneration,run=last.run;
@@ -4982,8 +4985,7 @@ function createLogicalBackupController({archive,sourceJournal,sourcePort,readSta
    if(action==="restorePreview"||action==="restorePlan"){
     const preview=archive.restorePreview(run,p.selection);if(!preview.ok)return preview;
     if(action==="restorePreview")return report(preview,{backupGeneration:g});
-    if(s.restorePlan){if(s.restorePlan.backupGeneration!==g||!same(s.restorePlan.selection,p.selection))return no("RESTORE_PLAN_EXISTS");return report(preview,{backupGeneration:g,requestedAt:s.restorePlan.requestedAt})}
-    s.restorePlan={backupGeneration:g,run,selection:copy(p.selection),requestedAt:now()};save(s);return report(preview,{backupGeneration:g,requestedAt:s.restorePlan.requestedAt})
+    s.restorePlan={backupGeneration:g,run,...packSelection(p.selection),requestedAt:now()};save(s);return report(preview,{backupGeneration:g,requestedAt:s.restorePlan.requestedAt})
    }
    return no("VALIDATION_ERROR")
   }catch{return no("MAINTENANCE")}
@@ -5044,7 +5046,7 @@ function nfArchiveAdapter_(d,root){
  const find=(name,mime)=>{nfAssert_(/^(nyanz-[A-Za-z0-9_-]{1,230}\.json|original-[a-f0-9]{64}\.[a-z0-9]{1,8})$/.test(name),"INVALID_REFERENCE");const rows=d.drive.filesByName(root,name);nfAssert_(Array.isArray(rows)&&rows.length<=1);return rows.length?check(rows[0],name,mime):null};
  const readText=name=>{const m=find(name,"application/json");return m?d.drive.readText(m.id):null};
  const readBinary=name=>{const m=find(name);return m?d.drive.readBinary(m.id):null};
- return {readText,readBinary,putText:(name,text)=>{nfAssert_(typeof text==="string"&&d.byteSize(text)<=16*1024*1024,"SIZE_LIMIT");const old=find(name,"application/json");if(old)nfAssert_(readText(name)===text);else check(d.drive.createJson(root,name,text),name,"application/json")},putBinary:(name,bytes,mime)=>{nfAssert_(bytes instanceof Uint8Array&&bytes.length>0&&bytes.length<=24*1024*1024,"SIZE_LIMIT");const old=find(name,mime);if(old)nfAssert_(d.hashBytes(readBinary(name))===d.hashBytes(bytes));else check(d.drive.createBinary(root,name,mime,bytes),name,mime)}}
+ return {readText,readBinary,putText:(name,text)=>{nfAssert_(typeof text==="string"&&d.byteSize(text)<=16*1024*1024,"SIZE_LIMIT");const old=find(name,"application/json");if(old)nfAssert_(d.drive.readText(old.id)===text);else check(d.drive.createJson(root,name,text),name,"application/json")},putBinary:(name,bytes,mime)=>{nfAssert_(bytes instanceof Uint8Array&&bytes.length>0&&bytes.length<=24*1024*1024,"SIZE_LIMIT");const old=find(name,mime);if(old)nfAssert_(d.hashBytes(readBinary(name))===d.hashBytes(bytes));else check(d.drive.createBinary(root,name,mime,bytes),name,mime)}}
 }
 function nfArchive_(d,s,create=false){
  const archiveId=livePortableFolder_(d,"P03L_FS_ARCHIVE_ROOT_ID",create,"NyanzManager-FirestoreArchive-LIVE");
@@ -5071,7 +5073,7 @@ function nfActivate_(d){
 function nfCancel_(d){return nfLock_(d.lock,()=>{const s=nfState_(d),p=d.properties;nfAssert_(s&&s.phase!=="active"&&s.phase!=="cancelled"&&p.get(NYANZ_FS_LIVE_BACKEND_)==="DRIVE"&&p.get("P03L_HTTP_ENABLE")==="0","NOT_READY");s.phase="cancelled";p.set(NYANZ_FS_LIVE_STATE_,JSON.stringify(s));p.set("P03L_HTTP_ENABLE",s.previousHttp);return nfOk_({phase:s.phase})})}
 function nfBackup_(d,s,{worker=false}={}){
  const p=d.properties,port=worker?nfDrive_(d):null;let opened;const archive=Object.fromEntries(["captureStep","verifyStep","verifyReady","exportManifest","exportSnapshot","exportOriginal","catalogue","restorePreview"].map(k=>[k,(...args)=>(opened??=nfArchive_(d,s))[k](...args)]));
- return nyanzLiveBackup_.createLogicalBackupController({archive,sourceJournal:worker?nfJournal_(d,s,port):null,sourcePort:port,readState:()=>{const raw=p.get("P03L_FS_BACKUP_STATE");if(raw!==null)return JSON.parse(raw);const setting=p.get("P03L_BACKUP_SCHEDULE"),schedule=["off","daily","weekly","monthly"].includes(setting)?setting:"weekly";return {schedule,requestedAt:null,lastStep:null,lastCompleteAt:null,lastCompleteGeneration:null,lastCheckedAt:null,history:[],active:null,next:0,restorePlan:null}},writeState:v=>{const raw=JSON.stringify(v);nfAssert_(d.byteSize(raw)<8000,"SIZE_LIMIT");p.set("P03L_FS_BACKUP_STATE",raw)},withStateLock:fn=>nfLock_(d.lock,fn),withWorkerLock:fn=>nfLock_(LockService.getUserLock(),fn),uuid:d.uuid,now:d.nowMs})
+ return nyanzLiveBackup_.createLogicalBackupController({archive,sourceJournal:worker?nfJournal_(d,s,port):null,sourcePort:port,readState:()=>{const raw=p.get("P03L_FS_BACKUP_STATE");if(raw!==null)return JSON.parse(raw);const setting=p.get("P03L_BACKUP_SCHEDULE"),schedule=["off","daily","weekly","monthly"].includes(setting)?setting:"weekly";return {schedule,requestedAt:null,lastStep:null,lastCompleteAt:null,lastCompleteGeneration:null,lastCheckedAt:null,history:[],active:null,next:0,restorePlan:null}},writeState:v=>{const raw=JSON.stringify(v);nfAssert_(d.byteSize(raw)<8000,"SIZE_LIMIT");p.set("P03L_FS_BACKUP_STATE",raw)},withStateLock:fn=>nfLock_(d.lock,fn),withWorkerLock:fn=>nfLock_(LockService.getUserLock(),fn),uuid:d.uuid,packSelection:selection=>nfPackSelection_(d,selection),readSelection:plan=>nfReadSelection_(d,plan),now:d.nowMs})
 }
 function nfServer_(d,{http=false}={}){
  const s=nfState_(d),p=d.properties;nfAssert_(nfRoute_(d),"NOT_READY");const config=p03gConfig_(p),store=nfStore_(d,s),raw=nfDrive_(d,{lazy:true}),port={...raw,withLock:fn=>raw.withLock(()=>{nfAssert_(nfRoute_(d)&&nfSame_(nfState_(d),s)&&p.get("P03L_INIT")==="COMPLETE"&&(!http||p03gHttpEnabled_(p)),"DISABLED");return fn()})};
@@ -5097,12 +5099,15 @@ function startNyanzFirestoreMigration(){
 }
 // Backup recovery stays isolated. It never switches the HTTP route or erases a live record.
 function nfRecoveryState_(d){const raw=d.properties.get("P03L_FS_RECOVERY_STATE");return raw===null?null:JSON.parse(raw)}
+function nfSelectionAdapter_(d){return nfArchiveAdapter_(d,livePortableFolder_(d,"P03L_FS_ARCHIVE_ROOT_ID",false,"NyanzManager-FirestoreArchive-LIVE"))}
+function nfPackSelection_(d,selection){if(selection===null)return {selection:null};const raw=JSON.stringify(selection),digest=d.hash(raw),name="nyanz-selection-"+digest+".json";const adapter=nfSelectionAdapter_(d);adapter.putText(name,raw);nfAssert_(adapter.readText(name)===raw,"WRITE_FAILED");return {selectionRef:digest}}
+function nfReadSelection_(d,plan){if(Object.hasOwn(plan,"selection"))return plan.selection;nfAssert_(/^[a-f0-9]{64}$/.test(plan.selectionRef||""));const raw=nfSelectionAdapter_(d).readText("nyanz-selection-"+plan.selectionRef+".json");nfAssert_(typeof raw==="string"&&d.hash(raw)===plan.selectionRef);const selection=JSON.parse(raw);nfAssert_(Array.isArray(selection)&&selection.length>0&&selection.every(x=>typeof x==="string"&&/^[A-Za-z0-9_-]{1,100}$/.test(x))&&new Set(selection).size===selection.length);return selection}
 function nfPrepareRecovery_(d,selected=false){
  return nfLock_(d.lock,()=>{const p=d.properties,s=nfState_(d),old=nfRecoveryState_(d);nfAssert_(nfRoute_(d)&&(!old||old.phase==="complete"||old.phase==="cancelled"),"NOT_READY");
  const backup=JSON.parse(p.get("P03L_FS_BACKUP_STATE")||"null");nfAssert_(backup&&Array.isArray(backup.history)&&backup.history.length,"BACKUP_REQUIRED");
- const plan=backup.restorePlan??null;nfAssert_(!plan||(selected?Array.isArray(plan.selection)&&plan.selection.length>0:plan.selection===null),"RESTORE_PLAN_EXISTS");const last=plan?backup.history.find(h=>h.run===plan.run&&h.backupGeneration===plan.backupGeneration):selected?null:backup.history.at(-1);
- nfAssert_(last&&(!selected||Array.isArray(plan.selection)&&plan.selection.length>0),"BACKUP_REQUIRED");
- const state={phase:"restore",namespace:"native_"+nfUid_(d),project:s.project,run:last.run,backupGeneration:last.backupGeneration,selection:selected?plan.selection:null,root:null,proof:null};
+ const plan=backup.restorePlan??null,selection=plan?nfReadSelection_(d,plan):null;nfAssert_(!plan||(selected?Array.isArray(selection)&&selection.length>0:selection===null),"RESTORE_PLAN_EXISTS");const last=plan??(selected?null:backup.history.at(-1));
+ nfAssert_(last&&(!selected||Array.isArray(selection)&&selection.length>0),"BACKUP_REQUIRED");
+ const state={phase:"restore",namespace:"native_"+nfUid_(d),project:s.project,run:last.run,backupGeneration:last.backupGeneration,...(selected?(plan.selectionRef?{selectionRef:plan.selectionRef}:nfPackSelection_(d,selection)):{selection:null}),root:null,proof:null};
  nfAssert_(state.namespace!==s.namespace&&state.namespace!==s.restoreNamespace,"UNSAFE_ROOT");
  p.remove("P03L_FS_RECOVERY_ROOT_ID");p.remove("P03L_FS_RECOVERY_ENABLE");p.set("P03L_FS_RECOVERY_STATE",JSON.stringify(state));return nfOk_({phase:state.phase,backupGeneration:state.backupGeneration})})
 }
@@ -5112,10 +5117,13 @@ function nfRecoveryStep_(d){
  const root=livePortableFolder_(d,"P03L_FS_RECOVERY_ROOT_ID",true,"NyanzManager-FirestoreRecovery-LIVE");
  nfAssert_(![s.archiveId,s.restoreId,s.sourceId].includes(root)&&(!r.root||r.root===root),"UNSAFE_ROOT");r.root=root;
  nfLock_(d.lock,()=>{p.set("P03L_FS_RECOVERY_ENABLE","LIVE_PRIVATE");p.set("P03L_FS_RECOVERY_STATE",JSON.stringify(r))});
- const port=nfDrive_(d,{restoreId:root,recovery:true}),store=nfStore_(d,s,r.namespace),journal=nfJournal_(d,s,port,store),z=archive.restoreStep({run:r.run,destinationId:root,destinationJournal:journal,emptyDestination:()=>store.query().length===0&&d.drive.empty(root),selection:r.selection});
- if(!z.ok)return z;if(z.data.complete){const actual=journal.readPortableCurrent();nfAssert_(actual.ok&&actual.data.inventory.snapshotHash===z.data.snapshotHash,"RESTORE_MISMATCH");r.phase="complete";r.proof={snapshotHash:actual.data.inventory.snapshotHash,mediaHash:actual.data.inventory.mediaHash};nfLock_(d.lock,()=>{p.set("P03L_FS_RECOVERY_STATE",JSON.stringify(r));const backup=JSON.parse(p.get("P03L_FS_BACKUP_STATE")||"null"),plan=backup?.restorePlan;if(plan&&plan.run===r.run&&plan.backupGeneration===r.backupGeneration&&nfSame_(plan.selection,r.selection)){backup.restorePlan=null;p.set("P03L_FS_BACKUP_STATE",JSON.stringify(backup))}})}
+ const port=nfDrive_(d,{restoreId:root,recovery:true}),store=nfStore_(d,s,r.namespace),journal=nfJournal_(d,s,port,store),z=archive.restoreStep({run:r.run,destinationId:root,destinationJournal:journal,emptyDestination:()=>store.query().length===0&&d.drive.empty(root),selection:nfReadSelection_(d,r)});
+ if(!z.ok)return z;if(z.data.complete){const actual=journal.readPortableCurrent();nfAssert_(actual.ok&&actual.data.inventory.snapshotHash===z.data.snapshotHash,"RESTORE_MISMATCH");r.phase="complete";r.proof={snapshotHash:actual.data.inventory.snapshotHash,mediaHash:actual.data.inventory.mediaHash};nfLock_(d.lock,()=>{p.set("P03L_FS_RECOVERY_STATE",JSON.stringify(r));const backup=JSON.parse(p.get("P03L_FS_BACKUP_STATE")||"null"),plan=backup?.restorePlan;if(plan&&plan.run===r.run&&plan.backupGeneration===r.backupGeneration&&(plan.selectionRef&&r.selectionRef?plan.selectionRef===r.selectionRef:nfSame_(nfReadSelection_(d,plan),nfReadSelection_(d,r)))){backup.restorePlan=null;p.set("P03L_FS_BACKUP_STATE",JSON.stringify(backup))}})}
  return nfOk_({phase:r.phase,complete:r.phase==="complete",progress:z.data.progress??null,total:z.data.total??null,recordsDone:z.data.recordsDone??null,recordsTotal:z.data.recordsTotal??null})
 }
+// Cancel only the pending intent / isolated recovery; retain every archived and restored file.
+function nfCancelRecovery_(d){return nfLock_(d.lock,()=>{nfAssert_(nfRoute_(d),"NOT_READY");const p=d.properties,r=nfRecoveryState_(d),backup=JSON.parse(p.get("P03L_FS_BACKUP_STATE")||"null");if(r?.phase==="restore"){r.phase="cancelled";p.set("P03L_FS_RECOVERY_STATE",JSON.stringify(r))}if(backup?.restorePlan){backup.restorePlan=null;p.set("P03L_FS_BACKUP_STATE",JSON.stringify(backup))}return nfOk_({cancelled:true})})}
+function cancelNyanzFirestoreRecovery(){return nfOwner_(nfCancelRecovery_)}
 function prepareNyanzFirestoreFullRecovery(){return nfOwner_(d=>nfPrepareRecovery_(d,false))}
 function prepareNyanzFirestoreSelectedRecovery(){return nfOwner_(d=>nfPrepareRecovery_(d,true))}
 function stepNyanzFirestoreRecovery(){return nfOwner_(nfRecoveryStep_)}

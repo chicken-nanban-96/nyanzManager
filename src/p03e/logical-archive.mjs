@@ -24,14 +24,15 @@ function createLogicalArchive({archive,sourceId,archiveId,hash,hashBytes,byteSiz
   const snapshot={schemaVersion:m.schemaVersion,mode:m.mode};const seen=new Set();
   for(const p of m.parts){assert(groups.includes(p.kind)&&!seen.has(p.kind)&&digest(p.sha256)&&int(p.bytes)&&p.bytes<=safeMax);seen.add(p.kind);const raw=archive.readText(name(run,p.kind));assert(typeof raw==="string"&&byteSize(raw)===p.bytes&&hash(raw)===p.sha256);try{snapshot[p.kind]=JSON.parse(raw)}catch{fail("INTEGRITY_ERROR")}}
   assert(groups.slice(0,4).every(k=>seen.has(k)));const h=index(snapshot,m.media);assert(h.snapshotHash===m.snapshotHash&&h.mediaHash===m.mediaHash&&h.originalBytes===m.originalBytes);
-  if(complete){const z=parse(name(run,"complete"));assert(z&&z.format===m.format&&z.manifestHash===hash(JSON.stringify(m))&&z.originals===m.media.length,"NOT_READY")}
-  return {manifest:m,snapshot,media:m.media}
+  const manifestHash=hash(JSON.stringify(m));if(complete){const z=parse(name(run,"complete"));assert(z&&z.format===m.format&&z.manifestHash===manifestHash&&z.originals===m.media.length,"NOT_READY")}
+  return {manifest:m,manifestHash,snapshot,media:m.media}
  }
  function original(m){verifyMeta(m);const b=archive.readBinary(bin(m));if(b===null)return null;assert(b instanceof Uint8Array&&b.length===m.size&&hashBytes(b)===m.sha256);return {...m,bytes:b}}
  function sourcePlan(run,journal){
   const d=readPortableSource(journal);if(!d.ok)return d;
   const {inventory:inv,snapshot,media,generation}=d.data,h=index(snapshot,media.map(clean));assert(generation===inv.head.generation&&h.snapshotHash===inv.snapshotHash&&h.mediaHash===inv.mediaHash,"STALE_GENERATION");
-  const refs=media.map(clean).map(m=>{const row=inv.entries.find(e=>e.kind==="original"&&e.meta.id===m.id);assert(row&&same(row.meta,m)&&row.ref.sha256===m.sha256&&row.ref.bytes===m.size,"NATIVE_ORIGINAL_REQUIRED");return {meta:m,ref:row.ref}});
+  const originals=new Map(inv.entries.filter(e=>e.kind==="original").map(e=>[e.meta.id,e]));
+  const refs=media.map(clean).map(m=>{const row=originals.get(m.id);assert(row&&same(row.meta,m)&&row.ref.sha256===m.sha256&&row.ref.bytes===m.size,"NATIVE_ORIGINAL_REQUIRED");return {meta:m,ref:row.ref}});
   const parts=groups.filter(k=>Object.hasOwn(snapshot,k)).map(kind=>{const raw=JSON.stringify(snapshot[kind]);assert(byteSize(raw)<=safeMax,"SIZE_LIMIT");return {kind,bytes:byteSize(raw),sha256:hash(raw)}});
   // Persist plain JSON per logical group; manifest written last. If interrupted
   // before manifest, the same source generation can be retried without overwrite.
@@ -60,10 +61,10 @@ function createLogicalArchive({archive,sourceId,archiveId,hash,hashBytes,byteSiz
    return ok({complete:progress===m.media.length,progress,total:m.media.length,sourceGeneration:m.sourceGeneration,copied})
   })
  }
- function verifyReceipt(x,m){return {manifestHash:hash(JSON.stringify(x.manifest)),id:m.id,sha256:m.sha256,size:m.size}}
+ function verifyReceipt(x,m){return {manifestHash:x.manifestHash,id:m.id,sha256:m.sha256,size:m.size}}
  function verified(x,run){
   const receipt=parse(name(run,"integrity"));if(receipt===null)return false;
-  assert(same(receipt,{manifestHash:hash(JSON.stringify(x.manifest)),originals:x.media.length}));
+  assert(same(receipt,{manifestHash:x.manifestHash,originals:x.media.length}));
   for(const m of x.media)assert(same(parse(name(run,"integrity-"+m.id)),verifyReceipt(x,m)));
   return true
  }
@@ -72,7 +73,7 @@ function createLogicalArchive({archive,sourceId,archiveId,hash,hashBytes,byteSiz
   const x=load(run);assert(int(offset)&&offset<=x.media.length&&int(limit)&&limit>=1&&limit<=20,"INVALID_REFERENCE");const end=Math.min(x.media.length,offset+limit);
   for(const m of x.media.slice(offset,end)){assert(original(m),"MEDIA_NOT_CONNECTED");write(name(run,"integrity-"+m.id),JSON.stringify(verifyReceipt(x,m)))}
   let progress=0;for(const m of x.media){const receipt=parse(name(run,"integrity-"+m.id));if(receipt===null)break;assert(same(receipt,verifyReceipt(x,m)));progress++}
-  if(progress===x.media.length)write(name(run,"integrity"),JSON.stringify({manifestHash:hash(JSON.stringify(x.manifest)),originals:progress}));
+  if(progress===x.media.length)write(name(run,"integrity"),JSON.stringify({manifestHash:x.manifestHash,originals:progress}));
   return ok({complete:progress===x.media.length,progress,total:x.media.length,sourceGeneration:x.manifest.sourceGeneration,snapshotHash:x.manifest.snapshotHash,mediaHash:x.manifest.mediaHash})
  })}
  // CSV is a convenience export, not a substitute for the full JSON archive.
@@ -158,8 +159,8 @@ function createFirestoreMigration({sourceJournal,sourcePort,destinationJournal,s
    if(!z.ok||!z.data.complete)return z;
    const after=sourceJournal.portableInventory();if(!after.ok)return after;assert(same(after.data.head,plan.head),"STALE_GENERATION");
    const actual=readPortableSource(destinationJournal);if(!actual.ok)return actual;assert(same(actual.data.snapshot,snapshot)&&same(actual.data.media.map(clean),expected));
-   const nextInv=ok(actual.data.inventory);
-   for(const m of expected){const a=inv.entries.find(e=>e.kind==="original"&&e.meta.id===m.id),b=nextInv.data.entries.find(e=>e.kind==="original"&&e.meta.id===m.id);assert(a&&b&&same(a.ref,b.ref)&&same(a.meta,b.meta),"ORIGINAL_REF_CHANGED")}
+   const sourceRefs=new Map(inv.entries.filter(e=>e.kind==="original").map(e=>[e.meta.id,e])),destinationRefs=new Map(actual.data.inventory.entries.filter(e=>e.kind==="original").map(e=>[e.meta.id,e]));
+   for(const m of expected){const a=sourceRefs.get(m.id),b=destinationRefs.get(m.id);assert(a&&b&&same(a.ref,b.ref)&&same(a.meta,b.meta),"ORIGINAL_REF_CHANGED")}
    return ok({...z.data,sourceGeneration:generation,snapshotHash:plan.snapshotHash,mediaHash:plan.mediaHash,readyForReview:true,activated:false})
   }catch(e){return no(/^[A-Z_]{3,50}$/.test(e.message||"")?e.message:"MAINTENANCE")}
  }

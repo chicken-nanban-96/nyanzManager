@@ -11,4 +11,6 @@ assert.equal(call("exportManifest").data.backupGeneration,0);assert.equal(call("
 assert.ok(call("restorePlan",{generation:0,selection:null}).ok);assert.equal(call("restorePlan",{generation:0,selection:["x"]}).code,"RESTORE_PLAN_EXISTS");
 fail=true;assert.ok(call("request").ok);assert.equal(c.tick().code,"INTEGRITY_ERROR");assert.equal(c.tick().code,"NOT_DUE");assert.equal(call("status").data.history.length,1);assert.ok(c.abandon().ok);assert.equal(call("status").data.history.length,1);
 fail=false;assert.ok(call("request").ok);assert.ok(c.tick().ok);assert.ok(c.tick().data.complete);assert.equal(call("status").data.history[1].backupGeneration,2);
+for(let i=0;i<13;i++){assert.ok(call("request").ok);assert.ok(c.tick().ok);assert.ok(c.tick().data.complete)}
+assert.equal(call("status").data.history.length,12);assert.ok(!s.history.some(v=>v.backupGeneration===0));assert.ok(call("restorePlan",{generation:0,selection:null}).ok);assert.equal(call("restorePlan",{generation:s.history.at(-1).backupGeneration,selection:null}).code,"RESTORE_PLAN_EXISTS");
 console.log("Logical backup controller: schedule, manual request, lock separation, progress, verified completion, export compatibility, restore intent, failure retention and abandon passed.");
