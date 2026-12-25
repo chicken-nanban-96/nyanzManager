@@ -52,3 +52,6 @@ An indexed cat-master lookup now supplies the full cat scope only when needed fo
 
 ### Notification isolation
 Notification list/preferences and ordinary notification mutations use only notification inbox/preferences and the head. The existing notification business rules are shared by both execution paths. Changes are atomically committed with the native integrity head; compact responses carry only the actor's notification projection. Before fallback delta prefetch, authenticate the session to avoid expensive reads for invalid sessions. No live deployment in this change.
+
+### Targeted read endpoints
+Record list/page now reads only the requested record type via a type lookup; old namespaces without a complete type index safely fall back by comparing the head record count. List/page preserves existing sorting and page-generation/byte limits (pagination still reads all rows of the requested type, not server-side limit). Personal settings read head plus one document; draft list/get and related-record listing use their own subset, retaining actor isolation and deleted-record checks. No unrelated record or history read in the indexed route.

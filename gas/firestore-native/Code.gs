@@ -312,6 +312,15 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
      if(!exact(p,["operationId"])||!id(p.operationId))return no("VALIDATION_ERROR");
      const z=journal.readOperationCurrent(actor,p.operationId);if(z.ok)return ok({operationId:p.operationId,result:resultOf(z.data.entry),generation:z.data.generation});if(z.code!=="NOT_IMPLEMENTED")return z;
     }
+    if(r.action==="settings.get"&&typeof journal.readSettingsCurrent==="function"){if(!exact(p,[]))return no("VALIDATION_ERROR");return journal.readSettingsCurrent(actor)}
+    if(["draft.list","draft.get"].includes(r.action)&&typeof journal.readDraftsCurrent==="function"){const get=r.action==="draft.get";if(get?!exact(p,["id"])||!id(p.id)||["__proto__","constructor","prototype"].includes(p.id):!exact(p,[]))return no("VALIDATION_ERROR");const z=journal.readDraftsCurrent(actor,get?p.id:null);return z.ok?ok(z.data):z}
+    if(["record.list","record.page"].includes(r.action)&&typeof journal.readTypeCurrent==="function"){
+     const page=r.action==="record.page";if(page?!exact(p,["type","offset","limit","generation"])||!revision(p.offset)||!Number.isSafeInteger(p.limit)||p.limit<1||p.limit>30||!(p.generation===null||revision(p.generation)):!exact(p,["type"]))return no("VALIDATION_ERROR");
+     if(!types.includes(p.type))return no("VALIDATION_ERROR");const z=journal.readTypeCurrent(p.type);
+     if(z.ok){if(!page)return ok(z.data);const {generation,items:rows}=z.data;if(p.generation!==null&&p.generation!==generation)return no("STALE_GENERATION");let bytes=0;const items=[];for(const row of rows.slice(p.offset,p.offset+p.limit)){const n=byteSize(JSON.stringify(row));if(n>2*1024*1024)return no("PAGE_ITEM_TOO_LARGE");if(items.length&&bytes+n>2*1024*1024)break;items.push(row);bytes+=n}return ok({generation,total:rows.length,offset:p.offset,nextOffset:p.offset+items.length<rows.length?p.offset+items.length:null,items})}
+     if(z.code!=="NOT_IMPLEMENTED")return z;
+    }
+    if(r.action==="relation.list"&&typeof journal.readRelationsCurrent==="function"){if(!exact(p,["target"])||!target(p.target))return no("VALIDATION_ERROR");const z=journal.readRelationsCurrent(p.target.type,p.target.id);if(z.ok)return ok(z.data);if(z.code!=="NOT_IMPLEMENTED")return z}
     const currentOnly=typeof journal.tryRecordWrite==="function"&&["record.list","record.page","record.searchPage","settings.get","trash.list","relation.list","tags.get","benefit.list","notification.list","notification.settings.get","draft.list","draft.get","storage.usage"].includes(r.action);
     const inventoryOnly=typeof journal.readMediaInventoryCurrent==="function"&&["storage.usage","media.upload","media.begin","media.chunk","media.finish","media.discard"].includes(r.action);
     const read=inventoryOnly?journal.readMediaInventoryCurrent():(currentOnly||r.action==="view.load"&&p.historyMode==="paged"&&p.includeDrafts===true)&&typeof journal.readViewCurrent==="function"&&deferMedia?journal.readViewCurrent():journal.readCurrent(deferMedia?{metadataOnly:true}:undefined);if(!read.ok)return read;
@@ -2002,7 +2011,7 @@ function createNativeFirestoreTransport({project,namespace,request,allowLab=fals
   return out
  }
  function getMany(ids){assert(Array.isArray(ids)&&ids.length<=100&&new Set(ids).size===ids.length);if(!ids.length)return [];if(ids.length===1)return [get(ids[0])];const z=call("post",base+":batchGet",{documents:ids.map(name)}),rows=Array.isArray(z)?z:[z],map=new Map();for(const x of rows){const n=x.found?.name??x.missing;assert(typeof n==="string"&&n.startsWith(prefix));const id=n.slice(prefix.length);assert(ids.includes(id)&&!map.has(id));map.set(id,x.found?unpack(x.found):null)}assert(map.size===ids.length);return ids.map(id=>map.get(id))}
- function lookupValues(v){if(v.kind==="record"&&v.type==="cat")return ["cat:all"];if(v.kind==="record"&&v.type==="relation")return [...new Set([v.value.from.id,v.value.to.id].map(x=>"rel:"+x))];if(v.kind==="notification")return ["notify:"+v.actor+":"+v.value.dedupeKey];return []}
+ function lookupValues(v){if(v.kind==="record"){const keys=["type:"+v.type];if(v.type==="cat")keys.push("cat:all");if(v.type==="relation")keys.push(...[v.value.from.id,v.value.to.id].map(x=>"rel:"+x));return [...new Set(keys)]}if(v.kind==="notification")return ["notify:"+v.actor+":"+v.value.dedupeKey];return []}
  function commit(rows){
   assert(Array.isArray(rows)&&rows.length>=1&&rows.length<=450&&new Set(rows.map(r=>r.id)).size===rows.length,"SIZE_LIMIT");
   const writes=rows.map(r=>{assert(r.version===null||typeof r.version==="string");const currentDocument=r.version===null?{exists:false}:{updateTime:r.version};if(r.value===null){assert(r.version!==null);return {delete:name(r.id),currentDocument}}const v=r.value;assert(typeof v?.kind==="string");const raw=JSON.stringify(v);assert(byteSize(raw)<=700*1024,"SIZE_LIMIT");return {update:{name:name(r.id),fields:{kind:{stringValue:v.kind},value:{stringValue:raw},...(v.target?{target:{stringValue:v.target}}:{}),...(lookupValues(v).length?{lookup:{arrayValue:{values:lookupValues(v).map(stringValue=>({stringValue}))}}}:{})}},currentDocument}});
@@ -2106,6 +2115,25 @@ function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSiz
  })}
  function prefetchForDelta(){return locked(()=>{full();return ok(true)})}
  function readGeneration(){return locked(()=>{const h=head();assert(h);return ok(h.value.generation)})}
+ // Read one logical subset, never reconstruct the shared dataset for a narrow API.
+ function readSettingsCurrent(actor){return locked(()=>{assert(actors.includes(actor),"INVALID_REFERENCE");const [h,d]=store.getMany(["head","s-"+actor]);assert(validHead(h)&&d?.value.kind==="setting"&&d.value.actor===actor);return ok({generation:h.value.generation,settings:copy(d.value.value)})})}
+ function readDraftsCurrent(actor,key=null){return locked(()=>{assert(actors.includes(actor)&&(key===null||id(key)),"INVALID_REFERENCE");
+  const docs=key===null?store.query({kinds:["head","draft"]}):store.getMany(["head","d-"+actor+"-"+key]).filter(Boolean),h=docs.find(d=>d.id==="head");assert(validHead(h));
+  const own=docs.filter(d=>d.value.kind==="draft"&&d.value.actor===actor).sort((a,b)=>a.value.order-b.value.order).map(d=>{assert(d.id==="d-"+actor+"-"+d.value.key&&d.value.value.id===d.value.key);return copy(d.value.value)});
+  if(key!==null)return own.length===1?ok(own[0]):no("NOT_FOUND");return ok({generation:h.value.generation,items:own})
+ })}
+ function readTypeCurrent(type){return locked(()=>{assert(id(type),"INVALID_REFERENCE");const h=head();assert(h);
+  if(h.value.format!=="native-v2")return no("NOT_IMPLEMENTED");
+  const rows=store.query({lookups:["type:"+type]});if(rows.length!==(h.value.recordCounts[type]??0))return no("NOT_IMPLEMENTED");
+  assert(rows.every(d=>d.value.kind==="record"&&d.value.type===type&&d.value.value.type===type&&d.id===recordId(type,d.value.value.id)));
+  const ordered=rows.sort((a,b)=>a.value.order-b.value.order||a.id.localeCompare(b.id)).map(d=>copy(d.value.value)).filter(r=>!r.deletedAt);
+  if(type==="cat")ordered.sort((a,b)=>a.rank-b.rank);else if(["medicine","folder","tag","template","note"].includes(type))ordered.sort((a,b)=>a.rank-b.rank||a.id.localeCompare(b.id));
+  return ok({generation:h.value.generation,items:ordered})
+ })}
+ function readRelationsCurrent(type,key){return locked(()=>{assert(id(type)&&id(key),"INVALID_REFERENCE");const [h,d]=store.getMany(["head",recordId(type,key)]);assert(validHead(h));if(h.value.format!=="native-v2")return no("NOT_IMPLEMENTED");if(!d||d.value.value.deletedAt)return no("NOT_FOUND");assert(d.value.kind==="record"&&d.value.type===type&&d.value.value.id===key);
+  const rows=store.query({lookups:["rel:"+key]});assert(rows.every(x=>x.value.kind==="record"&&x.value.type==="relation"&&x.id===recordId("relation",x.value.value.id)));
+  return ok({generation:h.value.generation,items:rows.sort((a,b)=>a.value.order-b.value.order).map(x=>copy(x.value.value)).filter(r=>!r.deletedAt&&((r.from.type===type&&r.from.id===key)||(r.to.type===type&&r.to.id===key)))})
+ })}
  function readRecordCurrent(type,key){return locked(()=>{assert(id(type)&&id(key),"INVALID_REFERENCE");if(!["cat","hospital","visit","chartNumber","medicine","examinationType","appointmentPurpose","examination","concern","appointment","membership","examinationPlan","calendarEvent","benefitUse","relation","folder","tag","template","note","tagAssignment"].includes(type))return no("VALIDATION_ERROR");const ds=store.getMany(["head",recordId(type,key)]),h=ds[0],d=ds[1];assert(validHead(h));headMemo=h;if(!d)return no("NOT_FOUND");assert(d.value.kind==="record"&&d.value.value.id===key&&d.value.value.type===type);return ok({generation:h.value.generation,item:copy(d.value.value)})})}
  function readHistoryCurrent({type,key,offset,limit,generation}){return locked(()=>{const h=head();assert(h);if(generation!==null&&generation!==h.value.generation)return no("STALE_GENERATION");const d=store.get(recordId(type,key));if(!d)return no("NOT_FOUND");const trash=["visit","examination","concern","appointment","examinationPlan","calendarEvent","note","chartNumber","medicine","benefitUse"];if(d.value.value.deletedAt&&!trash.includes(type))return no("NOT_FOUND");const rows=store.query({target:key}).filter(x=>["history","concernHistory"].includes(x.value.kind)&&x.value.value.type===type).sort((a,b)=>b.value.order-a.value.order).map(x=>x.value.value);const items=[];let bytes=0;for(const x of rows.slice(offset,offset+limit)){const n=byteSize(JSON.stringify(x));if(n>2*1024*1024)return no("PAGE_ITEM_TOO_LARGE");if(items.length&&bytes+n>2*1024*1024)break;items.push(x);bytes+=n}return ok({generation:h.value.generation,total:rows.length,offset,nextOffset:offset+items.length<rows.length?offset+items.length:null,items})})}
  function readOperationCurrent(actor,key){return locked(()=>{const ds=store.getMany(["head",...groups.map(g=>opId(g,key))]),h=ds[0],rows=ds.slice(1).filter(Boolean);assert(validHead(h)&&rows.length<=1);headMemo=h;if(!rows.length)return no("NOT_FOUND");const entry=rows[0].value.value,sig=JSON.parse(entry.signature);if(sig.actor!==actor||sig.internalFor)return no("NOT_FOUND");return ok({generation:h.value.generation,entry:copy(entry)})})}
@@ -2287,7 +2315,7 @@ function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSiz
  function portableInventory(){return locked(()=>ok(portableOf(full())))}
  function readPortableCurrent(){return locked(()=>{const x=full();return ok({inventory:portableOf(x),generation:x.generation,snapshot:copy(x.snapshot),media:x.media.map(clean)})})}
  function empty(){return locked(()=>ok(!store.get("head")&&!store.get("restore")))}
- return {initialize,initializeStep,readCurrent,readViewCurrent,prefetchForDelta,readGeneration,readRecordCurrent,readHistoryCurrent,readOperationCurrent,readMediaInventoryCurrent,readMediaCurrent,readMediaItemCurrent,readOriginal,readOriginalRange,readOriginalThumbnail,commit,tryRecordWrite,tryNotificationCommand,portableInventory,readPortableCurrent,clearRequestCache,empty,mediaLimits:{maxFile,maxCommittedBytes,maxCommittedCount,fullReadLimit:24*1024*1024,nativeOriginals:native}}
+ return {initialize,initializeStep,readCurrent,readViewCurrent,prefetchForDelta,readGeneration,readSettingsCurrent,readDraftsCurrent,readTypeCurrent,readRelationsCurrent,readRecordCurrent,readHistoryCurrent,readOperationCurrent,readMediaInventoryCurrent,readMediaCurrent,readMediaItemCurrent,readOriginal,readOriginalRange,readOriginalThumbnail,commit,tryRecordWrite,tryNotificationCommand,portableInventory,readPortableCurrent,clearRequestCache,empty,mediaLimits:{maxFile,maxCommittedBytes,maxCommittedCount,fullReadLimit:24*1024*1024,nativeOriginals:native}}
 }
 return {createNativeFirestoreJournal};
 
