@@ -294,3 +294,154 @@ function startNyanzPortableRestore(){
  if((r.ok&&!r.data?.complete)||r.code==="BUSY"){if(!ScriptApp.getProjectTriggers().some(t=>t.getHandlerFunction()==="tickNyanzPortableRestore"))ScriptApp.newTrigger("tickNyanzPortableRestore").timeBased().everyMinutes(5).create()}
  return livePortableLog_(r)
 }
+
+
+// Record-graph release gate. These commands are owner-only and never accept
+// web requests or modify the old backup job. The benchmark root is isolated.
+const NYANZ_RECORD_RELEASE_="record-graph-v1";
+function liveRecordTrialPort_(d,create){
+ const p=d.properties,key="P03L_RECORD_TRIAL_ROOT_ID",prefix="P03L_RECORD_TRIAL_",name="NyanzManager-RecordTrial-LIVE";
+ const root=livePortableFolder_(d,key,create,name);
+ if(!d.lock.tryLock(5000))throw Error("BUSY");
+ try{
+  if(p.get(prefix+"ENABLE")===null){
+   if(!d.drive.empty(root)||p.get(prefix+"HEAD")!==null||p.get(prefix+"AUTH")!==null)throw Error("UNSAFE_ROOT");
+   p.set(prefix+"ENABLE","LIVE_PRIVATE");
+  }
+  if(p.get(prefix+"ENABLE")!=="LIVE_PRIVATE")throw Error("UNSAFE_ROOT");
+ }finally{d.lock.releaseLock()}
+ return createDrivePort({...d,rootId:root,keyPrefix:prefix,expectedRootName:name,filePrefix:"p03l-record-trial-",fastGuard:true,reuseCreatedMeta:true});
+}
+function liveRecordJournal_(d,backend,recordOriented=false){
+ return createP03gJournal_({mode:"LIVE_PRIVATE",backend,hash:d.hash,hashBytes:d.hashBytes,byteSize:d.byteSize,detectMedia:p03gDetectMedia_,compact:true,reuseParts:true,deferMedia:true,selectiveReads:true,recordOriented,...p03gCapacityProfile_(d.properties)});
+}
+function liveRecordTrialStep_(d,{create=false}={}){
+ const p=d.properties,no=code=>({ok:false,code}),stateKey="P03L_RECORD_TRIAL_STATE",checkpointKey="P03L_RECORD_TRIAL_MIGRATION",release=NYANZ_RECORD_RELEASE_;
+ if(d.mode!=="LIVE_PRIVATE"||p.get("P03L_INIT")!=="COMPLETE"||d.nativeOriginals!==true)return no("NOT_READY");
+ const jobLock=LockService.getUserLock();if(!jobLock.tryLock(1000))return no("BUSY");
+ try{
+  const port=liveRecordTrialPort_(d,create),j=liveRecordJournal_(d,port),token="t".repeat(43),t=Math.floor(d.nowMs()/1000);
+  const store=s=>{p.set(stateKey,JSON.stringify(s));return {ok:true,code:s.phase==="done"?"TRIAL_COMPLETE":"TRIAL_PROGRESS",data:s}};
+  let state=JSON.parse(p.get(stateKey)||"null");
+  if(state&&state.release!==release)return no("TRIAL_RELEASE_MISMATCH");
+  if(state?.phase==="done")return store(state);
+  // The session exists ONLY in the isolated synthetic root/prefix. There is
+  // no OAuth exchange, actual user profile or production credential.
+  let existing=port.withLock(()=>port.readHead());
+  port.withLock(()=>port.writeAuth({seq:0,challenges:[],members:[{userId:"fixture-admin",role:"admin",state:"active",displayName:"架空試験管理者"},{userId:"fixture-member",role:"member",state:"active",displayName:"架空試験利用者"}],sessions:[{tokenHash:d.hash(token),userId:"fixture-admin",last:t,expires:t+3600}]}));
+  const server=recordOriented=>createP03gServer_({mode:"LIVE_PRIVATE",port,hash:d.hash,hashBytes:d.hashBytes,byteSize:d.byteSize,uuid:d.uuid,now:d.nowMs,authEnv:{hash:d.hash,equal:(a,b)=>a===b,derive:()=>"q".repeat(43),exchange:()=>{throw Error("TRIAL_ONLY")}},reuseParts:true,compact:true,deferMedia:true,cacheAuth:true,cacheHead:true,deltaViews:true,recordOriented,binaryTransfer:d.binaryTransfer,...p03gCapacityProfile_(p)});
+  function send(s,action,payload={},extra={}){
+   const started=d.nowMs(),r=JSON.parse(s.handle(JSON.stringify({apiVersion:1,requestId:d.uuid(),action,auth:token,payload,...extra})));
+   if(!r.ok)throw Error("TRIAL_"+r.code);return {r,ms:d.nowMs()-started};
+  }
+  if(!state){
+   if(existing===null){const r=server(false).initializeFixtures();if(!r.ok)return r}
+   return store({release,phase:"legacy",measurements:{}});
+  }
+  if(state.phase==="migrate"){
+   const getCheckpoint=()=>JSON.parse(p.get(checkpointKey)||"null");
+   const r=j.recordMigrationStep({getCheckpoint,setCheckpoint:x=>p.set(checkpointKey,JSON.stringify(x)),shouldYield:(()=>{const start=d.nowMs();return ()=>d.nowMs()-start>=90000})(),maxWrites:10,maxVerify:14});
+   if(!r.ok&&r.code!=="ALREADY_INITIALIZED")return r;
+   if(r.code==="ALREADY_INITIALIZED"||r.data?.complete){
+    const a=j.activateRecordGraph({getCheckpoint,rememberSource:h=>p.set("P03L_RECORD_TRIAL_LEGACY_HEAD",JSON.stringify(h))});if(!a.ok)return a;state.phase="record";
+   }
+   state.progress=r.data??null;return store(state);
+  }
+  if(!["legacy","record"].includes(state.phase))return no("INTEGRITY_ERROR");
+  // Measure each request independently from a cold request cache.
+  const newer=state.phase==="record",s=server(newer),view=send(s,"view.load",{includeDrafts:true,historyMode:"paged"});
+  const visits=view.r.data.shared.domain.shards.visit,visit=visits.find(x=>x.id==="visit-a")??visits[0];
+  if(!visit||!visit.hospitalId||!visit.cats?.length)return no("TRIAL_FIXTURE_MISSING");
+  const fields={date:visit.date.value,hospitalId:visit.hospitalId,doctorKind:visit.doctor?.kind??"none",doctorName:visit.doctor?.nameSnapshot??"",cats:visit.cats.map(c=>({catId:c.catId,weightGrams:c.weightGrams,regularCheck:c.regularCheck??null,body:{value:c.body,attachments:c.attachments}})),commonBody:"架空の性能試験 "+state.phase};
+  const detail=send(s,"record.get",{target:{type:"visit",id:visit.id}});
+  const save=send(s,"record.update",{operationId:"trial-update-"+state.phase,target:{type:"visit",id:visit.id},expectedRevision:visit.revision,fields},{includeView:true,historyMode:"paged",deltaBase:view.r.data.generation});
+  const op=send(s,"operation.status",{operationId:"trial-update-"+state.phase});
+  if(op.r.data.result.data.id!==visit.id||save.r.data.revision!==visit.revision+1||newer&&!save.r.viewDelta)return no("TRIAL_RESULT_MISMATCH");
+  state.measurements[state.phase]={viewMs:view.ms,detailMs:detail.ms,updateMs:save.ms,operationMs:op.ms};
+  state.phase=newer?"create":"migrate";
+  // Keep the new-visit and attachment measurements in a separate invocation.
+  if(newer)state.generation=save.r.viewDelta.generation;
+  return store(state);
+ }catch(e){return no(e?.message==="BUSY"?"BUSY":/^TRIAL_[A-Z_]+$/.test(e?.message??"")?e.message:"TRIAL_FAILED")}finally{jobLock.releaseLock()}
+}
+// Real Drive measurement for a new record, including a native original. Run
+// separately so a slow attachment cannot cause a partial trial to be repeated.
+function liveRecordTrialFinish_(d){
+ const p=d.properties,stateKey="P03L_RECORD_TRIAL_STATE",state=JSON.parse(p.get(stateKey)||"null"),no=code=>({ok:false,code});
+ if(!state||state.release!==NYANZ_RECORD_RELEASE_||!["create","attachment"].includes(state.phase))return no("NOT_READY");
+ const jobLock=LockService.getUserLock();if(!jobLock.tryLock(1000))return no("BUSY");
+ try{
+  const port=liveRecordTrialPort_(d,false),token="t".repeat(43),t=Math.floor(d.nowMs()/1000);
+  port.withLock(()=>port.writeAuth({seq:0,challenges:[],members:[{userId:"fixture-admin",role:"admin",state:"active",displayName:"架空試験管理者"},{userId:"fixture-member",role:"member",state:"active",displayName:"架空試験利用者"}],sessions:[{tokenHash:d.hash(token),userId:"fixture-admin",last:t,expires:t+3600}]}));
+  const s=createP03gServer_({mode:"LIVE_PRIVATE",port,hash:d.hash,hashBytes:d.hashBytes,byteSize:d.byteSize,uuid:d.uuid,now:d.nowMs,authEnv:{hash:d.hash,equal:(a,b)=>a===b,derive:()=>"q".repeat(43),exchange:()=>{throw Error("TRIAL_ONLY")}},reuseParts:true,compact:true,deferMedia:true,cacheAuth:true,cacheHead:true,deltaViews:true,recordOriented:true,binaryTransfer:d.binaryTransfer,...p03gCapacityProfile_(p)});
+  function send(action,payload={},extra={}){
+   const started=d.nowMs(),r=JSON.parse(s.handle(JSON.stringify({apiVersion:1,requestId:d.uuid(),action,auth:token,payload,...extra})));
+   if(!r.ok)throw Error("TRIAL_"+r.code);return {r,ms:d.nowMs()-started};
+  }
+  const view=send("view.load",{includeDrafts:true,historyMode:"paged"}),v=view.r.data.shared.domain.shards.visit[0],fields={date:v.date.value,hospitalId:v.hospitalId,doctorKind:v.doctor?.kind??"none",doctorName:v.doctor?.nameSnapshot??"",cats:v.cats.map(c=>({catId:c.catId,weightGrams:c.weightGrams,regularCheck:c.regularCheck??null,body:"架空試験"})),commonBody:"架空試験"};
+  if(state.phase==="create"){
+   const z=send("record.create",{operationId:"trial-new-visit",type:"visit",fields},{includeView:true,historyMode:"paged",deltaBase:view.r.data.generation});
+   if(!z.r.viewDelta||z.r.data.revision!==1)return no("TRIAL_RESULT_MISMATCH");
+   state.measurements.record.createMs=z.ms;state.phase="attachment";p.set(stateKey,JSON.stringify(state));return {ok:true,code:"TRIAL_PROGRESS",data:state};
+  }
+  // A tiny valid JPEG-like fixture exercises actual native media and journal
+  // reference publication, not upload time of a real user's large file.
+  const bytes=Uint8Array.from([255,216,255,0,255,217]),upload=send("media.upload",{uploadId:"record-trial-image",name:"fixture.jpg",mime:"image/jpeg",size:bytes.length,sha256:d.hashBytes(bytes),base64:d.binaryTransfer.encode(bytes)});
+  const media=upload.r.data,packet={value:"架空資料",attachments:[{attachmentId:media.id,kind:"image",caption:"架空試験"}]};
+  // Use the production rich codec's native attachment packet form.
+  const note=send("record.create",{operationId:"trial-attachment-note",type:"note",fields:{title:"架空資料試験",scope:{mode:"none",catIds:[]},hospitalId:null,folderId:null,tagIds:[],body:packet}},{includeView:true,historyMode:"paged",deltaBase:view.r.data.generation});
+  const verified=send("media.readNative",{id:media.id});
+  if(verified.r.data.sha256!==d.hashBytes(bytes))return no("TRIAL_RESULT_MISMATCH");
+  state.measurements.record.uploadMs=upload.ms;state.measurements.record.attachmentSaveMs=note.ms;state.measurements.record.attachmentReadMs=verified.ms;
+  state.phase="done";state.performanceTargetMs=5000;
+  state.meetsTarget=state.measurements.record.updateMs<=5000&&state.measurements.record.createMs<=5000;
+  state.functionalPassed=true;state.finishedAt=d.nowMs();
+  p.set(stateKey,JSON.stringify(state));
+  return {ok:true,code:"TRIAL_COMPLETE",data:state};
+ }catch(e){return no(e?.message==="BUSY"?"BUSY":/^TRIAL_[A-Z_]+$/.test(e?.message??"")?e.message:"TRIAL_FAILED")}finally{jobLock.releaseLock()}
+}
+function stopNyanzRecordTrial(){for(const t of ScriptApp.getProjectTriggers())if(t.getHandlerFunction()==="tickNyanzRecordTrial")ScriptApp.deleteTrigger(t)}
+function tickNyanzRecordTrial(){
+ const d=p03gLiveDeps_(),p=d.properties,phase=JSON.parse(p.get("P03L_RECORD_TRIAL_STATE")||"null")?.phase;
+ const r=["create","attachment"].includes(phase)?liveRecordTrialFinish_(d):liveRecordTrialStep_(d);
+ if(r.code==="TRIAL_COMPLETE"||!r.ok&&r.code!=="BUSY")stopNyanzRecordTrial();console.log(JSON.stringify(r));return r;
+}
+function startNyanzRecordTrial(){
+ const d=p03gLiveDeps_(),phase=JSON.parse(d.properties.get("P03L_RECORD_TRIAL_STATE")||"null")?.phase;
+ const r=["create","attachment"].includes(phase)?liveRecordTrialFinish_(d):liveRecordTrialStep_(d,{create:true});
+ if((r.ok&&r.code!=="TRIAL_COMPLETE"||r.code==="BUSY")&&!ScriptApp.getProjectTriggers().some(t=>t.getHandlerFunction()==="tickNyanzRecordTrial"))ScriptApp.newTrigger("tickNyanzRecordTrial").timeBased().everyMinutes(1).create();
+ console.log(JSON.stringify(r));return r;
+}
+function showNyanzRecordTrial(){const r=JSON.parse(p03gLiveDeps_().properties.get("P03L_RECORD_TRIAL_STATE")||"null");console.log(JSON.stringify(r));return r}
+
+// The real migration is never started by the trial or HTTP API.
+// Require the same verified portable archive generation AND disabled HTTP.
+function liveRecordMigration_(d,activate=false){
+ const p=d.properties,no=code=>({ok:false,code}),key="P03L_RECORD_MIGRATION_CHECKPOINT",oldKey="P03L_RECORD_MIGRATION_OLD_HEAD";
+ try{
+  if(d.mode!=="LIVE_PRIVATE"||p.get("P03L_INIT")!=="COMPLETE"||p.get("P03L_HTTP_ENABLE")!=="0")return no("HTTP_MUST_BE_DISABLED");
+  const trial=JSON.parse(p.get("P03L_RECORD_TRIAL_STATE")||"null");
+  if(trial?.release!==NYANZ_RECORD_RELEASE_||!trial.functionalPassed||!trial.meetsTarget)return no("TRIAL_NOT_PASSED");
+  const {service}=livePortableService_(d,{restore:true});
+  const backup=service.verify({makeJournal:port=>livePortableJournal_(d,port)});if(!backup.ok)return backup;
+  const port=createDrivePort({...d,fastGuard:true,reuseCreatedMeta:true}),start=d.nowMs();
+  const backend={...port,withLock:fn=>port.withLock(()=>{
+   if(p.get("P03L_HTTP_ENABLE")!=="0"||p.get("P03L_INIT")!=="COMPLETE")throw Error("DISABLED");
+   const h=port.readHead(),old=JSON.parse(p.get(oldKey)||"null");
+   if(h.generation!==backup.data.sourceGeneration&&!(activate&&old?.generation===backup.data.sourceGeneration&&h.generation===old.generation+1))throw Error("BACKUP_SOURCE_CHANGED");
+   return fn();
+  })};
+  const journal=liveRecordJournal_(d,backend),getCheckpoint=()=>JSON.parse(p.get(key)||"null");
+  if(!activate)return journal.recordMigrationStep({getCheckpoint,setCheckpoint:r=>p.set(key,JSON.stringify(r)),shouldYield:()=>d.nowMs()-start>=90000,maxWrites:12,maxVerify:16});
+  const r=journal.activateRecordGraph({getCheckpoint,rememberSource:h=>{const raw=JSON.stringify(h),old=p.get(oldKey);if(old!==null&&old!==raw)throw Error("SOURCE_MISMATCH");p.set(oldKey,raw)}});
+  if(r.ok)p.set("P03L_RECORD_FORMAT","8");return r;
+ }catch(e){return no(e?.message==="BUSY"?"BUSY":e?.message==="BACKUP_SOURCE_CHANGED"?"BACKUP_SOURCE_CHANGED":"MIGRATION_STOPPED")}
+}
+function stopNyanzRecordMigration(){for(const t of ScriptApp.getProjectTriggers())if(t.getHandlerFunction()==="tickNyanzRecordMigration")ScriptApp.deleteTrigger(t)}
+function tickNyanzRecordMigration(){const r=liveRecordMigration_(p03gLiveDeps_());if(r.data?.complete||!r.ok&&r.code!=="BUSY")stopNyanzRecordMigration();console.log(JSON.stringify(r));return r}
+function startNyanzRecordMigration(){
+ const r=liveRecordMigration_(p03gLiveDeps_());
+ if((r.ok&&!r.data?.complete||r.code==="BUSY")&&!ScriptApp.getProjectTriggers().some(t=>t.getHandlerFunction()==="tickNyanzRecordMigration"))ScriptApp.newTrigger("tickNyanzRecordMigration").timeBased().everyMinutes(1).create();
+ console.log(JSON.stringify(r));return r;
+}
+function activateNyanzRecordMigration(){const r=liveRecordMigration_(p03gLiveDeps_(),true);console.log(JSON.stringify(r));return r}
