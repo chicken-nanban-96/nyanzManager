@@ -10,6 +10,19 @@ const original={id,name:"fixture.jpg",mime:"image/jpeg",ext:"jpg",size:1024*1024
 let calls=[],urls=0;const m=createConnectedMedia({uuid:()=>"x",makeURL:()=>"blob:"+(++urls),revokeURL:()=>{},run:fn=>fn(async(action,p)=>{calls.push(action);if(action==="media.thumbnail.get")return {ok:true,data:{id,mime:"image/jpeg",hex,sha256:digest}};throw Error("Unexpected "+action)})});
 m.install([original]);const z=await m.preview(id);assert.equal(z.ok,true,z.code);assert.deepEqual(calls,["media.thumbnail.get"]);assert.equal(m.bytes(id),null);assert.ok(m.thumbnailUrl(id));m.clear();assert.equal(m.thumbnailUrl(id),null);
 console.log("Connected thumbnail: large original preview uses only authenticated derivative.");
+{
+ let attempts=0;
+ const transient=createConnectedMedia({uuid:()=>"x",makeURL:()=>"blob:thumb-retry",revokeURL:()=>{},run:fn=>fn(async(action,p)=>{
+  assert.equal(action,"media.thumbnail.get");assert.equal(p.id,id);
+  return ++attempts===1?{ok:false,code:"BUSY"}:{ok:true,data:{id,mime:"image/jpeg",hex,sha256:digest}};
+ })});
+ transient.configure({nativeOriginals:true});transient.install([original]);
+ assert.equal((await transient.preview(id)).code,"BUSY");
+ assert.equal((await transient.preview(id)).ok,true);
+ assert.equal(attempts,2);assert.equal(transient.bytes(id),null);
+ console.log("Connected thumbnail: transient busy is retryable without downloading original.");
+}
+
 
 import {createLocalNotifications} from "./local-notifications.mjs";
 const root="https://chicken-nanban-96.github.io/nyanzManager-test/connected/",shown=[];
