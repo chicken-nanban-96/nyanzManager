@@ -4,7 +4,7 @@ function resolve(path,relative){const out=[];for(const p of (path.slice(0,path.l
 const once=(s,a,b)=>{if(s.split(a).length!==2)throw Error("unexpected "+a.slice(0,100));return s.replace(a,b)};
 const cut=(s,a,b)=>{const x=s.indexOf(a),y=s.indexOf(b,x+a.length);if(x<0||y<0)throw Error("native strip boundary "+a);return s.slice(0,x)+s.slice(y)};
 function stripNativeGateway(s){
- s=once(s,",prepareVisit=null,makeNotifications=null})",",makeNotifications=null})");
+ s=once(s,",prepareVisit=null,makeNotifications=null,",",makeNotifications=null,");
  return cut(s,"    if(options.fastOnly){",'    if(["backup.exportManifest"');
 }
 function stripNativeRuntime(s){
@@ -16,8 +16,8 @@ function stripNativeRuntime(s){
  s=once(s,"requestCache.clear();requestCache=null;cachedUnits=0;requestAuth=null;requestHead=undefined;","requestAuth=null;");
  s=cut(s,'  ...(typeof dataPort.beginBatch===',' };');
  s=once(s,"reuseParts,compact,deferMedia,recordOriented,requestScope:","deferMedia,requestScope:");
- s=cut(s," function prepareVisit("," const gateway=createCommandGateway(");
- s=once(s,"{auth,journal,prepareVisit,makeNotifications:","{auth,journal,makeNotifications:");
+ s=cut(s," function prepareVisit("," const largeMedia=typeof largeMediaFactory");
+ s=once(s,"{auth,journal,largeMedia,maxStageBytes,prepareVisit,makeNotifications:","{auth,journal,largeMedia,maxStageBytes,makeNotifications:");
  s=cut(s,"    if(recordOriented&&","    if(delta){");
  return s;
 }
