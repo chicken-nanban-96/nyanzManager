@@ -24,12 +24,21 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
   const next=createDemoData({uuid,now,actor:a,initialState,mediaLookup:id=>meta.get(id)});
   model=next;projection=clone(v);if(v.historyMode==="paged")wantPaged=true;delete projection.drafts;inlineView=v.inlineView===true;deltaView=inlineView&&v.deltaView===true;media.configure(v.mediaLimits);media.reconcile(v.media);
  }
- const expired=z=>["UNAUTHENTICATED","SESSION_EXPIRED","FORBIDDEN"].includes(z.code);
+ const invalidSession=z=>["UNAUTHENTICATED","SESSION_EXPIRED"].includes(z.code);
+ // FORBIDDEN can mean a valid member attempted an admin-only action. Only a
+ // failed session check may turn that response into a logout.
+ const expired=z=>invalidSession(z)||z.code==="FORBIDDEN";
+ async function confirmSessionLost(z,e){
+  if(e!==epoch)return false;
+  if(invalidSession(z))return true;
+  if(z.code!=="FORBIDDEN")return false;
+  try{const me=await client.call("session.me",{});return e===epoch&&!me.ok&&expired(me)}catch{return false}
+ }
  async function auxiliary(fn){
   if(held)return no("BUSY");if(!model||phase!=="ready"||pending)return no("REFRESH_REQUIRED");
   held=true;const e=epoch;
-  const call=async(a,p)=>{if(e!==epoch)return no("CANCELLED");const z=await client.call(a,p);if(e!==epoch)return no("CANCELLED");if(expired(z))disconnect();return z};
-  try{return await fn(call)}catch{return no("OUTCOME_UNKNOWN")}finally{held=false}
+  const call=async(a,p)=>{if(e!==epoch)return no("CANCELLED");const z=await client.call(a,p);if(e!==epoch)return no("CANCELLED");if(await confirmSessionLost(z,e))disconnect();return e===epoch||expired(z)?z:no("CANCELLED")};
+  try{if(!await waitPreview(e))return no("CANCELLED");return await fn(call)}catch{return no("OUTCOME_UNKNOWN")}finally{held=false}
  }
  let previewHeld=false,previewRequest=null;
  // Reserve foreground access before awaiting the last already-issued thumbnail request.
@@ -48,7 +57,7 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
 
  async function previewRead(fn){
   if(previewHeld||held||phase!=="ready"||pending)return no("BUSY");previewHeld=true;const e=epoch;
-  const call=async(action,p)=>{if(!["media.info","media.read","media.readNative","media.thumbnail.get","media.thumbnail.put"].includes(action)||held||phase!=="ready"||pending||e!==epoch)return no("CANCELLED");const request=Promise.resolve().then(()=>client.call(action,p));previewRequest=request;let z;try{z=await request}finally{if(previewRequest===request)previewRequest=null}if(e!==epoch||held||phase!=="ready"||pending)return no("CANCELLED");if(expired(z))disconnect();return z};
+  const call=async(action,p)=>{if(!["media.info","media.read","media.readNative","media.thumbnail.get","media.thumbnail.put"].includes(action)||held||phase!=="ready"||pending||e!==epoch)return no("CANCELLED");const request=Promise.resolve().then(()=>client.call(action,p));previewRequest=request;let z;try{z=await request}finally{if(previewRequest===request)previewRequest=null}if(e!==epoch||held||phase!=="ready"||pending)return no("CANCELLED");if(invalidSession(z))disconnect();return z};
   try{return await fn(call)}catch{return no("OUTCOME_UNKNOWN")}finally{previewHeld=false}
  }
  const media=createConnectedMedia({run:auxiliary,previewRun:previewRead,uuid,...mediaOptions});
@@ -123,7 +132,7 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
    const options=inlineView&&!trashWrite?{includeView:true,...(projection.historyMode==="paged"?{historyMode:"paged"}:{}),...(deltaView?{deltaBase:projection.generation}:{})}:{};
    // Only ledger-backed record writes retry a definitive BUSY, with identical payload/revision/operationId.
    const z=await callBusy(action,payload,options,e,["record.create","record.update","settings.update"].includes(action)&&typeof payload.operationId==="string");if(e!==epoch)return no("CANCELLED");
-   if(expired(z)){disconnect();return z}
+   if(await confirmSessionLost(z,e)){disconnect();return z}if(e!==epoch)return no("CANCELLED");
    if(z.code==="OUTCOME_UNKNOWN"){pending={action,payload:clone(payload)};status("unknown",z.code);return z}
    // Re-read on known success or conflict. A failed refresh never converts a
    // confirmed mutation into a retryable failure.
@@ -146,7 +155,7 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
   held=true;const e=epoch;
   try{
    const z=await client.call("operation.status",{operationId:op});if(e!==epoch)return no("CANCELLED");
-   if(expired(z)){disconnect();return z}
+   if(await confirmSessionLost(z,e)){disconnect();return z}if(e!==epoch)return no("CANCELLED");
    if(!z.ok){status("unknown",z.code);return z}
    pending=null;const r=await refreshInner(e);return {...z.data.result,...(!r.ok?{refreshRequired:true,refreshCode:r.code}:{})};
   }finally{held=false}
