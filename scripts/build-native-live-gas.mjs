@@ -9,6 +9,8 @@ function buildNativeLiveGas(){
  const module=base.match(/\/\/ src\/p03e\/snapshot-journal\.mjs\nconst (M\d+)=/)[1];
  const wrap=(name,path,exports,imports="")=>{let s=read(path).replace(/^import .*;$/gm,"").replace(/^export \{[^}]+\};$/m,"return {"+exports+"};").replaceAll('"SYNTHETIC_ONLY"','"LIVE_PRIVATE"');return "\nconst "+name+"=(()=>{\n"+imports+"\n"+s+"\n})();\n"};
  must('function p03gServer_(d,{http=false}={}){','function p03gServer_(d,{http=false}={}){\n if(nfRoute_(d))return nfServer_(d,{http});');
+ // A legacy request constructed before freeze must not resume against Drive after native activation.
+ must('if(http&&(!p03gHttpEnabled_(p)||p.get("P03L_INIT")!=="COMPLETE"))throw Error("DISABLED");','if(!nfLegacyAllowed_(d)||http&&(!p03gHttpEnabled_(p)||p.get("P03L_INIT")!=="COMPLETE"))throw Error("DISABLED");');
  must('function p03gBackupStep_(d){','function p03gBackupStep_(d){\n if(d.properties.get(NYANZ_FS_LIVE_BACKEND_)==="NATIVE")return nfBackupTick_(d);if(!nfLegacyAllowed_(d))return {ok:false,code:"DISABLED"};');
  must('function tickNyanzLiveBackup(){\n const d=p03gLiveDeps_(),p=d.properties;','function tickNyanzLiveBackup(){\n const d=p03gLiveDeps_(),p=d.properties;if(p.get(NYANZ_FS_LIVE_BACKEND_)==="NATIVE")return nfBackupTick_(d);if(!nfLegacyAllowed_(d))return {ok:false,code:"DISABLED"};');
  // No old head mutation after migration freeze. Old functions remain available before preparation and after cancellation.

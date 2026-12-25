@@ -35,6 +35,8 @@ jobs:
       - run: node tests/firestore-command-checks.mjs
       - run: node tests/firestore-logical-archive-checks.mjs
       - run: node tests/logical-backup-control-checks.mjs
+      - run: node tests/native-live-candidate-checks.mjs
+      - run: node scripts/build-native-live-gas.mjs --check
       - run: node tests/firestore-owner-rehearsal-checks.mjs
       - run: node scripts/build-firestore-candidate.mjs --check --out "$RUNNER_TEMP/firestore-owner-smoke"
       - uses: actions/upload-artifact@v4
