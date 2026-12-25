@@ -112,6 +112,32 @@ try{
  const media=await b.media.load(up.data.id);assert.equal(media.ok,true,media.code);assert.deepEqual(Buffer.from(b.media.bytes(up.data.id)),bytes);
  const h=await b.recordPages.history("examination",ex.id);assert.equal(h.ok,true,h.code);assert.ok(h.data.items.some(x=>x.after.id===ex.id));b.disconnect();d.disconnect();
  });
+ await test("ごみ箱の全体応答を同一要求で照合・不一致と旧応答は全件再取得",async()=>{
+  let calls=[],inject="none",stale=null;
+  const client={call:async(action,p,options)=>{
+   calls.push({action,options});
+   const z=await admin.call(action,p,options);
+   if(action==="trash.delete"||action==="trash.restore"||action==="trash.purge"){
+    if(inject==="stale")return {...z,view:stale};
+    if(inject==="absent"){const {view,...rest}=z;return rest}
+   }
+   return z;
+  }};
+  const d=createConnectedData({client,uuid:randomUUID,preferPagedHistory:true});
+  assert.equal((await d.refresh()).ok,true);
+  const item=(await d.save("note",{title:"架空ごみ箱確認",scope:{mode:"none",catIds:[]},hospitalId:null,folderId:null,tagIds:[],body:"本文"})).item;assert.ok(item);
+  calls=[];assert.equal((await d.trashChange(item)).ok,true);
+  assert.deepEqual(calls.map(c=>c.action),["trash.delete"]);assert.equal(calls[0].options.includeView,true);assert.equal(Object.hasOwn(calls[0].options,"deltaBase"),false);
+  assert.equal(d.get("note",item.id),null);const deleted=d.trash().find(x=>x.id===item.id);assert.ok(deleted);
+  stale=(await admin.call("view.load",{includeDrafts:true,historyMode:"paged"})).data;inject="stale";calls=[];
+  const restored=await d.trashChange(deleted,true);assert.ok(restored.ok,restored.code);assert.equal(restored.refreshRequired,undefined);assert.deepEqual(calls.map(c=>c.action),["trash.restore","view.load"]);assert.ok(d.get("note",item.id));assert.ok(!d.trash().some(x=>x.id===item.id));
+  inject="absent";calls=[];assert.equal((await d.trashChange(d.get("note",item.id))).ok,true);
+  assert.deepEqual(calls.map(c=>c.action),["trash.delete","view.load"]);
+  const r=d.trash().find(x=>x.id===item.id);assert.ok(r);inject="none";
+  const p=await d.purgePreview([{type:r.type,id:r.id,revision:r.revision}]);assert.ok(p.ok,p.code);calls=[];
+  const gone=await d.purgeTrash([{type:r.type,id:r.id,revision:r.revision}],p.data.generation);
+  assert.ok(gone.ok,gone.code);assert.equal(gone.refreshRequired,undefined);assert.deepEqual(calls.map(c=>c.action),["trash.purge"]);assert.ok(!d.get("note",item.id)&&!d.trash().some(x=>x.id===item.id));
+ });
  await test("ログアウト後のHTTPアクセス拒否",async()=>{assert.equal((await member.call("session.logout")).ok,true);assert.equal((await member.call("record.list",{type:"cat"})).code,"SESSION_EXPIRED")});
 }finally{await host.close()}
 console.table(rows);if(rows.some(r=>!r.ok))process.exitCode=1;
