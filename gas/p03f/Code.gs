@@ -1048,7 +1048,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
     }
     if(r.action==="record.historyPage"&&typeof journal.readHistoryCurrent==="function"){
      if(!exact(p,["offset","limit","generation","target"])||!exact(p.target,["type","id"])||![...types,"benefitUse"].includes(p.target.type)||!id(p.target.id)||!revision(p.offset)||!Number.isSafeInteger(p.limit)||p.limit<1||p.limit>30||!(p.generation===null||revision(p.generation)))return no("VALIDATION_ERROR");
-     const z=journal.readHistoryCurrent({type:p.target.type,key:p.target.id,offset:p.offset,limit:p.limit,generation:p.generation});if(z.code!=="NOT_IMPLEMENTED")return z;
+     const z=journal.readHistoryCurrent({type:p.target.type,key:p.target.id,offset:p.offset,limit:p.limit,generation:p.generation});if(z.ok)return ok(z.data);if(z.code!=="NOT_IMPLEMENTED")return z;
     }
     if(r.action==="operation.status"&&typeof journal.readOperationCurrent==="function"){
      if(!exact(p,["operationId"])||!id(p.operationId))return no("VALIDATION_ERROR");
