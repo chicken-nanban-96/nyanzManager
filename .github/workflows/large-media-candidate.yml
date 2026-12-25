@@ -23,3 +23,4 @@ jobs:
       - run: node scripts/build-firestore-candidate.mjs --check
       - run: node scripts/build-native-live-gas.mjs --check
       - run: node tests/native-firestore-checks.mjs
+      - run: node tests/connected-large-media-checks.mjs

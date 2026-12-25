@@ -1,4 +1,5 @@
 import {detectMedia} from "./media.mjs";
+import {uploadLargeMedia} from "./large-media-client.mjs";
 const no=code=>({ok:false,code}),legacyMax=12*1024*1024,hardMax=24*1024*1024,chunk=65536;
 const hex=b=>Array.from(b,x=>x.toString(16).padStart(2,"0")).join("");
 const toBase64=b=>{const parts=[];for(let i=0;i<b.length;i+=32768)parts.push(String.fromCharCode(...b.subarray(i,i+32768)));return btoa(parts.join(""))};
@@ -8,13 +9,13 @@ async function resizeImage(bytes,mime){
  let image;try{image=await createImageBitmap(new Blob([bytes],{type:mime}));if(!image.width||!image.height||image.width*image.height>40000000)return null;const scale=Math.min(1,320/Math.max(image.width,image.height)),canvas=document.createElement("canvas");canvas.width=Math.max(1,Math.round(image.width*scale));canvas.height=Math.max(1,Math.round(image.height*scale));const ctx=canvas.getContext("2d");if(!ctx)return null;ctx.fillStyle="#ffffff";ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(image,0,0,canvas.width,canvas.height);for(const quality of [0.8,0.6,0.4,0.25]){const blob=await new Promise(resolve=>canvas.toBlob(resolve,"image/jpeg",quality));if(blob&&blob.size<=48*1024)return new Uint8Array(await blob.arrayBuffer())}return null}catch{return null}finally{image?.close()}
 }
 function createConnectedMedia({run,previewRun=run,makeThumbnail=resizeImage,uuid,makeURL=(b,mime)=>URL.createObjectURL(new Blob([b],{type:mime})),revokeURL=u=>URL.revokeObjectURL(u),cacheLimit=24*1024*1024}){
- const known=new Map(),cache=new Map(),urls=new Map(),published=new Set(),thumbnails=new Map(),thumbBytes=new Map(),thumbSynced=new Set(),thumbAttempted=new Set();let epoch=0,cachedBytes=0,max=legacyMax,sharedThumbs=true,nativeOriginals=false;
+ const known=new Map(),cache=new Map(),urls=new Map(),published=new Set(),thumbnails=new Map(),thumbBytes=new Map(),thumbSynced=new Set(),thumbAttempted=new Set();let epoch=0,cachedBytes=0,max=legacyMax,sharedThumbs=true,nativeOriginals=false,largeUploads=false,largeUrlId=null;
  if(!Number.isSafeInteger(cacheLimit)||cacheLimit<legacyMax)throw Error("INVALID_CACHE_LIMIT");
- function configure(limits){const n=limits?.maxFile??legacyMax;if(!Number.isSafeInteger(n)||n<1||n>hardMax||n>cacheLimit)throw Error("INVALID_MEDIA_LIMIT");max=n;nativeOriginals=limits?.nativeOriginals===true;}
- function dropBytes(id){const b=cache.get(id);if(b)cachedBytes-=b.length;if(urls.has(id))revokeURL(urls.get(id));urls.delete(id);cache.delete(id)}
+ function configure(limits){const n=limits?.maxFile??legacyMax;const large=limits?.largeUploads===true;if(!Number.isSafeInteger(n)||n<1||(!large&&(n>hardMax||n>cacheLimit)))throw Error("INVALID_MEDIA_LIMIT");max=n;nativeOriginals=limits?.nativeOriginals===true;largeUploads=large;}
+ function dropBytes(id){const b=cache.get(id);if(b)cachedBytes-=b.length;if(urls.has(id))revokeURL(urls.get(id));urls.delete(id);cache.delete(id);if(largeUrlId===id)largeUrlId=null}
  function touch(id){const b=cache.get(id);if(b){cache.delete(id);cache.set(id,b)}return b}
  function dropThumbnail(id){if(thumbnails.has(id))revokeURL(thumbnails.get(id));thumbnails.delete(id);thumbBytes.delete(id);thumbSynced.delete(id);thumbAttempted.delete(id)}
- function clear(){epoch++;for(const id of thumbnails.keys())dropThumbnail(id);for(const u of urls.values())revokeURL(u);known.clear();cache.clear();urls.clear();published.clear();cachedBytes=0;thumbAttempted.clear();sharedThumbs=true}
+ function clear(){epoch++;for(const id of thumbnails.keys())dropThumbnail(id);for(const u of urls.values())revokeURL(u);known.clear();cache.clear();urls.clear();published.clear();cachedBytes=0;largeUrlId=null;thumbAttempted.clear();sharedThumbs=true}
  function evict(id){dropThumbnail(id);dropBytes(id);known.delete(id);published.delete(id)}
  function install(rows){for(const m of rows){known.set(m.id,m);published.add(m.id)}}
  function reconcile(rows){const visible=new Set(rows.map(m=>m.id));for(const id of published)if(!visible.has(id))evict(id);install(rows)}
@@ -22,9 +23,21 @@ function createConnectedMedia({run,previewRun=run,makeThumbnail=resizeImage,uuid
  function url(id){touch(id);return urls.get(id)||null}
  function bytes(id){const b=touch(id);return b?new Uint8Array(b):null}
  function remember(m,b){if(!m||!Number.isSafeInteger(m.size)||m.size!==b.length||m.size<1||m.size>max)throw Error("INVALID_MEDIA");dropBytes(m.id);while(cachedBytes+b.length>cacheLimit&&cache.size)dropBytes(cache.keys().next().value);known.set(m.id,m);cache.set(m.id,b);cachedBytes+=b.length;urls.set(m.id,makeURL(b,m.mime))}
- async function add(file,{imageOnly=false,stableUploadId=null}={}){
+ // Keep the original as a File/Blob, not a second complete byte buffer.
+ function rememberLarge(m,blob){if(largeUrlId!==null)dropBytes(largeUrlId);dropBytes(m.id);known.set(m.id,m);urls.set(m.id,makeURL(blob,m.mime));largeUrlId=m.id}
+ async function largeType(file){const end=Math.min(file.size,256*1024),a=new Uint8Array(await file.slice(0,end).arrayBuffer()),tail=new Uint8Array(await file.slice(Math.max(end,file.size-2),file.size).arrayBuffer());const b=new Uint8Array(a.length+tail.length);b.set(a);b.set(tail,a.length);return detectMedia(b)}
+ async function add(file,{imageOnly=false,stableUploadId=null,progress=()=>{}}={}){
   const e=epoch;
   if(!file||!Number.isSafeInteger(file.size)||file.size<1||file.size>max||typeof file.arrayBuffer!=="function")return no("FILE_SIZE");
+  if(largeUploads&&file.size>Math.min(hardMax,cacheLimit)){
+   if(stableUploadId!==null&&!/^imp-[a-f0-9]{64}$/.test(stableUploadId))return no("INVALID_ID");
+   let t;try{t=await largeType(file)}catch{return no("READ_FAILED")}
+   if(e!==epoch)return no("CANCELLED");
+   if(!t||imageOnly&&!t.mime.startsWith("image/")||file.type&&file.type!=="application/octet-stream"&&file.type!==t.mime&&!(t.mime==="image/heic"&&file.type==="image/heif")&&!(t.mime==="audio/mp4"&&file.type==="audio/x-m4a"))return no("MEDIA_TYPE");
+   const name=String(file.name||"file."+t.ext).replace(/[\x00-\x1f\x7f\\/]/g,"_").slice(0,180)||"file."+t.ext,uploadId=stableUploadId??uuid();
+   const z=await run(call=>uploadLargeMedia(file,{call,uploadId,name,mime:t.mime,progress,cancelled:()=>e!==epoch}));
+   if(e!==epoch)return no("CANCELLED");if(z.ok)rememberLarge(z.data,file);return z
+  }
   let b;try{b=new Uint8Array(await file.arrayBuffer())}catch{return no("READ_FAILED")}
   if(e!==epoch)return no("CANCELLED");
   const t=detectMedia(b);if(b.length!==file.size||!t||imageOnly&&!t.mime.startsWith("image/")||file.type&&file.type!=="application/octet-stream"&&file.type!==t.mime&&!(t.mime==="image/heic"&&file.type==="image/heif")&&!(t.mime==="audio/mp4"&&file.type==="audio/x-m4a"))return no("MEDIA_TYPE");
