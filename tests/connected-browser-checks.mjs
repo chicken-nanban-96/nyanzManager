@@ -107,6 +107,10 @@ try{
   for(const id of ids)await c.click('#edit-form input[name=cats][value="'+id+'"]');
   const toggle=(id,value)=>c.click('input[name="regular-'+id+'"][value="'+value+'"]+span');
   const chosen=id=>c.evaluate("Array.from(document.querySelectorAll("+JSON.stringify('input[name="regular-'+id+'"]:checked')+")).map(e=>e.value)");
+  // Keep native cat checkboxes square and compact; optional radio-like
+  // regular checkboxes remain visually represented by the circular marker.
+  assert.equal(await c.evaluate("(()=>{const x=document.querySelector('#edit-form input[name=cats]'),s=getComputedStyle(x),r=document.querySelector('.regular-options .selection-radio');return parseFloat(s.width)===20&&parseFloat(s.height)===20&&parseFloat(s.borderTopLeftRadius)<5&&getComputedStyle(r).borderTopLeftRadius==='50%'})()"),true);
+  assert.equal(await c.evaluate("(()=>{const e=document.createElement('input');e.type='radio';e.checked=true;document.querySelector('#edit-form').append(e);const s=getComputedStyle(e),ok=parseFloat(s.width)===20&&parseFloat(s.height)===20&&s.borderTopLeftRadius==='50%'&&s.backgroundImage.includes('radial-gradient');e.remove();return ok})()"),true);
   await toggle(ids[0],"爪切り");await toggle(ids[1],"歯磨き");await toggle(ids[0],"耳掃除");
   assert.deepEqual(await chosen(ids[0]),["耳掃除"]);assert.deepEqual(await chosen(ids[1]),["歯磨き"]);
   await toggle(ids[0],"耳掃除");assert.deepEqual(await chosen(ids[0]),[]);assert.deepEqual(await chosen(ids[1]),["歯磨き"]);
