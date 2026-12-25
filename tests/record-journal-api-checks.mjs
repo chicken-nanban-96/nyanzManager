@@ -49,7 +49,7 @@ src.reset();
 const v=send("record.update",req,admin,{includeView:true,historyMode:"paged",deltaBase:beforeFast.generation});assert.ok(v.ok,v.code);assert.equal(v.data.revision,first.revision+1);
 assert.ok(v.viewDelta&&!v.view,"must return direct delta, not full projection");
 assert.equal(v.viewDelta.baseGeneration,beforeFast.generation);assert.equal(v.viewDelta.shared.domain.rows.visit.upsert[0].id,first.id);
-const measured=src.metrics();assert.ok(measured.reads<40,JSON.stringify(measured));assert.deepEqual(j().readCurrent({metadataOnly:true}).data.snapshot,expectedSnapshot);console.log("Selective authenticated visit update IO:",JSON.stringify(measured));
+const measured=src.metrics();assert.ok(measured.reads<=12&&measured.writes===2,JSON.stringify(measured));assert.deepEqual(j().readCurrent({metadataOnly:true}).data.snapshot,expectedSnapshot);console.log("Selective authenticated visit update IO:",JSON.stringify(measured));
 
 server=make();assert.deepEqual(get("visit",second.id).data.item,oldSecond);assert.equal(get("visit",first.id).data.item.revision,first.revision+1);
 assert.equal(send("record.update",req).data.id,first.id);
@@ -68,6 +68,19 @@ const arc=memory("arc-"),dst=memory("dst-"),backup=createIndependentBackup({mode
 let capture;do{capture=backup.captureStep(j());assert.ok(capture.ok,capture.code)}while(!capture.data.complete);
 assert.ok(backup.verify().ok);const dest=createSnapshotJournal({...cfg,backend:dst.p});const restore=backup.restoreIsolated({destinationId:"dst",destinationJournal:dest});assert.ok(restore.ok,restore.code);
 assert.deepEqual(dest.readCurrent({metadataOnly:true}).data.snapshot,after.data.snapshot);assert.deepEqual(dest.readOriginal(original.id,0).data.bytes,original.bytes);
+// Several ordinary edits are atomically resolved before compaction.
+const current=j().readCurrent({metadataOnly:true}).data;
+const req2={...req,operationId:"visit-edit-2",expectedRevision:first.revision+1,fields:{...fields,commonBody:"2回目"}};
+src.reset();const v2=send("record.update",req2,admin,{includeView:true,historyMode:"paged",deltaBase:current.generation});assert.ok(v2.ok,v2.code);assert.ok(v2.viewDelta);assert.equal(src.metrics().writes,2);
+assert.equal(JSON.parse(src.files.get(src.head().manifest.key)).overlay.length,1); // preceding conflict used full compaction
+const now2=j().readCurrent({metadataOnly:true});assert.ok(now2.ok,now2.code);assert.equal(now2.data.snapshot.domain.history.filter(h=>h.recordId===first.id).length,2);
+const req3={...req2,operationId:"visit-edit-3",expectedRevision:first.revision+2,fields:{...fields,commonBody:"3回目"}};
+const v3=send("record.update",req3,admin,{includeView:true,historyMode:"paged",deltaBase:now2.data.generation});assert.ok(v3.ok,v3.code);
+assert.equal(JSON.parse(src.files.get(src.head().manifest.key)).overlay.length,2);
+assert.equal(j().readCurrent({metadataOnly:true}).data.snapshot.domain.history.filter(h=>h.recordId===first.id).length,3);
+const h3=send("record.historyPage",{target:{type:"visit",id:first.id},offset:0,limit:30,generation:null});assert.equal(h3.data.total,3);
+assert.ok(send("operation.status",{operationId:"visit-edit-3"}).ok);
+assert.equal(send("operation.status",{operationId:"visit-edit-3"},member).code,"NOT_FOUND");
 const inv=j().portableInventory();assert.ok(inv.ok,inv.code);assert.ok(inv.data.entries.some(e=>e.kind==="original"));
 assert.ok(inv.data.entries.every(e=>src.files.has(e.ref.key)));
 console.log("Record-oriented journal: schema 8 opt-in, existing authenticated API, replay/conflicts, private draft/media, full history and independent backup/restore passed.");
