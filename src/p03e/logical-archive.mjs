@@ -30,7 +30,7 @@ function createLogicalArchive({archive,sourceId,archiveId,hash,hashBytes,byteSiz
   const i=journal.portableInventory();if(!i.ok)return i;const d=journal.readCurrent({metadataOnly:true});if(!d.ok)return d;
   const inv=i.data,{snapshot,media,generation}=d.data,h=index(snapshot,media.map(clean));assert(generation===inv.head.generation&&h.snapshotHash===inv.snapshotHash&&h.mediaHash===inv.mediaHash,"STALE_GENERATION");
   const refs=media.map(clean).map(m=>{const row=inv.entries.find(e=>e.kind==="original"&&e.meta.id===m.id);assert(row&&same(row.meta,m)&&row.ref.sha256===m.sha256&&row.ref.bytes===m.size,"NATIVE_ORIGINAL_REQUIRED");return {meta:m,ref:row.ref}});
-  const parts=groups.filter(k=>Object.hasOwn(snapshot,k)).map(kind=>{const raw=JSON.stringify(snapshot[k]);assert(byteSize(raw)<=safeMax,"SIZE_LIMIT");return {kind,bytes:byteSize(raw),sha256:hash(raw)}});
+  const parts=groups.filter(k=>Object.hasOwn(snapshot,k)).map(kind=>{const raw=JSON.stringify(snapshot[kind]);assert(byteSize(raw)<=safeMax,"SIZE_LIMIT");return {kind,bytes:byteSize(raw),sha256:hash(raw)}});
   // Persist plain JSON per logical group; manifest written last. If interrupted
   // before manifest, the same source generation can be retried without overwrite.
   for(const p of parts)write(name(run,p.kind),JSON.stringify(snapshot[p.kind]));
