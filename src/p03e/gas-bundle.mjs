@@ -1,8 +1,8 @@
 // Deterministic, dependency-free bundle for an owner-run, synthetic-only GAS project.
 const entry="src/p03e/server-runtime.mjs",portPath="gas/p03e/DrivePort.gs",smokePath="gas/p03f/OwnerSmoke.gs";
 function resolve(path,relative){const out=[];for(const p of (path.slice(0,path.lastIndexOf("/")+1)+relative.split("?")[0]).split("/")){if(p==="..")out.pop();else if(p!==".")out.push(p)}return out.join("/")}
-(s,a,b)=>{if(s.split(a).length!==2)throw Error("unexpected "+a.slice(0,100));return s.replace(a,b)}
-(s,a,b)=>{const x=s.indexOf(a),y=s.indexOf(b,x+a.length);if(x<0||y<0)throw Error("native strip boundary "+a);return s.slice(0,x)+s.slice(y)}
+const once=(s,a,b)=>{if(s.split(a).length!==2)throw Error("unexpected "+a.slice(0,100));return s.replace(a,b)};
+const cut=(s,a,b)=>{const x=s.indexOf(a),y=s.indexOf(b,x+a.length);if(x<0||y<0)throw Error("native strip boundary "+a);return s.slice(0,x)+s.slice(y)};
 function stripNativeGateway(s){
  s=once(s,",prepareVisit=null})","})");
  return cut(s,"    if(options.fastOnly){",'    if(["backup.exportManifest"');
