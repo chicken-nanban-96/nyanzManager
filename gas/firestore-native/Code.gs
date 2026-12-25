@@ -164,7 +164,7 @@ const core=["cat","hospital","visit","chartNumber"],medical=["medicine","examina
 const ok=data=>({ok:true,code:"OK",data}),no=code=>({ok:false,code});
 const clone=x=>JSON.parse(JSON.stringify(x));
 function safe(x,depth=0){if(depth>40)return false;if(x===null||typeof x==="boolean")return true;if(typeof x==="number")return Number.isFinite(x);if(typeof x==="string")return x.length<=262144;if(Array.isArray(x))return x.length<=10000&&x.every(v=>safe(v,depth+1));return plain(x)&&Object.keys(x).length<=1000&&Object.keys(x).every(k=>!["__proto__","prototype","constructor"].includes(k)&&safe(x[k],depth+1))}
-function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSize,detectMedia,staging=null,now=()=>Date.now(),deferMedia=false,storageQuota=null,deltaViews=false,backupControl=null,thumbnailStore=null,hashBytes=null,binaryTransfer=null,prepareVisit=null}){
+function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSize,detectMedia,staging=null,now=()=>Date.now(),deferMedia=false,storageQuota=null,deltaViews=false,backupControl=null,thumbnailStore=null,hashBytes=null,binaryTransfer=null}){
  if(mode!=="SYNTHETIC_ONLY"||typeof withRequestLock!=="function")throw Error("DISABLED");
  // Private staging is deliberately volatile until a record commits the original.
  const volatilePending=new Map(),chunkLimit=65536,uploadChunkLimit=131072,fileLimit=journal.mediaLimits?.maxFile??12*1024*1024,stageLimit=24*1024*1024,totalLimit=journal.mediaLimits?.maxCommittedBytes??stageLimit,countLimit=journal.mediaLimits?.maxCommittedCount??100;
@@ -237,15 +237,6 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
       const next=api.snapshot(),entry=locate(next,req.operationId);return entry?{ok:true,snapshot:next,entry:entry.entry}:no("INTEGRITY_ERROR");
      }});
      if(["NOT_IMPLEMENTED","INVALID_REFERENCE"].includes(fast.code))return no("FAST_PATH_UNAVAILABLE");if(!fast.ok)return fast;
-     return {...resultOf(fast.data.entry),...(options.deltaBase!==null&&options.deltaBase!==undefined?{viewDelta:fast.data.delta}:{})};
-    }
-    if(options.fastOnly){
-     const create=r.action==="record.create";
-     if((create?p.type!=="visit"||own(p,"initialTagIds"):r.action!=="record.update"||p.target?.type!=="visit")||typeof journal.tryVisitUpdate!=="function"||typeof prepareVisit!=="function")return no("FAST_PATH_UNAVAILABLE");
-     if((create?!exact(p,["operationId","type","fields"]):!exact(p,["operationId","target","expectedRevision","fields"])||!target(p.target)||!revision(p.expectedRevision)||p.expectedRevision<1)||!id(p.operationId)||!plain(p.fields)||own(p.fields,"primaryDoctorSnapshot"))return no("VALIDATION_ERROR");
-     const req={type:"visit",id:create?null:p.target.id,revision:create?0:p.expectedRevision,operationId:p.operationId,payload:p.fields},t=now();
-     const fast=journal.tryVisitUpdate({actor,req,deltaBase:options.deltaBase??null,prepare:(snapshot,lookup)=>prepareVisit(snapshot,actor,req,lookup,t)});
-     if(fast.code==="NOT_IMPLEMENTED")return no("FAST_PATH_UNAVAILABLE");if(!fast.ok)return fast;
      return {...resultOf(fast.data.entry),...(options.deltaBase!==null&&options.deltaBase!==undefined?{viewDelta:fast.data.delta}:{})};
     }
     if(["backup.exportManifest","backup.exportSnapshot","backup.exportOriginal"].includes(r.action)){
@@ -1715,8 +1706,6 @@ const M0=(()=>{
 // Integration boundary. Synthetic fixtures only; no HTTP deployment or real account mapping.
 const {createP02b}=M1;
 
-const {validateSnapshot}=M2;
-
 const {createCommandGateway}=M3;
 
 const {createStagingStore}=M4;
@@ -1724,12 +1713,6 @@ const {createStagingStore}=M4;
 const {createDemoData}=M5;
 
 const {detectMedia}=M7;
-
-const {createP03}=M9;
-
-const {createNotifications}=M12;
-
-const {createRichCodec}=M6;
 
 const plain=x=>!!x&&typeof x==="object"&&!Array.isArray(x);
 const own=(x,k)=>Object.hasOwn(x,k);
@@ -1740,32 +1723,20 @@ const authActions=["session.challenge","session.login","session.me","session.log
 const anonymous=["session.challenge","session.login"];
 const volatileMedia=["media.begin","media.chunk","media.finish","media.discard","media.upload"];
 const inlineActions=["session.login","record.create","record.update","settings.update","trash.delete","trash.restore","trash.purge","relation.link","relation.unlink","tags.set","tags.merge","tags.remove","settings.mark","folder.remove","template.remove","concern.append","concern.editEntry","benefit.use","plan.createRecord","appointment.createVisit","notification.settings.update","notification.settings.reset","notification.mark","notification.markAll","draft.save","draft.remove","draft.submit","note.duplicate","record.move","settings.moveFavorite","settings.rememberSearch","cat.appearance"];
-function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,now=()=>Date.now(),allowVolatileMedia=false,authPolicy="FIXTURE",reuseParts=false,compact=false,deferMedia=false,cacheAuth=false,cacheHead=false,maxCommittedBytes=24*1024*1024,maxCommittedCount=100,maxOriginalBytes=12*1024*1024,storageQuota=null,deltaViews=false,backupControl=null,binaryTransfer=null,recordOriented=false,journalPort=null,journalFactory=()=>{throw Error("NATIVE_JOURNAL_REQUIRED")}}){
+function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,now=()=>Date.now(),allowVolatileMedia=false,authPolicy="FIXTURE",deferMedia=false,cacheAuth=false,maxCommittedBytes=24*1024*1024,maxCommittedCount=100,maxOriginalBytes=12*1024*1024,storageQuota=null,deltaViews=false,backupControl=null,binaryTransfer=null,journalFactory=()=>{throw Error("NATIVE_JOURNAL_REQUIRED")}}){
  if(mode!=="SYNTHETIC_ONLY"||!["FIXTURE","GOOGLE_BOUND"].includes(authPolicy)||!port||!authEnv||[hash,hashBytes,byteSize,uuid,now,authEnv.hash,authEnv.equal].some(f=>typeof f!=="function"))throw Error("DISABLED");
- const dataPort=journalPort??port;
- if(journalPort&&[dataPort.withLock,dataPort.readHead,dataPort.writeHead,dataPort.putBlob,dataPort.getBlob].some(f=>typeof f!=="function"))throw Error("DISABLED");
- let requestHeld=false,journalHeld=false,requestCache=null,cachedUnits=0,requestAuth=null,requestHead=undefined,requestToken=null;
+ const dataPort=port;
+ let requestHeld=false,journalHeld=false,requestAuth=null,requestToken=null;
  const requireRequest=()=>{if(!requestHeld)throw Error("LOCK_REQUIRED")};
  function withRequest(fn){
   if(requestHeld)throw Error("BUSY");
-  return dataPort.withLock(()=>{requestHeld=true;requestToken={};requestCache=new Map();cachedUnits=0;requestAuth=null;requestHead=undefined;try{return fn()}finally{journal.clearRequestCache();requestToken=null;requestCache.clear();requestCache=null;cachedUnits=0;requestAuth=null;requestHead=undefined;requestHeld=false}});
+  return dataPort.withLock(()=>{requestHeld=true;requestToken={};requestAuth=null;try{return fn()}finally{journal.clearRequestCache();requestToken=null;requestAuth=null;requestHeld=false}});
  }
  const backend={
   withLock(fn){requireRequest();if(journalHeld)throw Error("BUSY");journalHeld=true;try{return fn()}finally{journalHeld=false}},
   ...(typeof dataPort.putOriginal==="function"&&typeof dataPort.getOriginal==="function"?{putOriginal(m,b){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return dataPort.putOriginal(m,b)},getOriginal(r,m){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return dataPort.getOriginal(r,m)}}:{}),
   ...(typeof dataPort.getOriginalThumbnail==="function"?{getOriginalThumbnail(r,m){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return dataPort.getOriginalThumbnail(r,m)}}:{}),
   ...(typeof dataPort.renameOriginal==="function"?{renameOriginal(r,m,n){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return dataPort.renameOriginal(r,m,n)}}:{}),
-  ...(typeof dataPort.beginBatch==="function"?{beginBatch(){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return dataPort.beginBatch()}}:{}),
-  ...(typeof dataPort.flushBatch==="function"?{flushBatch(){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return dataPort.flushBatch()}}:{}),
-  ...(typeof dataPort.prefetchBlobs==="function"?{prefetchBlobs(refs){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return dataPort.prefetchBlobs(refs)}}:{}),
-  putBlob(v){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return dataPort.putBlob(v)},
-  // Immutable JSON blobs: reuse only within the same physical lock. Every request starts cold.
-  // New writes still require an actual Drive read-back; never cache an unverified put.
-  getBlob(k){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");if(requestCache.has(k))return requestCache.get(k);const raw=dataPort.getBlob(k);if(typeof raw==="string"&&cachedUnits+raw.length<=8*1024*1024){requestCache.set(k,raw);cachedUnits+=raw.length}return raw},
-  readHead(){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");if(cacheHead&&requestHead!==undefined)return clone(requestHead);const h=dataPort.readHead();if(cacheHead)requestHead=clone(h);return h},
-  // Port still checks prior generation. Invalidate BEFORE write, including ambiguous failures;
-  // the next read is always a real persisted head read-back, never the proposed value.
-  writeHead(v){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");requestHead=undefined;return dataPort.writeHead(v)}
  };
  // GOOGLE_BOUND is a dedicated synthetic-only OAuth integration candidate:
  // unlike the owner smoke, every active principal must have a verified subject.
@@ -1796,17 +1767,9 @@ function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,n
   requireRequest();const old=cacheAuth&&requestAuth!==null?requestAuth:port.readAuth();checkAuth(old);const next=clone(old),result=fn(next);checkAuth(next);
   if(JSON.stringify(old)!==JSON.stringify(next))port.writeAuth(next);if(cacheAuth)requestAuth=next;return result;
  }});
- const journal=journalFactory({backend,mode,hash,hashBytes,byteSize,detectMedia,reuseParts,compact,deferMedia,recordOriented,requestScope:()=>requestHeld?requestToken:null,maxCommittedBytes,maxCommittedCount,maxOriginalBytes});
+ const journal=journalFactory({backend,mode,hash,hashBytes,byteSize,detectMedia,deferMedia,requestScope:()=>requestHeld?requestToken:null,maxCommittedBytes,maxCommittedCount,maxOriginalBytes});
  const staging=typeof port.readStageHead==="function"&&typeof port.writeStageHead==="function"?createStagingStore({port,mode,hash,hashBytes,byteSize,detectMedia,maxOriginalBytes}):null;
- function prepareVisit(snapshot,actor,req,lookup,t){
-  const domain=createP03({initialState:snapshot.domain,actor,uuid,now:()=>new Date(t).toISOString(),richCodec:createRichCodec(lookup)});
-  const z=domain.save(req);if(!z.ok)return z;
-  const notifications=createNotifications({initialState:snapshot.notifications,now:()=>t});
-  const n=notifications.generate([{kind:"other_update",occurrenceId:req.operationId,at:t,recipients:["fixture-admin","fixture-member"],actor,target:{type:"visit",id:z.item.id}}]);if(!n.ok)return n;
-  const next={domain:domain.snapshot(),notifications:notifications.snapshot()},entry=next.domain.operations[req.operationId];
-  return entry?{ok:true,snapshot:next,entry}:no("INTEGRITY_ERROR");
- }
- const gateway=createCommandGateway({auth,journal,prepareVisit,mode,byteSize,detectMedia,staging,now,hashBytes,binaryTransfer,deferMedia,storageQuota,deltaViews,backupControl,thumbnailStore:deferMedia&&typeof port.readDerived==="function"&&typeof port.writeDerived==="function"?{hash,read:port.readDerived,write:port.writeDerived}:null,withRequestLock(fn){requireRequest();return fn()},makeData:(initialState,actor,mediaLookup,recordCounts)=>createDemoData({initialState,actor,mediaLookup,recordCounts,uuid,now:()=>new Date(now()).toISOString()})});
+ const gateway=createCommandGateway({auth,journal,mode,byteSize,detectMedia,staging,now,hashBytes,binaryTransfer,deferMedia,storageQuota,deltaViews,backupControl,thumbnailStore:deferMedia&&typeof port.readDerived==="function"&&typeof port.writeDerived==="function"?{hash,read:port.readDerived,write:port.writeDerived}:null,withRequestLock(fn){requireRequest();return fn()},makeData:(initialState,actor,mediaLookup,recordCounts)=>createDemoData({initialState,actor,mediaLookup,recordCounts,uuid,now:()=>new Date(now()).toISOString()})});
  // Owner-only method. Never exposed through the request router.
  function initializeFixtures(){try{return withRequest(()=>{checkAuth(port.readAuth());const data=createDemoData({uuid,now:()=>new Date(now()).toISOString()});return journal.initialize(data.snapshot())})}catch(e){return no(e.message==="BUSY"?"BUSY":"MAINTENANCE")}}
  // Owner-only tick, suitable for a time-driven GAS trigger. No HTTP route.
@@ -1882,10 +1845,6 @@ function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,n
     let z,base=null;
     if(typeof journal.tryRecordWrite==="function"&&["record.create","record.update"].includes(r.action)&&(!inline||compactReply&&paged&&delta)){
      const fast=gateway.dispatch(r,{nativeFastOnly:true,deltaBase:delta?deltaBase:null});if(fast.code!=="FAST_PATH_UNAVAILABLE")return fast;
-    }
-    if(recordOriented&&(r.action==="record.update"&&r.payload?.target?.type==="visit"||r.action==="record.create"&&r.payload?.type==="visit")&&(!inline||paged&&delta)){
-     const fast=gateway.dispatch(r,{fastOnly:true,deltaBase:delta?deltaBase:null});
-     if(fast.code!=="FAST_PATH_UNAVAILABLE")return fast;
     }
     if(delta){try{if(typeof journal.prefetchForDelta==="function")journal.prefetchForDelta();const a=gateway.dispatch({apiVersion:1,requestId:r.requestId,action:"view.load",auth:r.auth,payload:{includeDrafts:true,...(paged?{historyMode:"paged"}:{})}});if(a.ok&&a.data.generation===deltaBase)base=a.data}catch{}}
     if(authActions.includes(r.action))z=auth.dispatch(r);

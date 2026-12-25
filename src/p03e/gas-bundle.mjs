@@ -1,6 +1,26 @@
 // Deterministic, dependency-free bundle for an owner-run, synthetic-only GAS project.
 const entry="src/p03e/server-runtime.mjs",portPath="gas/p03e/DrivePort.gs",smokePath="gas/p03f/OwnerSmoke.gs";
 function resolve(path,relative){const out=[];for(const p of (path.slice(0,path.lastIndexOf("/")+1)+relative.split("?")[0]).split("/")){if(p==="..")out.pop();else if(p!==".")out.push(p)}return out.join("/")}
+(s,a,b)=>{if(s.split(a).length!==2)throw Error("unexpected "+a.slice(0,100));return s.replace(a,b)}
+(s,a,b)=>{const x=s.indexOf(a),y=s.indexOf(b,x+a.length);if(x<0||y<0)throw Error("native strip boundary "+a);return s.slice(0,x)+s.slice(y)}
+function stripNativeGateway(s){
+ s=once(s,",prepareVisit=null})","})");
+ return cut(s,"    if(options.fastOnly){",'    if(["backup.exportManifest"');
+}
+function stripNativeRuntime(s){
+ for(const name of ["validateSnapshot","createP03","createNotifications","createRichCodec"]){const pattern=new RegExp("^const \\{"+name+"\\}=M\\d+;\\n\\n","m");if(!pattern.test(s))throw Error("native import "+name);s=s.replace(pattern,"")}
+ s=once(s,"reuseParts=false,compact=false,","");s=once(s,"cacheHead=false,","");s=once(s,"recordOriented=false,journalPort=null,","");
+ s=once(s,' const dataPort=journalPort??port;\n if(journalPort&&[dataPort.withLock,dataPort.readHead,dataPort.writeHead,dataPort.putBlob,dataPort.getBlob].some(f=>typeof f!=="function"))throw Error("DISABLED");',' const dataPort=port;');
+ s=once(s,"requestCache=null,cachedUnits=0,requestAuth=null,requestHead=undefined,requestToken=null","requestAuth=null,requestToken=null");
+ s=once(s,"requestCache=new Map();cachedUnits=0;requestAuth=null;requestHead=undefined;","requestAuth=null;");
+ s=once(s,"requestCache.clear();requestCache=null;cachedUnits=0;requestAuth=null;requestHead=undefined;","requestAuth=null;");
+ s=cut(s,'  ...(typeof dataPort.beginBatch===',' };');
+ s=once(s,"reuseParts,compact,deferMedia,recordOriented,requestScope:","deferMedia,requestScope:");
+ s=cut(s," function prepareVisit("," const gateway=createCommandGateway(");
+ s=once(s,"{auth,journal,prepareVisit,mode,","{auth,journal,mode,");
+ s=cut(s,"    if(recordOriented&&","    if(delta){");
+ return s;
+}
 function buildGasBundle(read,{httpCandidate=false,nativeOnly=false}={}){
  const loaded=new Map(),parts=[];
  function module(path){
@@ -16,6 +36,8 @@ function buildGasBundle(read,{httpCandidate=false,nativeOnly=false}={}){
   src=src.replace(/^export \{([^}]+)\};\s*$/gm,(_,names)=>{exports.push(...names.split(",").map(x=>x.trim()));return ""});
   src=src.replace(/^export function (\w+)/gm,(_,name)=>{exports.push(name);return "function "+name});
   if(/^(import|export)\s/m.test(src)||!exports.length)throw Error("UNSUPPORTED_MODULE "+path);
+  if(nativeOnly&&path===entry)src=stripNativeRuntime(src);
+  if(nativeOnly&&path==="src/p03e/command-gateway.mjs")src=stripNativeGateway(src);
   parts.push("// "+path+"\nconst "+m.key+"=(()=>{\n"+src+"\nreturn {"+exports.join(",")+"};\n})();\n");m.ready=true;return m;
  }
  const main=module(entry),backup=nativeOnly?null:module("src/p03e/snapshot-backup.mjs"),journal=module("src/p03e/snapshot-journal.mjs"),media=module("src/app/media.mjs");
