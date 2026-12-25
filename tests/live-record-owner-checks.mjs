@@ -18,7 +18,7 @@ const d={rootId:root,mode:"LIVE_PRIVATE",nativeOriginals:true,ownerEmail:email,u
 const ctx={DriveApp:{createFolder:name=>({getId:()=>createFolder(name)})},LockService:{getUserLock:()=>userLock},Uint8Array,console};
 properties.set("P03L_RECORD_TRIAL_STATE",JSON.stringify({release:"record-graph-v1",phase:"done",functionalPassed:true,meetsTarget:true}));
 const oldTrial=properties.get("P03L_RECORD_TRIAL_STATE");
-const owner=runInNewContext(body+"\n({step:liveRecordTrialStep_,finish:liveRecordTrialFinish_,resume:liveRecordTrialResume_,migrate:liveRecordMigration_,pause:liveFreshBackupPause_,fresh:liveFreshBackupStep_,freshStatus:liveFreshBackupStatus_,freshRemember:liveFreshBackupRemember_,thumb:liveThumbnailBatch_})",ctx);
+const owner=runInNewContext(body+"\n({step:liveRecordTrialStep_,finish:liveRecordTrialFinish_,resume:liveRecordTrialResume_,migrate:liveRecordMigration_,pause:liveFreshBackupPause_,fresh:liveFreshBackupStep_,freshStatus:liveFreshBackupStatus_,freshRemember:liveFreshBackupRemember_,thumb:liveThumbnailBatch_,thumbStatus:liveThumbnailStatus_})",ctx);
 assert.equal(owner.migrate(d).code,"HTTP_MUST_BE_DISABLED");
 properties.set("P03L_HTTP_ENABLE","0");assert.equal(owner.migrate(d).code,"TRIAL_NOT_PASSED");properties.set("P03L_HTTP_ENABLE","LIVE_PRIVATE");
 let r=owner.step(d,{create:true});assert.ok(r.ok,r.code);let steps=0;
@@ -78,7 +78,8 @@ console.log("Fresh backup switch: freeze exact HEAD, preserve old partial archiv
  busy=true;assert.equal(owner.thumb(d,port,j).code,"BUSY");busy=false;
  z=owner.thumb(d,port,j);assert.equal(z.code,"THUMBNAIL_CHECK_COMPLETE");assert.equal(z.data.total,3);assert.equal(z.data.checked,3);assert.equal(z.data.cached,1);assert.equal(z.data.native,1);assert.equal(z.data.unavailable,1);assert.equal(z.data.excluded,1);
  const n=calls.length;assert.equal(owner.thumb(d,port,j).data.complete,true);assert.equal(calls.length,n);
- head.generation++;z=owner.thumb(d,port,j,{maxFiles:1});assert.equal(z.data.generation,102);assert.equal(z.data.cached,1);assert.equal(derived.size,1);
+ head.generation++;z=owner.thumb(d,port,j,{maxFiles:1});assert.equal(z.data.generation,102);assert.equal(z.data.complete,true);assert.equal(calls.length,n);assert.equal(derived.size,1);
+ const status=owner.thumbStatus(d);assert.equal(status.checked,3);assert.equal(status.current,false);assert.equal(Object.hasOwn(status,"catalogue"),false);
  assert.equal(properties.get("P03L_HEAD"),before);assert.equal(properties.get("P03L_AUTH"),auth);
  console.log("Thumbnail warmup: bounded checkpoint, busy resume, native/cached/missing distinction, no original mutation.");
 }
