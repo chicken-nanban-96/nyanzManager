@@ -132,13 +132,23 @@ try{
   assert.deepEqual(await chosen(ids[0]),["耳掃除"]);assert.deepEqual(await chosen(ids[1]),["歯磨き"]);
   await toggle(ids[0],"耳掃除");assert.deepEqual(await chosen(ids[0]),[]);assert.deepEqual(await chosen(ids[1]),["歯磨き"]);
   await toggle(ids[0],"肛門腺絞り");assert.equal(await c.evaluate("Array.from(document.querySelectorAll('.regular-options')).every(g=>g.scrollWidth<=g.clientWidth+1&&new Set(Array.from(g.children).map(e=>e.offsetTop)).size===1)"),true);
+  await c.click('input[name="solensia-'+ids[0]+'"]+span');
+  assert.equal(await c.evaluate("document.querySelectorAll('input[name^=solensia-]:checked').length"),1);
+  await c.set('[data-rich="common"] textarea',"共通メモの確認");
   await c.click('#edit-form button[type=submit]');await c.ready("!document.querySelector('#edit-form')&&document.querySelector('#view').textContent.includes('レギュラー：肛門腺絞り')&&document.querySelector('#view').textContent.includes('レギュラー：歯磨き')");
+  assert.equal(await c.evaluate("document.querySelectorAll('.solensia-status').length"),1);
+  const visitTarget=await c.evaluate("document.querySelector('#view [data-action=edit]').dataset.value");
+
   assert.equal(await c.evaluate("document.querySelectorAll('.visit-memo-block').length===3&&!!document.querySelector('.visit-memo-block.visit-common')"),true);
   await c.click('[data-action="favorite"]');await c.ready("document.querySelector('#view [data-action=favorite]')?.textContent.includes('★')");
   assert.equal(await c.evaluate("document.querySelector(\x27#view [data-action=favorite]\x27).getAttribute(\x27aria-pressed\x27)"),"true");
   await c.click('[data-action="go"][data-value="menu"]');await c.click('[data-action="go"][data-value="visits"]');await c.ready("!!document.querySelector('.record-favorite-mark')");
-  await c.click('[data-action="detail"]:has(.record-favorite-mark)');await c.ready("!!document.querySelector('[data-action=edit]')");
-  await c.click('[data-action="edit"]');await c.ready("!!document.querySelector('#edit-form')");assert.deepEqual(await chosen(ids[0]),["肛門腺絞り"]);assert.deepEqual(await chosen(ids[1]),["歯磨き"]);assert.equal(await c.evaluate("!!document.querySelector(\x27[data-rich=common].visit-common-editor\x27)"),true);assert.deepEqual(c.errors,[]);
+  await c.click('[data-action="solensiaFilter"]');
+  await c.ready("document.querySelector('[data-action=solensiaFilter]').getAttribute('aria-pressed')==='true'");
+  await c.click('[data-action="detail"][data-value="'+visitTarget+'"]:has(.record-favorite-mark)');
+  await c.ready("!!document.querySelector('#view [data-action=edit]')");
+
+  await c.click('[data-action="edit"]');await c.ready("!!document.querySelector('#edit-form')");assert.deepEqual(await chosen(ids[0]),["肛門腺絞り"]);assert.deepEqual(await chosen(ids[1]),["歯磨き"]);assert.equal(await c.evaluate("!!document.querySelector(\x27[data-rich=common].visit-common-editor\x27)"),true);assert.equal(await c.evaluate("document.querySelectorAll(\x27input[name^=solensia-]:checked\x27).length"),1);assert.deepEqual(c.errors,[]);
  });
 
  await test("猫別の複数PDF添付・保存・別端末で読み戻し・再編集",async()=>{
