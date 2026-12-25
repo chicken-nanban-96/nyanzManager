@@ -37,7 +37,7 @@ function createStagingStore({port,mode,hash,hashBytes,byteSize,detectMedia,maxOr
     if(x.ready){const t=detectMedia(bytes,x.mime);if(!t||t.mime!==x.mime||t.ext!==x.ext)fail("INTEGRITY_ERROR")}
     p.materialized=bytes;return bytes;
    }});
-   if(raw)Object.defineProperty(x,"verifiedOriginal",{enumerable:false,value:()=>({bytes:x.bytes,raw:p.raw})});
+   if(raw)Object.defineProperty(x,"verifiedOriginal",{enumerable:false,value:()=>{const meta={id:x.id,name:x.name,mime:x.mime,ext:x.ext,size:x.size,sha256:p.raw.sha256};if(typeof port.verifyOriginal==="function"&&port.verifyOriginal(p.raw,meta))return {bytes:null,raw:p.raw,checksumVerified:true};return {bytes:x.bytes,raw:p.raw,checksumVerified:false}}});
    return x;
   }
   function piece(x,index){
@@ -63,7 +63,7 @@ function createStagingStore({port,mode,hash,hashBytes,byteSize,detectMedia,maxOr
   function createComplete(m,bytes,sha256){
    if(!native||pending.has(m.id)||!(bytes instanceof Uint8Array)||bytes.length!==m.size||!digest(sha256)||hashBytes(bytes)!==sha256)fail("INTEGRITY_ERROR");
    const t=detectMedia(bytes,m.mime);if(!t||t.mime!==m.mime)fail("INTEGRITY_ERROR");const row={...m,received:m.size,ready:true,ext:t.ext};validate(row);
-   const meta={id:row.id,name:row.name,mime:row.mime,ext:row.ext,size:row.size,sha256},raw=port.putOriginal(meta,bytes),back=port.getOriginal(raw,meta);if(!(back instanceof Uint8Array)||back.length!==bytes.length||hashBytes(back)!==sha256)fail("INTEGRITY_ERROR");
+   const meta={id:row.id,name:row.name,mime:row.mime,ext:row.ext,size:row.size,sha256},raw=port.putOriginal(meta,bytes);let back=bytes;if(typeof port.verifyOriginal!=="function"||!port.verifyOriginal(raw,meta)){back=port.getOriginal(raw,meta);if(!(back instanceof Uint8Array)||back.length!==bytes.length||hashBytes(back)!==sha256)fail("INTEGRITY_ERROR")}
    const x=addRow(row,[],raw);parts.get(x.id).materialized=back;return x
   }
   function compare(x,offset,hexText){
