@@ -310,27 +310,19 @@ async function applyHospitalBatch(){
  if(data.state().phase==="ready"){const complete=!hospitalBatchMenuVisible();if(complete)hospitalBatchResult+="\n全件確認済みのため、一括変更メニューを終了しました。";render();notice.textContent=hospitalBatchResult;notice.scrollIntoView?.({block:"start"})}else{connectionNotice();if(progress)progress.textContent=hospitalBatchResult}
 }
 // One-time correction for existing Gyotoku visits with an explicitly
-// selected "other" clinician and no recorded name. No other records qualify.
+// selected "other" clinician without a name, or no saved clinician (same editor display).
 function doctorBatchTarget(){
  const h=hospitalBatchTarget();
  return h&&h.primaryDoctorName&&/^荻野(?:直孝)?(?:先生)?$/.test(hospitalBatchNorm(h.primaryDoctorName))?h:null
 }
-function doctorBatchRows(h){return h?data.list("visit").filter(r=>r.hospitalId===h.id&&r.doctor?.kind==="other"&&!String(r.doctor.nameSnapshot??"").trim()):[]}
+function doctorBatchEligible(r,h){return !!h&&r?.type==="visit"&&!r.deletedAt&&r.hospitalId===h.id&&(r.doctor==null||r.doctor.kind==="other"&&!String(r.doctor.nameSnapshot??"").trim())}
+function doctorBatchRows(h){return h?data.list("visit").filter(r=>doctorBatchEligible(r,h)):[]}
 function doctorBatchFields(r,h){
- if(r.type!=="visit"||r.hospitalId!==h.id||r.doctor?.kind!=="other"||String(r.doctor.nameSnapshot??"").trim()||!/^荻野(?:直孝)?(?:先生)?$/.test(hospitalBatchNorm(h.primaryDoctorName)))throw Error("担当医の変更対象ではありません。");
+ if(!doctorBatchEligible(r,h)||!/^荻野(?:直孝)?(?:先生)?$/.test(hospitalBatchNorm(h.primaryDoctorName)))throw Error("担当医の変更対象ではありません。");
  return {...hospitalBatchFields(r,h),doctorKind:"primary",doctorName:""}
 }
-let doctorBatchClosed=false,doctorBatchResult="";
-function doctorBatchMenuVisible(){
- const key="nyanz-ogino-correction-complete-v1:"+data.actor;
- if(doctorBatchClosed)return false;
- try{if(window.localStorage?.getItem(key)==="1"){doctorBatchClosed=true;return false}}catch{}
- const h=doctorBatchTarget();
- if(h&&!doctorBatchRows(h).length){
-  doctorBatchClosed=true;try{window.localStorage?.setItem(key,"1")}catch{}return false
- }
- return true
-}
+let doctorBatchResult="";
+function doctorBatchMenuVisible(){const h=doctorBatchTarget();return !h||doctorBatchRows(h).length>0}
 // Read-only classification of every active visit; never expands correction targets.
 function doctorBatchReview(h){
  const visits=data.list("visit"),hospitals=new Map(data.list("hospital").map(x=>[x.id,x.name]));
@@ -344,12 +336,12 @@ function doctorBatchReview(h){
  }
  const count=(label,n)=>'<p class="muted">'+E(label)+'：'+n+' 件</p>';
  const rows=[...categories.values()].sort((a,b)=>a.hospital.localeCompare(b.hospital,"ja")||a.doctor.localeCompare(b.doctor,"ja"));
- return '<div class="doctor-batch-review"><h3>変更対象の内訳（確認用）</h3>'+count("全診察記録（ごみ箱を除く）",visits.length)+count("行徳・その他の先生・名前なし（変更対象）",totals.otherBlank)+count("行徳・担当医未指定",totals.none)+count("行徳・その他（名前あり等）",totals.named)+count("行徳・かかりつけ",totals.primary)+count("他院・病院未特定",totals.otherHospitals)+ '<details><summary>病院・担当医区分ごとの日付一覧</summary>'+rows.map(row=>'<p><strong>'+E(row.hospital)+' ／ '+E(row.doctor)+'：'+row.dates.length+' 件</strong><br>'+E(row.dates.sort().join("、"))+'</p>').join("")+'</details><p class="muted">この一覧は読み取り専用です。変更対象の条件は従来どおりです。</p></div>';
+ return '<div class="doctor-batch-review"><h3>変更対象の内訳（確認用）</h3>'+count("全診察記録（ごみ箱を除く）",visits.length)+count("行徳・その他の先生・名前なし（変更対象）",totals.otherBlank)+count("行徳・担当医未指定（変更対象）",totals.none)+count("行徳・その他（名前あり等）",totals.named)+count("行徳・かかりつけ",totals.primary)+count("他院・病院未特定",totals.otherHospitals)+ '<details><summary>病院・担当医区分ごとの日付一覧</summary>'+rows.map(row=>'<p><strong>'+E(row.hospital)+' ／ '+E(row.doctor)+'：'+row.dates.length+' 件</strong><br>'+E(row.dates.sort().join("、"))+'</p>').join("")+'</details><p class="muted">この一覧は読み取り専用です。変更対象の条件は従来どおりです。</p></div>';
 }
 function doctorBatchScreen(){
  if(!connected||data.actor!=="fixture-admin")return head("担当医の一括変更")+empty("管理者のみ利用できます。");
  const h=doctorBatchTarget(),rs=doctorBatchRows(h);
- return head("担当医の一括変更")+section("変更先",'<p><strong>ALL動物病院 行徳</strong></p>'+(h?'<p>かかりつけの先生（'+E(h.primaryDoctorName)+'）</p><p>変更対象：診察記録 '+rs.length+' 件</p><p class="muted">行徳・その他の先生・名前なしの記録のみ。日付、体重、レギュラーチェック、ソレンシア、本文、添付を保持します。名前登録済み・担当医未指定・他院・ごみ箱の記録は変更しません。完了済みは再実行時に対象外です。</p>'+(rs.length&&doctorBatchMenuVisible()?btn("荻野先生に一括変更","doctorBatchApply","","primary"):empty("今回の一括変更は終了しました。")):'<p class="error">行徳の病院マスタで、かかりつけの先生が荻野先生と設定されていることを確認してください。</p>'+goBtn("hospitals"))+(h?doctorBatchReview(h):"")+'<p id="doctor-batch-progress" role="status"></p>'+(doctorBatchResult?'<p class="muted">'+E(doctorBatchResult)+'</p>':""));
+ return head("担当医の一括変更")+section("変更先",'<p><strong>ALL動物病院 行徳</strong></p>'+(h?'<p>かかりつけの先生（'+E(h.primaryDoctorName)+'）</p><p>変更対象：診察記録 '+rs.length+' 件</p><p class="muted">行徳の編集画面で「その他の先生・名前なし」と表示される記録が対象です（内部の担当医未指定を含む）。日付、体重、レギュラーチェック、ソレンシア、本文、添付を保持します。名前登録済み・他院・ごみ箱の記録は変更しません。完了済みは再実行時に対象外です。</p>'+(rs.length&&doctorBatchMenuVisible()?btn("荻野先生に一括変更","doctorBatchApply","","primary"):empty("今回の一括変更は終了しました。")):'<p class="error">行徳の病院マスタで、かかりつけの先生が荻野先生と設定されていることを確認してください。</p>'+goBtn("hospitals"))+(h?doctorBatchReview(h):"")+'<p id="doctor-batch-progress" role="status"></p>'+(doctorBatchResult?'<p class="muted">'+E(doctorBatchResult)+'</p>':""));
 }
 async function applyDoctorBatch(){
  if(!connected||data.actor!=="fixture-admin"||!doctorBatchMenuVisible())return;
