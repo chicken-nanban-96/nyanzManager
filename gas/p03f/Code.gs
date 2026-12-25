@@ -595,6 +595,7 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
    }
   }
   const h={generation,manifest};memoFull=null;
+  if(typeof backend.flushBatch==="function")backend.flushBatch();
   function confirm(){if(JSON.stringify(backend.readHead())!==JSON.stringify(h))return false;if(verifiedNext&&scope())memoFull=verifiedNext;else load(deferMedia);return true}
   try{backend.writeHead(h)}catch{try{if(confirm())return ok({generation})}catch{}return no("OUTCOME_UNKNOWN")}
   try{if(!confirm())return no("OUTCOME_UNKNOWN")}catch{return no("OUTCOME_UNKNOWN")}return ok({generation})}
@@ -2543,6 +2544,7 @@ function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,n
   ...(typeof dataPort.getOriginalThumbnail==="function"?{getOriginalThumbnail(r,m){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return dataPort.getOriginalThumbnail(r,m)}}:{}),
   ...(typeof dataPort.renameOriginal==="function"?{renameOriginal(r,m,n){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return dataPort.renameOriginal(r,m,n)}}:{}),
   ...(typeof dataPort.beginBatch==="function"?{beginBatch(){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return dataPort.beginBatch()}}:{}),
+  ...(typeof dataPort.flushBatch==="function"?{flushBatch(){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return dataPort.flushBatch()}}:{}),
   ...(typeof dataPort.prefetchBlobs==="function"?{prefetchBlobs(refs){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return dataPort.prefetchBlobs(refs)}}:{}),
   putBlob(v){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return dataPort.putBlob(v)},
   // Immutable JSON blobs: reuse only within the same physical lock. Every request starts cold.

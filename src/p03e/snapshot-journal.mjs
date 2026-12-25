@@ -505,6 +505,7 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
    }
   }
   const h={generation,manifest};memoFull=null;
+  if(typeof backend.flushBatch==="function")backend.flushBatch();
   function confirm(){if(JSON.stringify(backend.readHead())!==JSON.stringify(h))return false;if(verifiedNext&&scope())memoFull=verifiedNext;else load(deferMedia);return true}
   try{backend.writeHead(h)}catch{try{if(confirm())return ok({generation})}catch{}return no("OUTCOME_UNKNOWN")}
   try{if(!confirm())return no("OUTCOME_UNKNOWN")}catch{return no("OUTCOME_UNKNOWN")}return ok({generation})}
