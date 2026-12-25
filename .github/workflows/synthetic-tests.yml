@@ -38,6 +38,8 @@ jobs:
 
       - name: Check isolated live candidate
         run: node tests/live-candidate-checks.mjs
+      - name: Check native live candidate
+        run: node tests/native-live-candidate-checks.mjs
 
       - name: Run connected Chrome DOM checks
         run: node tests/connected-browser-checks.mjs
@@ -53,6 +55,8 @@ jobs:
           node --experimental-vm-modules scripts/build-p03g-pages.mjs --out "$RUNNER_TEMP/nyanz-release/pages-disabled"
           cp gas/p03g/Code.gs gas/p03g/appsscript.json "$RUNNER_TEMP/nyanz-release/gas/"
           node scripts/build-live-gas.mjs --out "$RUNNER_TEMP/nyanz-release/live-gas"
+          node scripts/build-native-live-gas.mjs --native-out "$RUNNER_TEMP/nyanz-release/native-live-gas"
+          cp gas/live/NATIVE_README.md "$RUNNER_TEMP/nyanz-release/native-live-gas/README.md"
           cp gas/live/README.md "$RUNNER_TEMP/nyanz-release/live-gas/"
           node scripts/build-firestore-candidate.mjs --out "$RUNNER_TEMP/nyanz-release/firestore-owner-smoke"
           node scripts/build-live-pages.mjs "$RUNNER_TEMP/nyanz-release/live-pages-disabled"
