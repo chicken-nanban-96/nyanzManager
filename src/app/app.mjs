@@ -853,7 +853,7 @@ function syncDoctorControls(form,reset=false){const box=form.querySelector("[dat
 function hasRemoteOriginal(x){return !!x&&typeof x==="object"&&(typeof x.attachmentId==="string"&&x.attachmentId.startsWith("local-")||Object.values(x).some(hasRemoteOriginal))}
 const settle=(z,fn)=>z&&typeof z.then==="function"?z.then(fn):fn(z);
 let uiBusy=false,deferredSave=null;
-function setUiLocked(locked){if(!connected)return;const phase=data.state().phase;document.body.dataset.appBusy=String(locked&&phase!=="disconnected"&&(uiBusy||phase==="saving"||phase==="loading"));for(const el of [view,header,nav])el.inert=locked}
+function setUiLocked(locked){if(!connected)return;const phase=data.state().phase;document.body.dataset.appPhase=phase;document.body.dataset.appBusy=String(locked&&phase!=="disconnected"&&(uiBusy||phase==="saving"||phase==="loading"));for(const el of [view,header,nav])el.inert=locked}
 function connectionNotice(){
  if(!connected)return;
  const s=data.state();
