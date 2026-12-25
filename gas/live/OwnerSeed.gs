@@ -176,3 +176,121 @@ function tickNyanzOriginalNames(){
  console.log(JSON.stringify(result));if(result?.ok&&result.data?.complete||!result?.ok&&result?.code!=="BUSY")for(const t of ScriptApp.getProjectTriggers())if(t.getHandlerFunction()==="tickNyanzOriginalNames")ScriptApp.deleteTrigger(t);return result
 }
 function startNyanzOriginalNames(){for(const t of ScriptApp.getProjectTriggers())if(t.getHandlerFunction()==="tickNyanzOriginalNames")ScriptApp.deleteTrigger(t);ScriptApp.newTrigger("tickNyanzOriginalNames").timeBased().everyMinutes(5).create();console.log("原本ファイル名の整理を予約しました");return {ok:true,code:"NAME_JOB_SCHEDULED"}}
+
+
+// Owner-only portable pre-migration archive; never touches auth, the running
+// backup, the active HEAD, or the public endpoint. The folder is independently
+// downloadable; all old file IDs are encoded in names and the manifest.
+function livePortableFolder_(d,key,create,name){
+ const p=d.properties;let id=p.get(key);
+ if(!id&&create){
+  if(!d.lock.tryLock(5000))throw Error("BUSY");
+  try{
+   id=p.get(key);
+   if(!id){
+    const folder=DriveApp.createFolder(name),created=folder.getId();
+    if(!livePrivate_(d.drive.folder(created),d.ownerEmail)||!d.drive.empty(created))throw Error("UNSAFE_ROOT");
+    p.set(key,created);id=created;
+   }
+  }finally{d.lock.releaseLock()}
+ }
+ if(!id||!/^[A-Za-z0-9_-]{1,100}$/.test(id)||[d.rootId,p.get("P03L_BACKUP_ROOT_ID"),p.get("P03L_RESTORE_ROOT_ID"),p.get("P03L_SOURCE_ROOT_ID")].includes(id))throw Error("UNSAFE_ROOT");
+ const m=d.drive.folder(id);
+ if(!livePrivate_(m,d.ownerEmail)||m.id!==id||m.name!==name)throw Error("UNSAFE_ROOT");
+ return id;
+}
+function livePortableArchiveAdapter_(d,archiveId){
+ const folder=DriveApp.getFolderById(archiveId),nameOK=name=>/^nyanz-portable-(plan|complete)\.json$/.test(name)||/^file-[A-Za-z0-9_-]{1,100}\.(json|bin)$/.test(name);
+ function checked(meta,name,mime=null,bytes=null){
+  if(!livePrivate_(meta,d.ownerEmail)||!Array.isArray(meta.parents)||meta.parents.length!==1||meta.parents[0]!==archiveId||meta.name!==name||mime!==null&&meta.mimeType!==mime||bytes!==null&&meta.bytes!==bytes)throw Error("UNSAFE_ROOT");
+  return meta;
+ }
+ function find(name){
+  if(!nameOK(name))throw Error("VALIDATION_ERROR");
+  const rows=d.drive.filesByName(archiveId,name);
+  if(!Array.isArray(rows)||rows.length>1)throw Error("INTEGRITY_ERROR");
+  return rows.length?checked(rows[0],name):null;
+ }
+ function readText(name){const m=find(name);if(!m)return null;checked(m,name,"application/json");return d.drive.readText(m.id)}
+ function readBinary(name){const m=find(name);if(!m)return null;return d.drive.readBinary(m.id)}
+ function putText(name,text){
+  if(typeof text!=="string"||d.byteSize(text)>16*1024*1024)throw Error("SIZE_LIMIT");
+  const old=find(name);if(old){if(readText(name)!==text)throw Error("INTEGRITY_ERROR");return}
+  checked(d.drive.createJson(archiveId,name,text),name,"application/json",d.byteSize(text));
+ }
+ function putBinary(name,bytes,mime){
+  if(!(bytes instanceof Uint8Array)||bytes.length<1||bytes.length>24*1024*1024)throw Error("SIZE_LIMIT");
+  const old=find(name);if(old){if(d.hashBytes(readBinary(name))!==d.hashBytes(bytes))throw Error("INTEGRITY_ERROR");return}
+  checked(d.drive.createBinary(archiveId,name,mime,bytes),name,mime,bytes.length);
+ }
+ function copyFrom(name,e,sourceId){
+  if(sourceId!==d.rootId||!nameOK(name)||name!=="file-"+e.ref.key+(e.kind==="json"?".json":".bin"))throw Error("UNSAFE_ROOT");
+  const source=d.drive.file(e.ref.key),mime=e.kind==="json"?"application/json":e.meta.mime;
+  if(!livePrivate_(source,d.ownerEmail)||source.id!==e.ref.key||!Array.isArray(source.parents)||source.parents.length!==1||source.parents[0]!==sourceId||source.mimeType!==mime||source.bytes!==e.ref.bytes)throw Error("INTEGRITY_ERROR");
+  if(find(name))return;
+  // Server-side Drive copy: no source blob download or base64 conversion.
+  const copy=DriveApp.getFileById(e.ref.key).makeCopy(name,folder);
+  checked(d.drive.file(copy.getId()),name,mime,e.ref.bytes);
+ }
+ return {readText,readBinary,putText,putBinary,copyFrom};
+}
+function livePortableJournal_(d,port){
+ return createP03gJournal_({mode:"LIVE_PRIVATE",backend:port,hash:d.hash,hashBytes:d.hashBytes,byteSize:d.byteSize,detectMedia:p03gDetectMedia_,compact:true,reuseParts:true,deferMedia:true,selectiveReads:true,...p03gCapacityProfile_(d.properties)});
+}
+function livePortableService_(d,{create=false,restore=false}={}){
+ const p=d.properties;
+ if(p.get("P03L_INIT")!=="COMPLETE"||d.mode!=="LIVE_PRIVATE")throw Error("NOT_READY");
+ if(!restore){const m=d.drive.folder(d.rootId);if(!livePrivate_(m,d.ownerEmail)||m.id!==d.rootId||m.name!=="NyanzManager-P03l-LIVE")throw Error("UNSAFE_ROOT")}
+ const archiveId=livePortableFolder_(d,"P03L_PORTABLE_ROOT_ID",create,"NyanzManager-PreMigration-LIVE"),archive=livePortableArchiveAdapter_(d,archiveId);
+ let sourceId=d.rootId;
+ if(restore){const raw=archive.readText("nyanz-portable-plan.json");if(raw===null)throw Error("NOT_READY");sourceId=JSON.parse(raw).sourceId}
+ const runLock=LockService.getUserLock();
+ const service=createPortableArchive_({archive,sourceId,archiveId,hash:d.hash,hashBytes:d.hashBytes,byteSize:d.byteSize,now:d.nowMs,withRunLock:fn=>{if(!runLock.tryLock(3000))throw Error("BUSY");try{return fn()}finally{runLock.releaseLock()}},
+  readProgress:()=>{try{return JSON.parse(p.get("P03L_PORTABLE_PROGRESS")||"null")}catch{return null}},writeProgress:v=>p.set("P03L_PORTABLE_PROGRESS",JSON.stringify(v))});
+ return {service,archiveId,sourceId};
+}
+function livePortableCaptureStep_(d,{create=false}={}){
+ try{
+  const {service}=livePortableService_(d,{create}),port=createDrivePort({...d,fastGuard:true,reuseCreatedMeta:true});
+  return service.capture({sourceJournal:livePortableJournal_(d,port),sourcePort:port,maxFiles:16,budgetMs:150000});
+ }catch(e){return {ok:false,code:["BUSY","UNSAFE_ROOT","NOT_READY","INTEGRITY_ERROR"].includes(e?.message)?e.message:"MAINTENANCE"}}
+}
+function livePortableLog_(r){
+ const x=r.data||{};console.log(JSON.stringify({ok:r.ok,code:r.code||"OK",complete:x.complete??null,progress:x.progress??null,total:x.total??null,sourceGeneration:x.sourceGeneration??null}));return r;
+}
+function stopNyanzPortableBackup(){for(const t of ScriptApp.getProjectTriggers())if(t.getHandlerFunction()==="tickNyanzPortableBackup")ScriptApp.deleteTrigger(t)}
+function tickNyanzPortableBackup(){
+ const r=livePortableCaptureStep_(p03gLiveDeps_());if(r.data?.complete||!r.ok&&r.code!=="BUSY")stopNyanzPortableBackup();return livePortableLog_(r);
+}
+function startNyanzPortableBackup(){
+ const r=livePortableCaptureStep_(p03gLiveDeps_(),{create:true});
+ if((r.ok&&!r.data?.complete)||r.code==="BUSY"){if(!ScriptApp.getProjectTriggers().some(t=>t.getHandlerFunction()==="tickNyanzPortableBackup"))ScriptApp.newTrigger("tickNyanzPortableBackup").timeBased().everyMinutes(5).create()}
+ return livePortableLog_(r);
+}
+function verifyNyanzPortableBackup(){
+ try{const d=p03gLiveDeps_(),{service}=livePortableService_(d,{restore:true});return livePortableLog_(service.verify({makeJournal:port=>livePortableJournal_(d,port)}))}catch(e){return livePortableLog_({ok:false,code:e?.message==="NOT_READY"?"NOT_READY":"MAINTENANCE"})}
+}
+function livePortableRestoreStep_(d,{create=false}={}){
+ try{
+  const p=d.properties,{service,archiveId,sourceId}=livePortableService_(d,{restore:true});
+  const destinationId=livePortableFolder_(d,"P03L_PORTABLE_RESTORE_ROOT_ID",create,"NyanzManager-PortableRestore-LIVE");
+  if([sourceId,archiveId,d.rootId].includes(destinationId))return {ok:false,code:"UNSAFE_ROOT"};
+  if(!d.lock.tryLock(5000))return {ok:false,code:"BUSY"};
+  try{
+   const key="P03L_PORTABLE_RESTORE_ENABLE",old=p.get(key);
+   if(old!==null&&old!=="LIVE_PRIVATE")return {ok:false,code:"UNSAFE_ROOT"};
+   if(old===null){if(!d.drive.empty(destinationId))return {ok:false,code:"UNSAFE_ROOT"};p.set(key,"LIVE_PRIVATE")}
+  }finally{d.lock.releaseLock()}
+  const port=createDrivePort({...d,rootId:destinationId,keyPrefix:"P03L_PORTABLE_RESTORE_",expectedRootName:"NyanzManager-PortableRestore-LIVE",filePrefix:"p03l-portable-restore-",fastGuard:true,reuseCreatedMeta:true});
+  return service.restoreStep({destinationId,destinationJournal:livePortableJournal_(d,port),emptyDestination:()=>d.drive.empty(destinationId),makeJournal:x=>livePortableJournal_(d,x),maxFiles:8,budgetMs:150000});
+ }catch(e){return {ok:false,code:["BUSY","UNSAFE_ROOT","NOT_READY","INTEGRITY_ERROR"].includes(e?.message)?e.message:"MAINTENANCE"}}
+}
+function stopNyanzPortableRestore(){for(const t of ScriptApp.getProjectTriggers())if(t.getHandlerFunction()==="tickNyanzPortableRestore")ScriptApp.deleteTrigger(t)}
+function tickNyanzPortableRestore(){
+ const r=livePortableRestoreStep_(p03gLiveDeps_());if(r.data?.complete||!r.ok&&r.code!=="BUSY")stopNyanzPortableRestore();return livePortableLog_(r)
+}
+function startNyanzPortableRestore(){
+ const r=livePortableRestoreStep_(p03gLiveDeps_(),{create:true});
+ if((r.ok&&!r.data?.complete)||r.code==="BUSY"){if(!ScriptApp.getProjectTriggers().some(t=>t.getHandlerFunction()==="tickNyanzPortableRestore"))ScriptApp.newTrigger("tickNyanzPortableRestore").timeBased().everyMinutes(5).create()}
+ return livePortableLog_(r)
+}

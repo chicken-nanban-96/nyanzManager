@@ -7,3 +7,6 @@ OwnerSeed.gs の tickNyanzLiveBackup を最大8ステップ、150秒目安、直
 
 ## 独立一括退避の実装候補
 現行HEADの到達可能な不変JSONと原本の一覧を一度だけ固定し、旧Drive IDを退避ファイル名にする。旧ID→退避ファイル名の対応表、HEAD、snapshot/media SHAを含むplanと完了マーカーを同梱。認証・無関係な旧世代・サムネイルは含めない。分割バッチでコピーし、内容をSHA検証、進捗喪失時も既存コピーを照合して再開。退避フォルダをダウンロードしてZIPにしてもファイル名を保持すればIDが変わっても読み取れる。読み取り専用の旧ID解決ポートを用い、新規rootに既存journal.initializeStepで書き直す。合成試験を追加、GASの所有者用フォルダアダプタ・実Drive実測は未完。旧バックアップの完了に依存しない。
+
+## 所有者用GAS接続候補
+`startNyanzPortableBackup` は専用非公開フォルダを初回のみ作成・設定し、最大16ファイルを時間予算内でDriveサーバー側makeCopy、退避側のSHA照合で確定。既存のバックアップや本番HEADに触れない。`verifyNyanzPortableBackup` は完了マーカーと論理snapshotを照合。`startNyanzPortableRestore` は別の新規非公開rootに復元し、本番root・認証・デプロイ切替を行わない。ZIP再アップロード時には退避ファイル名とmanifestを維持し、専用rootとして設定する。合成アダプタ試験追加。実Driveでの権限・性能・復元検証は所有者のGASで未実施。
