@@ -16,13 +16,17 @@ const drive={folder:id=>folders.get(id),empty:id=>![...files.values()].some(x=>x
 const lock={tryLock(){if(held)return false;held=true;return true},releaseLock(){assert.ok(held);held=false}},userLock={tryLock(){if(userHeld)return false;userHeld=true;return true},releaseLock(){assert.ok(userHeld);userHeld=false}};
 const d={rootId:root,mode:"LIVE_PRIVATE",nativeOriginals:true,ownerEmail:email,uuid,hash,hashBytes:hash,byteSize,properties,drive,lock,nowMs:()=>t,binaryTransfer:{encode:b=>Buffer.from(b).toString("base64"),decode:s=>new Uint8Array(Buffer.from(s,"base64"))}};
 const ctx={DriveApp:{createFolder:name=>({getId:()=>createFolder(name)})},LockService:{getUserLock:()=>userLock},Uint8Array,console};
-const owner=runInNewContext(body+"\n({step:liveRecordTrialStep_,finish:liveRecordTrialFinish_,migrate:liveRecordMigration_})",ctx);
+const owner=runInNewContext(body+"\n({step:liveRecordTrialStep_,finish:liveRecordTrialFinish_,resume:liveRecordTrialResume_,migrate:liveRecordMigration_})",ctx);
 assert.equal(owner.migrate(d).code,"HTTP_MUST_BE_DISABLED");
 properties.set("P03L_HTTP_ENABLE","0");assert.equal(owner.migrate(d).code,"TRIAL_NOT_PASSED");properties.set("P03L_HTTP_ENABLE","LIVE_PRIVATE");
 let r=owner.step(d,{create:true});assert.ok(r.ok,r.code);let steps=0;
 while(r.code!=="TRIAL_COMPLETE"){
  assert.ok(++steps<150,"trial must finish");
- r=["create","attachment"].includes(r.data.phase)?owner.finish(d):owner.step(d);
+ // Simulate the actual incident: a live notification/backup holds ScriptLock.
+ held=true;
+ r=owner.resume(d);
+ assert.equal(held,true,"trial must not release live ScriptLock");
+ held=false;
  assert.ok(r.ok,r.code);
  assert.equal(properties.get("P03L_HEAD"),raw);assert.equal(properties.get("P03L_AUTH"),"unchanged");
  assert.equal(properties.get("P03L_HTTP_ENABLE"),"LIVE_PRIVATE");

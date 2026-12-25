@@ -362,7 +362,7 @@ function liveRecordTrialStep_(d,{create=false}={}){
   // Keep the new-visit and attachment measurements in a separate invocation.
   if(newer)state.generation=save.r.viewDelta.generation;
   return store(state);
- }catch(e){return no(e?.message==="BUSY"?"BUSY":/^TRIAL_[A-Z_]+$/.test(e?.message??"")?e.message:"TRIAL_FAILED")}finally{jobLock.releaseLock()}
+ }catch(e){return no(["BUSY","TRIAL_BUSY"].includes(e?.message)?"BUSY":/^TRIAL_[A-Z_]+$/.test(e?.message??"")?e.message:"TRIAL_FAILED")}finally{jobLock.releaseLock()}
 }
 // Real Drive measurement for a new record, including a native original. Run
 // separately so a slow attachment cannot cause a partial trial to be repeated.
@@ -402,13 +402,12 @@ function liveRecordTrialFinish_(d){
 }
 function stopNyanzRecordTrial(){for(const t of ScriptApp.getProjectTriggers())if(t.getHandlerFunction()==="tickNyanzRecordTrial")ScriptApp.deleteTrigger(t)}
 function tickNyanzRecordTrial(){
- const d=p03gLiveDeps_(),p=d.properties,phase=JSON.parse(p.get("P03L_RECORD_TRIAL_STATE")||"null")?.phase;
- const r=["create","attachment"].includes(phase)?liveRecordTrialFinish_(d):liveRecordTrialStep_(d);
+ const r=liveRecordTrialResume_(p03gLiveDeps_());
  if(r.code==="TRIAL_COMPLETE"||!r.ok&&r.code!=="BUSY")stopNyanzRecordTrial();console.log(JSON.stringify(r));return r;
 }
 function startNyanzRecordTrial(){
- const d=p03gLiveDeps_(),phase=JSON.parse(d.properties.get("P03L_RECORD_TRIAL_STATE")||"null")?.phase;
- const r=["create","attachment"].includes(phase)?liveRecordTrialFinish_(d):liveRecordTrialStep_(d,{create:true});
+ const d=p03gLiveDeps_();
+ const r=d.properties.get("P03L_RECORD_TRIAL_ROOT_ID")?liveRecordTrialResume_(d):liveRecordTrialStep_(d,{create:true});
  if((r.ok&&r.code!=="TRIAL_COMPLETE"||r.code==="BUSY")&&!ScriptApp.getProjectTriggers().some(t=>t.getHandlerFunction()==="tickNyanzRecordTrial"))ScriptApp.newTrigger("tickNyanzRecordTrial").timeBased().everyMinutes(1).create();
  console.log(JSON.stringify(r));return r;
 }
@@ -456,3 +455,27 @@ function startNyanzRecordMigration(){
  console.log(JSON.stringify(r));return r;
 }
 function activateNyanzRecordMigration(){const r=liveRecordMigration_(p03gLiveDeps_(),true);console.log(JSON.stringify(r));return r}
+
+// Existing trial only: the outer UserLock in Step_/Finish_ serializes the
+// isolated trial root. A local port lock avoids contention with live HTTP,
+// notification and backup jobs. Never pass this port to production code.
+function liveRecordTrialResume_(d){
+ const p=d.properties,root=p.get("P03L_RECORD_TRIAL_ROOT_ID");
+ if(!root||root===d.rootId)return {ok:false,code:"UNSAFE_ROOT"};
+ let held=false;
+ const isolated={...d,lock:{tryLock(){if(held)return false;held=true;return true},releaseLock(){held=false}}};
+ const phase=JSON.parse(p.get("P03L_RECORD_TRIAL_STATE")||"null")?.phase;
+ const r=["create","attachment"].includes(phase)?liveRecordTrialFinish_(isolated):liveRecordTrialStep_(isolated);
+ return r.code==="TRIAL_BUSY"?{...r,code:"BUSY"}:r;
+}
+function resumeNyanzRecordTrial(){
+ const r=liveRecordTrialResume_(p03gLiveDeps_());
+ const keep=r.code==="BUSY"||r.ok&&r.code!=="TRIAL_COMPLETE";
+ for(const t of ScriptApp.getProjectTriggers()){
+  const name=t.getHandlerFunction();
+  if(name==="tickNyanzRecordTrial"||(!keep&&name==="resumeNyanzRecordTrial"))ScriptApp.deleteTrigger(t);
+ }
+ if(keep&&!ScriptApp.getProjectTriggers().some(t=>t.getHandlerFunction()==="resumeNyanzRecordTrial"))
+  ScriptApp.newTrigger("resumeNyanzRecordTrial").timeBased().everyMinutes(1).create();
+ console.log(JSON.stringify(r));return r;
+}
