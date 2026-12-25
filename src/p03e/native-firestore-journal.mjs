@@ -5,7 +5,7 @@ import {validateSnapshot,originalNamePlan} from "./snapshot-journal.mjs";
 const plain=v=>!!v&&typeof v==="object"&&!Array.isArray(v),id=v=>typeof v==="string"&&/^[A-Za-z0-9_-]{1,100}$/.test(v),gen=v=>Number.isSafeInteger(v)&&v>=0,sha=v=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v),copy=v=>JSON.parse(JSON.stringify(v)),same=(a,b)=>JSON.stringify(a)===JSON.stringify(b),ok=data=>({ok:true,data}),no=code=>({ok:false,code}),fail=code=>{throw Error(code)},assert=(x,code="INTEGRITY_ERROR")=>{if(!x)fail(code)};
 const groups=["domain","medical","notes"],actors=["fixture-admin","fixture-member"],rowKey=g=>g==="domain"?"shards":"records",opKey=g=>g==="domain"?"operations":"ops",recordId=(t,k)=>"r-"+t+"-"+k,opId=(g,k)=>"o-"+g+"-"+k,mediaId=k=>"m-"+k;
 const metaKeys=["id","name","mime","ext","size","sha256"],clean=m=>Object.fromEntries(metaKeys.map(k=>[k,m[k]]));
-const allKinds=["head","record","history","conflict","operation","setting","notification","draft","media","aux"];
+const allKinds=["head","record","history","concernHistory","conflict","operation","setting","notification","draft","media","aux"];
 function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSize,detectMedia,requestScope=()=>null,maxCommittedBytes=24*1024*1024,maxCommittedCount=100,maxOriginalBytes=12*1024*1024}){
  assert(mode==="SYNTHETIC_ONLY"&&store&&backend&&[store.get,store.getMany,store.query,store.commit,backend.withLock,hash,hashBytes,byteSize,detectMedia].every(f=>typeof f==="function"),"DISABLED");
  const native=typeof backend.putOriginal==="function"&&typeof backend.getOriginal==="function",maxFile=maxOriginalBytes;
@@ -22,7 +22,7 @@ function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSiz
  function inspect(m){assert(m&&m.bytes instanceof Uint8Array,"MEDIA_NOT_CONNECTED");const t=detectMedia(m.bytes,m.mime);assert(t&&t.mime===m.mime&&t.ext===m.ext);const v={id:m.id,name:m.name,mime:m.mime,ext:m.ext,size:m.bytes.length,sha256:hashBytes(m.bytes)};verifyMeta(v);return v}
  function checkRaw(m){verifyMeta(m);assert(native&&m.raw&&id(m.raw.key)&&m.raw.sha256===m.sha256&&m.raw.bytes===m.size);return m.raw}
  function readOriginalRow(m){const ref=checkRaw(m),b=backend.getOriginal(ref,m);assert(b instanceof Uint8Array&&b.length===m.size&&hashBytes(b)===m.sha256);return {id:m.id,name:m.name,mime:m.mime,ext:m.ext,bytes:b}}
- function storeOriginal(m){const v=inspect(m);assert(native,"MEDIA_NOT_CONNECTED");const raw=m.raw??backend.putOriginal(v,m.bytes);const row={...v,raw};assert(same(readOriginalRow(row).bytes,m.bytes));return row}
+ function storeOriginal(m){const v=inspect(m);assert(native,"MEDIA_NOT_CONNECTED");const raw=m.raw??backend.putOriginal(v,m.bytes);const row={...v,raw};readOriginalRow(row);return row}
  function verifyMedia(s,media){const needed=mediaRefs(s),seen=new Set();let size=0;assert(media.length<=maxCommittedCount,"SIZE_LIMIT");for(const m of media){checkRaw(m);assert(needed.has(m.id)&&!seen.has(m.id),"INVALID_REFERENCE");seen.add(m.id);size+=m.size}assert(size<=maxCommittedBytes,"SIZE_LIMIT");assert(needed.size===seen.size,"MEDIA_NOT_CONNECTED");validateSnapshot(s,seen)}
  // Assign sparse stable order numbers. Retain the longest increasing
  // subsequence of old positions; ordinary edits only change the moved row.
@@ -43,7 +43,7 @@ function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSiz
   verifyMedia(s,media);const rows=new Map(),put=(k,v)=>{assert(!rows.has(k));rows.set(k,v)},shape=shapeOf(s);
   const ordered=(arr,makeId,makeValue)=>{const keys=arr.map(makeId),pos=orders(keys,prior);keys.forEach((k,i)=>put(k,{...makeValue(arr[i],i),order:pos[i]}))};
   for(const g of groups){const x=s[g];for(const [type,items] of Object.entries(x[rowKey(g)]))ordered(items,r=>recordId(type,r.id),r=>({kind:"record",group:g,type,value:r}));
-   for(const kind of ["history","conflict"]){const entries=x[kind==="history"?"history":"conflicts"],counts=new Map();ordered(entries,r=>{const h=hash(JSON.stringify(r)),n=counts.get(h)??0;counts.set(h,n+1);return (kind==="history"?"h-":"c-")+g+"-"+h+"-"+n},r=>({kind,group:g,...(kind==="history"?{target:r.recordId}:{}),value:r}))}
+   for(const kind of ["history","conflict"]){const entries=x[kind==="history"?"history":"conflicts"],counts=new Map();ordered(entries,r=>{const h=kind==="history"?r.recordId+"-"+r.after.revision:(id(r.id)?r.id:hash(JSON.stringify(r))),n=counts.get(h)??0;counts.set(h,n+1);return (kind==="history"?"h-":"c-")+g+"-"+h+"-"+n},r=>({kind:kind==="history"&&r.type==="concern"&&r.before&&r.before.status!==r.after?.status?"concernHistory":kind,group:g,...(kind==="history"?{target:r.recordId}:{}),value:r}))}
    ordered(Object.entries(x[opKey(g)]),([k])=>opId(g,k),([key,value])=>({kind:"operation",group:g,key,value}))
   }
   ordered(Object.entries(s.notes.settings),([a])=>"s-"+a,([actor,value])=>({kind:"setting",actor,value}));
@@ -54,7 +54,7 @@ function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSiz
   return {shape,rows}
  }
  function reconstruct(shape,docs,{paged=false}={}){
-  const list=(kind,pred=()=>true)=>docs.filter(d=>d.value.kind===kind&&pred(d.value)).sort((a,b)=>a.value.order-b.value.order||a.id.localeCompare(b.id)).map(d=>d.value);
+  const list=(kind,pred=()=>true)=>docs.filter(d=>(d.value.kind===kind||kind==="history"&&d.value.kind==="concernHistory")&&pred(d.value)).sort((a,b)=>a.value.order-b.value.order||a.id.localeCompare(b.id)).map(d=>d.value);
   const obj=(keys,values)=>Object.fromEntries(keys.map(k=>{assert(Object.hasOwn(values,k));return [k,values[k]]}));
   const top={schemaVersion:shape.schemaVersion,mode:shape.mode};
   for(const g of groups){const h=shape.groups[g],v={generation:h.generation,[rowKey(g)]:Object.fromEntries(h.types.map(t=>[t,list("record",r=>r.group===g&&r.type===t).map(r=>r.value)])),history:list("history",r=>r.group===g).map(r=>r.value),conflicts:list("conflict",r=>r.group===g).map(r=>r.value),[opKey(g)]:Object.fromEntries(list("operation",r=>r.group===g).map(r=>[r.key,r.value]))};if(g==="notes")v.settings=Object.fromEntries(list("setting").map(r=>[r.actor,r.value]));top[g]=obj(h.keys,v)}
@@ -68,19 +68,19 @@ function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSiz
  function full(){
   if(memo)return memo;const docs=store.query({kinds:allKinds}),h=docs.find(d=>d.id==="head");assert(h&&h.value.kind==="head"&&h.value.format==="native-v1"&&gen(h.value.generation));const data=reconstruct(h.value.shape,docs);
   assert(hash(JSON.stringify(data.snapshot))===h.value.snapshotHash&&hash(JSON.stringify(data.media.map(clean)))===h.value.mediaHash);
-  const records=new Map(docs.filter(d=>d.id!=="head").map(d=>[d.id,d]));const canonical=plan(data.snapshot,data.media,records);
-  assert(canonical.rows.size===records.size&&[...canonical.rows].every(([k,v])=>same(v,records.get(k)?.value)));
+  const records=new Map(docs.filter(d=>d.id!=="head").map(d=>[d.id,d]));
+  const rights=access(data.snapshot);for(const d of records.values())if(d.value.kind==="media")assert(same(d.value.access,actors.filter(a=>rights[a].has(d.value.value.id))));
   headMemo=h;memo={...data,head:h,records,generation:h.value.generation};return memo
  }
  function readCurrent({metadataOnly=false}={}){return locked(()=>{const x=full();return ok({generation:x.generation,snapshot:copy(x.snapshot),media:metadataOnly?x.media.map(clean):x.media.map(readOriginalRow)})})}
  // Paged login reads current rows, not old operation receipts/conflict bodies.
  // Concern status history is retained by the existing gateway projection.
  function readViewCurrent(){return locked(()=>{if(memo){const x=memo;return ok({generation:x.generation,snapshot:copy(x.snapshot),media:x.media.map(clean)})}
-  const docs=store.query({kinds:["head","record","history","setting","notification","draft","media","aux"]}),h=docs.find(d=>d.id==="head");assert(h&&h.value.kind==="head"&&h.value.format==="native-v1");const x=reconstruct(h.value.shape,docs,{paged:true});headMemo=h;return ok({generation:h.value.generation,snapshot:x.snapshot,media:x.media.map(clean)})
+  const docs=store.query({kinds:["head","record","concernHistory","setting","notification","draft","media","aux"]}),h=docs.find(d=>d.id==="head");assert(h&&h.value.kind==="head"&&h.value.format==="native-v1");const x=reconstruct(h.value.shape,docs,{paged:true});headMemo=h;return ok({generation:h.value.generation,snapshot:x.snapshot,media:x.media.map(clean)})
  })}
  function readGeneration(){return locked(()=>{const h=head();assert(h);return ok(h.value.generation)})}
  function readRecordCurrent(type,key){return locked(()=>{assert(id(type)&&id(key),"INVALID_REFERENCE");if(!["cat","hospital","visit","chartNumber","medicine","examinationType","appointmentPurpose","examination","concern","appointment","membership","examinationPlan","calendarEvent","benefitUse","relation","folder","tag","template","note","tagAssignment"].includes(type))return no("VALIDATION_ERROR");const ds=store.getMany(["head",recordId(type,key)]),h=ds[0],d=ds[1];assert(h?.value.format==="native-v1");headMemo=h;if(!d)return no("NOT_FOUND");assert(d.value.kind==="record"&&d.value.value.id===key&&d.value.value.type===type);return ok({generation:h.value.generation,item:copy(d.value.value)})})}
- function readHistoryCurrent({type,key,offset,limit,generation}){return locked(()=>{const h=head();assert(h);if(generation!==null&&generation!==h.value.generation)return no("STALE_GENERATION");const d=store.get(recordId(type,key));if(!d)return no("NOT_FOUND");const trash=["visit","examination","concern","appointment","examinationPlan","calendarEvent","note","chartNumber","medicine","benefitUse"];if(d.value.value.deletedAt&&!trash.includes(type))return no("NOT_FOUND");const rows=store.query({target:key}).filter(x=>x.value.kind==="history"&&x.value.value.type===type).sort((a,b)=>b.value.order-a.value.order).map(x=>x.value.value);const items=[];let bytes=0;for(const x of rows.slice(offset,offset+limit)){const n=byteSize(JSON.stringify(x));if(n>2*1024*1024)return no("PAGE_ITEM_TOO_LARGE");if(items.length&&bytes+n>2*1024*1024)break;items.push(x);bytes+=n}return ok({generation:h.value.generation,total:rows.length,offset,nextOffset:offset+items.length<rows.length?offset+items.length:null,items})})}
+ function readHistoryCurrent({type,key,offset,limit,generation}){return locked(()=>{const h=head();assert(h);if(generation!==null&&generation!==h.value.generation)return no("STALE_GENERATION");const d=store.get(recordId(type,key));if(!d)return no("NOT_FOUND");const trash=["visit","examination","concern","appointment","examinationPlan","calendarEvent","note","chartNumber","medicine","benefitUse"];if(d.value.value.deletedAt&&!trash.includes(type))return no("NOT_FOUND");const rows=store.query({target:key}).filter(x=>["history","concernHistory"].includes(x.value.kind)&&x.value.value.type===type).sort((a,b)=>b.value.order-a.value.order).map(x=>x.value.value);const items=[];let bytes=0;for(const x of rows.slice(offset,offset+limit)){const n=byteSize(JSON.stringify(x));if(n>2*1024*1024)return no("PAGE_ITEM_TOO_LARGE");if(items.length&&bytes+n>2*1024*1024)break;items.push(x);bytes+=n}return ok({generation:h.value.generation,total:rows.length,offset,nextOffset:offset+items.length<rows.length?offset+items.length:null,items})})}
  function readOperationCurrent(actor,key){return locked(()=>{const ds=store.getMany(["head",...groups.map(g=>opId(g,key))]),h=ds[0],rows=ds.slice(1).filter(Boolean);assert(h?.value.format==="native-v1"&&rows.length<=1);headMemo=h;if(!rows.length)return no("NOT_FOUND");const entry=rows[0].value.value,sig=JSON.parse(entry.signature);if(sig.actor!==actor||sig.internalFor)return no("NOT_FOUND");return ok({generation:h.value.generation,entry:copy(entry)})})}
  function readMediaCurrent(actor){return locked(()=>{const h=head();assert(h);const rows=store.query({kinds:["media"]});return ok({generation:h.value.generation,media:rows.filter(d=>d.value.access.includes(actor)).sort((a,b)=>a.value.order-b.value.order).map(d=>clean(d.value.value))})})}
  function original(key,generation,fn){return locked(()=>{const h=head();assert(h);if(h.value.generation!==generation)return no("STALE_GENERATION");const d=store.get(mediaId(key));if(!d)return no("NOT_FOUND");assert(d.value.kind==="media");return fn(d.value.value)})}
@@ -95,11 +95,11 @@ function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSiz
   for(const [k,v] of prior)if(!p.rows.has(k))changes.push({id:k,version:v.version,value:null});
   changes.push({id:"head",version:old?.head.version??null,value:h});
   assert(changes.length<=450,"SIZE_LIMIT");
-  try{store.commit(changes)}catch(e){if(e.message==="SIZE_LIMIT")throw e;const actual=store.get("head");if(!actual||!same(actual.value,h)){if(actual&&old&&same(actual.value,old.head.value))return no(e.message==="CONFLICT"?"STALE_GENERATION":"OUTCOME_UNKNOWN");return no("OUTCOME_UNKNOWN")}}
+  try{store.commit(changes)}catch(e){if(e.message==="SIZE_LIMIT")throw e;const actual=store.get("head");if(!actual||!same(actual.value,h)){if(actual&&old&&same(actual.value,old.head.value))return no(e.message==="CONFLICT"?"STALE_GENERATION":e.message==="WRITE_FAILED"?"WRITE_FAILED":"OUTCOME_UNKNOWN");return no("OUTCOME_UNKNOWN")}}
   // A Firestore atomic commit is the durability boundary. No reread of each
   // immutable row, no manifest graph, no second publication.
   headMemo=null;memo=null;
-  if(scope){const current=store.get("head");assert(current&&same(current.value,h),"OUTCOME_UNKNOWN");headMemo=current;memo={snapshot:copy(s),media:copy(media),generation,head:current,records:null}}
+  if(scope){headMemo={id:"head",value:h};memo={snapshot:copy(s),media:copy(media),generation,head:headMemo,records:null}}
   if(typeof backend.renameOriginal==="function")try{const names=originalNamePlan(s,media,hash),before=new Set((old?.media??[]).map(m=>m.id));for(const m of media)if(!before.has(m.id))backend.renameOriginal(m.raw,m,names.get(m.id))}catch{}
   return ok({generation})
  }

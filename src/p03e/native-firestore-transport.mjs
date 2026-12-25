@@ -15,7 +15,7 @@ function createNativeFirestoreTransport({project,namespace,request,allowLab=fals
  function query({kinds=null,target=null}={}){
   const structuredQuery={from:[{collectionId:namespace}]};
   if(target!==null){assert(valid(target));structuredQuery.where={fieldFilter:{field:{fieldPath:"target"},op:"EQUAL",value:{stringValue:target}}}}
-  else if(kinds!==null){assert(Array.isArray(kinds)&&kinds.length>=1&&kinds.length<=10);structuredQuery.where={fieldFilter:{field:{fieldPath:"kind"},op:"IN",value:{arrayValue:{values:kinds.map(stringValue=>({stringValue}))}}}}}
+  else if(kinds!==null){assert(Array.isArray(kinds)&&kinds.length>=1&&kinds.length<=30);structuredQuery.where={fieldFilter:{field:{fieldPath:"kind"},op:"IN",value:{arrayValue:{values:kinds.map(stringValue=>({stringValue}))}}}}}
   const result=call("post",base+":runQuery",{structuredQuery}),rows=Array.isArray(result)?result:[result],out=[],seen=new Set();
   for(const row of rows){if(!row.document)continue;const d=unpack(row.document);assert(!seen.has(d.id));seen.add(d.id);out.push(d)}
   return out

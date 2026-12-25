@@ -18,6 +18,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - run: node tests/native-firestore-checks.mjs
+      - run: node tests/native-firestore-command-checks.mjs
+      - run: node tests/native-firestore-archive-checks.mjs
       - run: node tests/firestore-port-checks.mjs
       - run: node tests/firestore-integration-checks.mjs
       - run: node tests/firestore-command-checks.mjs

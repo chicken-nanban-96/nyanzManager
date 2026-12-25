@@ -43,3 +43,5 @@ Firestore側のみ、既存journalのpublishIndex内で未確定の不変JSONを
 ## 2026-12-25 性能リハーサル結果と方針変更
 - 実GAS 100件: view 6.861s、detail 4.147s、visit update 8.427s、note create 19.742s、note update 27.126s。1000件: view 10.183s、detail 4.170s、visit update 12.269s。採用不可。従来graph/immutable blobのFirestore載せ替えを本番候補から除外。既存の試験結果は保持。
 - 新候補 native-firestore-*: stable doc IDによる記録単位の保存、履歴/操作結果/通知/設定/原本参照も別文書。既存業務検証を維持し、変更文書のみFirestore atomic commit。通常保存で旧HEAD graph、分割blob、SHA bucketを作らない。順序は疎なorderで保持。詳細は直接batchGet、全体はnative query。現時点は第一実装、実測前。本番・旧試験領域には触れない。
+
+- 新方式の実装で旧分割blobを一切呼ばないこと、100/1000件の記録の通常編集を1 atomic commitにすることを試験対象とした。通常の全件表示は履歴・操作台帳・競合本文を除外（気になることの状態履歴のみ含む）。既存業務検証のため更新時に現在の論理状態を一括取得するが、保存するのは差分だけ。実GAS速度は未測定。
