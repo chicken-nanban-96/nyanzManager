@@ -271,3 +271,21 @@ button[data-action]:not([aria-pressed]):not([aria-current]):not(.primary):not(.i
 }
 
 .login-panel .login-version{margin:14px 0 0;font-size:.72rem;color:var(--muted);line-height:1.4;font-weight:400;overflow-wrap:anywhere}
+
+/* Give slow operations a truthful status, not a fabricated percentage.
+   The delayed hint only reports elapsed time, never server completion. */
+#nyanz-activity{white-space:normal;text-align:center}
+#nyanz-activity .activity-copy{min-width:0}
+#nyanz-activity .activity-copy>span{display:none}
+#nyanz-activity .activity-copy>.activity-generic{display:inline}
+body[data-app-phase=loading] #nyanz-activity .activity-generic,
+body[data-app-phase=saving] #nyanz-activity .activity-generic,
+body[data-auth-busy=true] #nyanz-activity .activity-generic,
+body[data-media-busy=true] #nyanz-activity .activity-generic{display:none}
+body[data-app-phase=loading]:not([data-auth-busy=true]):not([data-media-busy=true]) #nyanz-activity .activity-load,
+body[data-app-phase=saving]:not([data-auth-busy=true]):not([data-media-busy=true]) #nyanz-activity .activity-save,
+body[data-auth-busy=true]:not([data-media-busy=true]) #nyanz-activity .activity-auth,
+body[data-media-busy=true] #nyanz-activity .activity-media{display:inline}
+#nyanz-activity .activity-wait{display:block;font-size:.73rem;line-height:1.3;visibility:hidden;max-height:0;overflow:hidden}
+body:is([data-app-busy=true],[data-auth-busy=true],[data-media-busy=true]) #nyanz-activity .activity-wait{animation:nyanz-wait-hint 0s 12s forwards}
+@keyframes nyanz-wait-hint{to{visibility:visible;max-height:3em;margin-top:3px}}
