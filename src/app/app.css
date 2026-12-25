@@ -209,3 +209,24 @@ button[aria-pressed=true]>.selection-indicator::after,.regular-options input:che
 .regular-options label>span{gap:3px;min-width:0;white-space:normal;overflow-wrap:anywhere;text-align:center}
 .solensia-options label>span{gap:6px;white-space:nowrap}
 .attachment-sizes button[aria-pressed]{gap:3px}
+
+
+/* Compact choice controls; standard action buttons and calendar cells retain their size. */
+.chips button[aria-pressed],.attachment-sizes button[aria-pressed]{min-height:32px;padding:4px 8px;font-size:.82em;line-height:1.3;border-radius:7px;gap:4px}
+.chips button.cat-filter .avatar{width:23px;height:23px;font-size:.85rem;border-radius:5px}
+.chips button.cat-filter{gap:4px}
+.selection-indicator{width:.88em;height:.88em}
+.regular-options{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
+.regular-options label{flex:0 0 auto;max-width:100%}
+.regular-options label>span{min-height:32px;padding:4px 6px;font-size:.8em;gap:4px;white-space:normal;line-height:1.3}
+.solensia-options{max-width:none;margin-top:6px}
+.solensia-options label>span{min-height:32px;font-size:.82em;padding:4px 8px}
+.attachment-sizes button[aria-pressed]{min-width:32px;padding:3px 5px;gap:3px}
+/* Wrap tags to the next line, including the dynamically added tag. */
+.tag-wrap{display:flex;flex-wrap:wrap;align-items:center;gap:5px 6px;min-width:0;max-width:100%;overflow:visible}
+.tag-wrap .tag-check{display:inline-flex;align-items:center;gap:4px;flex:0 1 auto;min-width:0;max-width:100%;min-height:32px;margin:0;padding:3px 7px;border:1px solid var(--line);border-radius:7px;background:var(--card);font-size:.82em;line-height:1.3;cursor:pointer}
+.tag-wrap .tag-check:has(input:checked){border-color:var(--accent);background:var(--sel)}
+.tag-wrap .tag-check input{width:15px;height:15px;flex:0 0 auto;margin:0;accent-color:var(--accent)}
+.tag-wrap .tag-check span{min-width:0;overflow-wrap:anywhere}
+.tag-wrap button{flex:0 1 auto;max-width:100%;white-space:normal;overflow-wrap:anywhere}
+.record-tag-links button[data-action=searchTag]{min-height:30px;padding:4px 8px;font-size:.82em;line-height:1.3;border-radius:7px}
