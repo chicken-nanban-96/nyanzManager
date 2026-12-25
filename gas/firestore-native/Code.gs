@@ -1765,7 +1765,7 @@ const authActions=["session.challenge","session.login","session.me","session.log
 const anonymous=["session.challenge","session.login"];
 const volatileMedia=["media.begin","media.chunk","media.finish","media.discard","media.upload"];
 const inlineActions=["session.login","record.create","record.update","settings.update","trash.delete","trash.restore","trash.purge","relation.link","relation.unlink","tags.set","tags.merge","tags.remove","settings.mark","folder.remove","template.remove","concern.append","concern.editEntry","benefit.use","plan.createRecord","appointment.createVisit","notification.settings.update","notification.settings.reset","notification.mark","notification.markAll","draft.save","draft.remove","draft.submit","note.duplicate","record.move","settings.moveFavorite","settings.rememberSearch","cat.appearance"];
-function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,now=()=>Date.now(),allowVolatileMedia=false,authPolicy="FIXTURE",deferMedia=false,cacheAuth=false,maxCommittedBytes=24*1024*1024,maxCommittedCount=100,maxOriginalBytes=12*1024*1024,storageQuota=null,deltaViews=false,backupControl=null,binaryTransfer=null,journalFactory=()=>{throw Error("NATIVE_JOURNAL_REQUIRED")}}){
+function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,now=()=>Date.now(),allowVolatileMedia=false,authPolicy="FIXTURE",deferMedia=false,cacheAuth=false,maxCommittedBytes=24*1024*1024,maxCommittedCount=100,maxOriginalBytes=12*1024*1024,storageQuota=null,deltaViews=false,backupControl=null,binaryTransfer=null,stagePortFactory=null,journalFactory=()=>{throw Error("NATIVE_JOURNAL_REQUIRED")}}){
  if(mode!=="SYNTHETIC_ONLY"||!["FIXTURE","GOOGLE_BOUND"].includes(authPolicy)||!port||!authEnv||[hash,hashBytes,byteSize,uuid,now,authEnv.hash,authEnv.equal].some(f=>typeof f!=="function"))throw Error("DISABLED");
  const dataPort=port;
  let requestHeld=false,journalHeld=false,requestAuth=null,requestToken=null;
@@ -1811,7 +1811,8 @@ function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,n
   if(JSON.stringify(old)!==JSON.stringify(next))port.writeAuth(next);if(cacheAuth)requestAuth=next;return result;
  }});
  const journal=journalFactory({backend,mode,hash,hashBytes,byteSize,detectMedia,deferMedia,requestScope:()=>requestHeld?requestToken:null,maxCommittedBytes,maxCommittedCount,maxOriginalBytes});
- const staging=typeof port.readStageHead==="function"&&typeof port.writeStageHead==="function"?createStagingStore({port,mode,hash,hashBytes,byteSize,detectMedia,maxOriginalBytes}):null;
+ const baseStaging=typeof port.readStageHead==="function"&&typeof port.writeStageHead==="function"?createStagingStore({port,mode,hash,hashBytes,byteSize,detectMedia,maxOriginalBytes}):null;
+ const staging=baseStaging&&typeof stagePortFactory==="function"?{native:baseStaging.native,open:()=>createStagingStore({port:stagePortFactory(port),mode,hash,hashBytes,byteSize,detectMedia,maxOriginalBytes}).open()}:baseStaging;
  const gateway=createCommandGateway({auth,journal,makeNotifications:initialState=>createNotifications({initialState,now}),mode,byteSize,detectMedia,staging,now,hashBytes,binaryTransfer,deferMedia,storageQuota,deltaViews,backupControl,thumbnailStore:deferMedia&&typeof port.readDerived==="function"&&typeof port.writeDerived==="function"?{hash,read:port.readDerived,write:port.writeDerived}:null,withRequestLock(fn){requireRequest();return fn()},makeData:(initialState,actor,mediaLookup,recordCounts)=>createDemoData({initialState,actor,mediaLookup,recordCounts,uuid,now:()=>new Date(now()).toISOString()})});
  // Owner-only method. Never exposed through the request router.
  function initializeFixtures(){try{return withRequest(()=>{checkAuth(port.readAuth());const data=createDemoData({uuid,now:()=>new Date(now()).toISOString()});return journal.initialize(data.snapshot())})}catch(e){return no(e.message==="BUSY"?"BUSY":"MAINTENANCE")}}
@@ -2056,6 +2057,23 @@ function createNativeFirestoreTransport({project,namespace,request,allowLab=fals
  return {get,getMany,query,commit}
 }
 return {createNativeFirestoreTransport};
+
+})();
+const nyanzNativeStage_=(()=>{
+// Native temporary upload manifest. One Firestore document; legacy chunk bytes remain in Drive.
+// Created per staging.open() inside the already authenticated request lock.
+function createNativeStagePort({port,store}){
+ const key="stage-head",kind="stageHead",prefix="fs-stage-manifest-";
+ let loaded=false,doc=null,head=null,raw=null,proposal=null;
+ const fail=code=>{throw Error(code)},same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+ function load(){if(loaded)return;doc=store.get(key);if(doc){const v=doc.value;if(doc.id!==key||v.kind!==kind||!v.head||!Number.isSafeInteger(v.head.generation)||v.head.generation<1||v.head.manifest?.key!==prefix+v.head.generation||typeof v.raw!=="string")fail("INTEGRITY_ERROR");head=v.head;raw=v.raw}else{head=port.readStageHead();raw=null}loaded=true}
+ function readStageHead(){load();return head?JSON.parse(JSON.stringify(head)):null}
+ function getBlob(id){load();if(proposal?.key===id)return proposal.raw;if(raw!==null&&head?.manifest?.key===id)return raw;if(id.startsWith(prefix))fail("INTEGRITY_ERROR");return port.getBlob(id)}
+ function putBlob(text){load();let v;try{v=JSON.parse(text)}catch{fail("INTEGRITY_ERROR")}if(v&&Number.isSafeInteger(v.generation)&&Array.isArray(v.entries)&&Object.keys(v).length===2){if(v.generation!==(head?.generation??0)+1||proposal)fail("STALE_GENERATION");proposal={key:prefix+v.generation,raw:text};return proposal.key}return port.putBlob(text)}
+ function writeStageHead(next){load();if(!proposal||next?.manifest?.key!==proposal.key||next.generation!==(head?.generation??0)+1)fail("STALE_GENERATION");const value={kind,head:next,raw:proposal.raw};try{store.commit([{id:key,version:doc?.version??null,value}])}catch(e){const actual=store.get(key);if(!actual||!same(actual.value,value)){loaded=false;throw e}doc=actual}head=JSON.parse(JSON.stringify(next));raw=proposal.raw;proposal=null;loaded=true}
+ return {...port,readStageHead,writeStageHead,getBlob,putBlob};
+}
+return {createNativeStagePort};
 
 })();
 const nyanzNativeJournal_=(()=>{
@@ -2456,7 +2474,7 @@ function nqEnv_(s,profile=null,codec=null){
  const cfg={mode:"SYNTHETIC_ONLY",hash:d.hash,hashBytes:d.hashBytes,byteSize:d.byteSize,detectMedia:p03fDetectMedia_,backend:port,store,...(codec?{maxCommittedBytes:64*1024*1024}:{})},j=nyanzNativeJournal_.createNativeFirestoreJournal(cfg);
  const token=d.sessionHash("native-"+s.run),member=d.sessionHash("native-member-"+s.run);
  function auth(){const at=Math.floor(Date.now()/1000);port.withLock(()=>port.writeAuth({seq:0,challenges:[],members:[{userId:"fixture-admin",role:"admin",state:"active",displayName:"架空管理者"},{userId:"fixture-member",role:"member",state:"active",displayName:"架空利用者"}],sessions:[{tokenHash:d.sessionHash(token),userId:"fixture-admin",last:at,expires:at+28800},{tokenHash:d.sessionHash(member),userId:"fixture-member",last:at,expires:at+28800}]}))}
- function call(action,payload={},extra={},asMember=false){const server=createP03fServer_({...cfg,port,binaryTransfer:{encode:b=>timed("base64Encode",()=>npEncode_(b,codec?.base64??"array")),decode:s=>timed("base64Decode",()=>new Uint8Array(Utilities.base64Decode(s)))},deferMedia:true,cacheAuth:true,deltaViews:true,uuid:d.uuid,now:()=>Date.now(),journalFactory:opt=>nyanzNativeJournal_.createNativeFirestoreJournal({...opt,store}),authEnv:{sessionTouchInterval:60,hash:d.sessionHash,equal:(a,b)=>a===b,derive:()=>{throw Error("TEST_ONLY")},exchange:()=>{throw Error("TEST_ONLY")}}});const body=timed("requestJSON",()=>JSON.stringify({apiVersion:1,requestId:d.uuid(),action,auth:asMember?member:token,payload,...extra})),raw=server.handle(body);return timed("responseJSON",()=>JSON.parse(raw))}
+ function call(action,payload={},extra={},asMember=false){const server=createP03fServer_({...cfg,port,stagePortFactory:port=>nyanzNativeStage_.createNativeStagePort({port,store}),binaryTransfer:{encode:b=>timed("base64Encode",()=>npEncode_(b,codec?.base64??"array")),decode:s=>timed("base64Decode",()=>new Uint8Array(Utilities.base64Decode(s)))},deferMedia:true,cacheAuth:true,deltaViews:true,uuid:d.uuid,now:()=>Date.now(),journalFactory:opt=>nyanzNativeJournal_.createNativeFirestoreJournal({...opt,store}),authEnv:{sessionTouchInterval:60,hash:d.sessionHash,equal:(a,b)=>a===b,derive:()=>{throw Error("TEST_ONLY")},exchange:()=>{throw Error("TEST_ONLY")}}});const body=timed("requestJSON",()=>JSON.stringify({apiVersion:1,requestId:d.uuid(),action,auth:asMember?member:token,payload,...extra})),raw=server.handle(body);return timed("responseJSON",()=>JSON.parse(raw))}
  return {j,store,call,auth,metrics,hashBytes:d.hashBytes}
 }
 function nqFixture_(){let i=0;const s=nyanzCandidateData_({uuid:()=>"fixture-"+ ++i,now:()=>"2026-12-25T00:00:00Z"}).snapshot(),rows=s.domain.shards.visit,v=rows[0];for(let n=rows.length;n<NATIVE_QUICK_COUNT_;n++)rows.push({...JSON.parse(JSON.stringify(v)),id:"native-visit-"+n});return s}

@@ -6,7 +6,8 @@ const read=p=>readFileSync(new URL("../"+p,import.meta.url),"utf8"),base=buildGa
 const find=p=>{const m=base.match(new RegExp("// "+p.replaceAll(".","\\.")+"\\nconst (M\\d+)="));if(!m)throw Error("MODULE_NOT_FOUND "+p);return m[1]};
 const transport=read("src/p03e/native-firestore-transport.mjs").replace(/^export \{createNativeFirestoreTransport\};$/m,"return {createNativeFirestoreTransport};");
 const journal=read("src/p03e/native-firestore-journal.mjs").replace(/^import \{validateSnapshot,originalNamePlan\} from "\.\/snapshot-journal\.mjs";$/m,"const {validateSnapshot,originalNamePlan}="+find("src/p03e/snapshot-journal.mjs")+";").replace(/^export \{createNativeFirestoreJournal\};$/m,"return {createNativeFirestoreJournal};");
-const body=base+"\nconst nyanzNativeTransport_=(()=>{\n"+transport+"\n})();\nconst nyanzNativeJournal_=(()=>{\n"+journal+"\n})();\nconst nyanzCandidateData_="+find("src/app/data.mjs")+".createDemoData;\n"+read("gas/firestore-native/OwnerQuick.gs");
+const stage=read("src/p03e/native-stage-port.mjs").replace(/^export \{createNativeStagePort\};$/m,"return {createNativeStagePort};");
+const body=base+"\nconst nyanzNativeTransport_=(()=>{\n"+transport+"\n})();\nconst nyanzNativeStage_=(()=>{\n"+stage+"\n})();\nconst nyanzNativeJournal_=(()=>{\n"+journal+"\n})();\nconst nyanzCandidateData_="+find("src/app/data.mjs")+".createDemoData;\n"+read("gas/firestore-native/OwnerQuick.gs");
 new Function(body);if(/function do(?:Get|Post)\s*\(/.test(body))throw Error("HTTP_FORBIDDEN");
 if(/function createSnapshotJournal\(|function createIndependentBackup\(|function prepareVisit\(|options\.fastOnly|if\(recordOriented&&|requestCache\.get\(k\)/.test(body))throw Error("LEGACY_RUNTIME_IN_NATIVE_BUNDLE");
 const ui=read("src/app/app.mjs"),client=read("src/app/connected-data.mjs");
