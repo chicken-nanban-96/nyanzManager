@@ -2198,9 +2198,30 @@ function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSiz
    const media=new Map();for(const k of oldRefs){const d=map.get(mediaId(k));assert(d?.value.kind==="media"&&d.value.value.id===k&&d.value.access.includes(actor));checkRaw(d.value.value);media.set(k,clean(d.value.value))}
    const lookups=["notify:"+other+":other_update:"+req.operationId];if(old&&t!=="note")lookups.push("rel:"+old.id);
    const indexed=store.query({lookups}),dedup=indexed.filter(d=>d.value.kind==="notification");assert(dedup.length<=1&&dedup.every(d=>d.value.actor===other&&d.value.value.dedupeKey==="other_update:"+req.operationId));
-   if(indexed.some(d=>d.value.kind==="record"&&d.value.type==="relation"&&!d.value.value.deletedAt))return no("NOT_IMPLEMENTED");
    if(indexed.some(d=>d.value.kind!=="notification"&&!(d.value.kind==="record"&&d.value.type==="relation")))throw Error("INTEGRITY_ERROR");
-   const records=[...(current?[current]:[]),...new Set(deps)].map(x=>typeof x==="string"?map.get(x):x).filter(Boolean),uniqueRecords=[...new Map(records.map(d=>[d.id,d])).values()];
+   // Fetch actual linked counterparts instead of falling back for every linked
+   // visit/examination/appointment/concern/plan edit. Business validation stays
+   // in the same model. Bound the independent dependency graph before writing.
+   const linked=indexed.filter(d=>d.value.kind==="record"&&!d.value.value.deletedAt);
+   if(linked.length>30)return no("NOT_IMPLEMENTED");
+   const fetchDeps=keys=>{const missing=[...new Set(keys)].filter(k=>!map.has(k));if(missing.length>100)return false;if(missing.length){const values=store.getMany(missing);missing.forEach((k,i)=>map.set(k,values[i]))}return true};
+   const relationKinds={appointment_visit:["appointment","visit"],visit_examination:["visit","examination"],visit_concern:["visit","concern"],plan_appointment:["examinationPlan","appointment"],plan_examination:["examinationPlan","examination"],benefit_examination:["benefitUse","examination"]};
+   const partners=[];
+   for(const d of linked){
+    const r=d.value.value,pair=relationKinds[r.kind];
+    assert(old&&d.value.group==="medical"&&id(r.id)&&d.id===recordId("relation",r.id)&&pair&&r.from?.type===pair[0]&&r.to?.type===pair[1]&&id(r.from.id)&&id(r.to.id));
+    const from=r.from.type===t&&r.from.id===old.id,to=r.to.type===t&&r.to.id===old.id;assert(from!==to);
+    const counterpart=from?r.to:r.from;partners.push(recordId(counterpart.type,counterpart.id));
+   }
+   if(!fetchDeps(partners))return no("NOT_IMPLEMENTED");
+   const partnerRows=[...new Set(partners)].map(k=>map.get(k));assert(partnerRows.every(Boolean));
+   const membershipKeys=partnerRows.filter(d=>d.value.type==="benefitUse").map(d=>recordId("membership",d.value.value.membershipId));
+   if(!fetchDeps(membershipKeys))return no("NOT_IMPLEMENTED");
+   const membershipRows=[...new Set(membershipKeys)].map(k=>map.get(k));assert(membershipRows.every(Boolean));
+   const relatedRows=[...partnerRows,...membershipRows];
+   const catKeys=relatedRows.flatMap(d=>{const r=d.value.value;return r.cats?r.cats.map(c=>c.catId):r.catId?[r.catId]:r.scope?.catIds??[]}).filter(id).map(k=>recordId("cat",k));
+   if(!fetchDeps(catKeys))return no("NOT_IMPLEMENTED");
+   const records=[...(current?[current]:[]),...new Set([...deps,...partners,...membershipKeys,...catKeys]),...linked].map(x=>typeof x==="string"?map.get(x):x).filter(Boolean),uniqueRecords=[...new Map(records.map(d=>[d.id,d])).values()];
    for(const d of uniqueRecords)assert(d.value.kind==="record"&&d.id===recordId(d.value.type,d.value.value.id)&&d.value.value.type===d.value.type&&groups.includes(d.value.group));
    const select=(ks,v)=>Object.fromEntries(ks.map(k=>{assert(Object.hasOwn(v,k));return [k,v[k]]}));
    const settings={},notificationSettings={};for(const a of actors){const d=map.get("s-"+a),n=map.get("ns-"+a);assert(d?.value.kind==="setting"&&d.value.actor===a&&n?.value.kind==="aux"&&n.value.slot==="notification-setting"&&n.value.actor===a);settings[a]=d.value.value;notificationSettings[a]=n.value.value}

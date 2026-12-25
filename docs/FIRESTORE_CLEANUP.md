@@ -37,3 +37,6 @@ Removed 12 obsolete CSS rules (old fixed cat IDs, unused buttons/labels and atta
 
 ### Attachment transport isolation
 Native upload staging, chunk/finish/discard and capacity checks now query only HEAD and committed media metadata; no records, histories, operations or unrelated private data are reconstructed. The quota inventory is internal, hash-checked, and staged uploads remain actor-owned. Tests assert one document read per staging API with no committed media at both 100 and 1000 visit records. Record saves that change attachments still use the safe full validation path until bounded attachment mutation is separately verified.
+
+### Bounded linked-record validation
+For ordinary edits with indexed active relations, load their actual partner documents and required cat/member records and run the existing business model against those dependencies. Limit relation fan-out to 30; unsupported/inconsistent dependencies, validation failures and genuinely compound actions retain the safe full path. Regression covers a linked visit/concern edit at 100 and 1000 visits and verifies the original relation survives the commit.
