@@ -575,7 +575,7 @@ function liveFreshBackupStatus_(d){
  const pinned=read("P03L_FRESH_BACKUP_SOURCE"),head=read("P03L_HEAD"),saved=read("P03L_FRESH_BACKUP_STATUS"),receipt=read("P03L_RECORD_ARCHIVE_VERIFIED");
  if(!pinned||!num(pinned.generation))return null;
  const sameSource=!!saved&&saved.sourceGeneration===pinned.generation&&saved.sourceHash===d.hash(JSON.stringify(pinned));
- const verified=!!receipt&&JSON.stringify(receipt.head)===JSON.stringify(pinned)&&receipt.sourceId===d.rootId&&typeof receipt.archiveId==="string"&&/^[a-f0-9]{64}$/.test(receipt.snapshotHash??"")&&/^[a-f0-9]{64}$/.test(receipt.mediaHash??"");
+ const verified=!!receipt&&JSON.stringify(receipt.head)===JSON.stringify(pinned)&&receipt.sourceId===d.rootId&&typeof receipt.archiveId==="string"&&receipt.archiveId===p.get("P03L_PORTABLE_ROOT_ID")&&receipt.archiveId!==d.rootId&&/^[a-f0-9]{64}$/.test(receipt.snapshotHash??"")&&/^[a-f0-9]{64}$/.test(receipt.mediaHash??"");
  const checkpoint=read("P03L_PORTABLE_PROGRESS");
  const progress=sameSource&&num(saved.progress)?saved.progress:null,total=sameSource&&num(saved.total)&&progress!==null&&saved.total>=progress?saved.total:null;
  return {sourceGeneration:pinned.generation,current:JSON.stringify(head)===JSON.stringify(pinned),paused:p.get("P03L_LEGACY_BACKUP_PAUSED")==="YES",verified,progress,total,at:sameSource&&num(saved.at)?saved.at:null,code:verified?"FRESH_BACKUP_VERIFIED":sameSource&&typeof saved.code==="string"&&/^[A-Z_]{1,60}$/.test(saved.code)?saved.code:"NOT_CHECKED",checkpointPresent:!!checkpoint};
@@ -704,7 +704,20 @@ function liveReleaseStatus_(d){
  }
  const trialPassed=trial?.release===NYANZ_RECORD_RELEASE_&&trial.schemas?.legacy===7&&trial.schemas?.record===8&&trial.functionalPassed===true&&trial.meetsTarget===true;
  const metrics={};for(const phase of ["legacy","record"]){const v=trial?.measurements?.[phase];if(v)metrics[phase]=Object.fromEntries(["viewMs","detailMs","updateMs","operationMs","createMs","uploadMs","attachmentSaveMs","attachmentReadMs"].filter(k=>num(v[k])!==null).map(k=>[k,v[k]]))}
+ const profiles={};
+ for(const phase of ["legacy","record"]){
+  const src=trial?.profiles?.[phase];if(!src)continue;
+  const operations={};for(const op of ["view","detail","update","operation","create","upload","attachmentSave","attachmentRead"]){
+   if(!src[op])continue;const timings={};
+   // Only documented adapter method names and numeric counters are exported.
+   for(const method of ["folder","empty","file","readText","createJson","readBinary","createBinary","renameBinary","filesByName","copyFile","readThumbnail","thumbnail"]){
+    const v=src[op][method];if(v&&num(v.calls)!==null&&num(v.ms)!==null)timings[method]={calls:v.calls,ms:v.ms};
+   }
+   operations[op]=timings;
+  }profiles[phase]=operations;
+ }
+ const regressions=["viewMs","detailMs","updateMs","operationMs"].filter(k=>num(metrics.legacy?.[k])!==null&&num(metrics.record?.[k])!==null&&metrics.record[k]>metrics.legacy[k]);
  const http=p.get("P03L_HTTP_ENABLE")==="LIVE_PRIVATE"?"enabled":p.get("P03L_HTTP_ENABLE")==="0"?"disabled":"unknown";
- return {http,storage:{generation:num(head?.generation),schema,schemaCode,recordFormat:p.get("P03L_RECORD_FORMAT")==="8"?8:null},fresh,restore:{verified:restoreVerified,code:restoreCode},trial:{phase:["baseline","legacy","migrate","record","create","attachment","done"].includes(trial?.phase)?trial.phase:null,passed:trialPassed,metrics},migration:{checkpointPresent:!!checkpoint},thumbnails:liveThumbnailStatus_(d),readyToPrepareMigration:http==="disabled"&&schema===7&&fresh?.verified===true&&fresh.current===true&&restoreVerified&&trialPassed};
+ return {http,storage:{generation:num(head?.generation),schema,schemaCode,recordFormat:p.get("P03L_RECORD_FORMAT")==="8"?8:null},fresh,restore:{verified:restoreVerified,code:restoreCode},trial:{phase:["baseline","legacy","migrate","record","create","attachment","done"].includes(trial?.phase)?trial.phase:null,passed:trialPassed,functionalPassed:trial?.functionalPassed===true,schemas:{legacy:num(trial?.schemas?.legacy),record:num(trial?.schemas?.record)},metrics,profiles,regressions},migration:{checkpointPresent:!!checkpoint},thumbnails:liveThumbnailStatus_(d),readyToPrepareMigration:http==="disabled"&&schema===7&&fresh?.verified===true&&fresh.current===true&&restoreVerified&&trialPassed};
 }
 function showNyanzReleaseStatus(){const r=liveReleaseStatus_(p03gLiveDeps_());console.log(JSON.stringify(r));return r}
