@@ -28,7 +28,7 @@ assert.equal(j().readRecordCurrent("legacyArchive","hidden").code,"VALIDATION_ER
 const make=()=>createSyntheticServer({mode:"SYNTHETIC_ONLY",port:src.p,hash,hashBytes:hash,byteSize,uuid,now:()=>time,authEnv:{hash,equal:(a,b)=>a===b,derive:()=>"q".repeat(43),exchange:()=>{throw Error("TEST_ONLY")}},compact:true,reuseParts:true,deferMedia:true,deltaViews:true,recordOriented:true});
 let server=make();
 const send=(action,payload={},token=admin,extra={})=>JSON.parse(server.handle(JSON.stringify({apiVersion:1,requestId:"req-"+ ++seq,action,auth:token,payload,...extra})));
-const initial=send("view.load",{includeDrafts:true,historyMode:"paged"});assert.ok(initial.ok,initial.code);assert.deepEqual(initial.data.drafts.items,[]);assert.equal(initial.data.media.length,0);
+src.reset();const initial=send("view.load",{includeDrafts:true,historyMode:"paged"});assert.ok(src.metrics().reads<=10,JSON.stringify(src.metrics()));assert.ok(initial.ok,initial.code);assert.deepEqual(initial.data.drafts.items,[]);assert.equal(initial.data.media.length,0);
 assert.equal(send("draft.get",{id:"draft"},member).data.value.title,"private draft");
 assert.equal(send("draft.get",{id:"draft"}).code,"NOT_FOUND");
 const card={operationId:"card-new",type:"chartNumber",fields:{catId:"cat-a",hospitalId:"hospital-a",number:"0012"}};
@@ -81,6 +81,8 @@ assert.equal(j().readCurrent({metadataOnly:true}).data.snapshot.domain.history.f
 const h3=send("record.historyPage",{target:{type:"visit",id:first.id},offset:0,limit:30,generation:null});assert.equal(h3.data.total,3);
 assert.ok(send("operation.status",{operationId:"visit-edit-3"}).ok);
 assert.equal(send("operation.status",{operationId:"visit-edit-3"},member).code,"NOT_FOUND");
+src.reset();const overlayView=send("view.load",{includeDrafts:true,historyMode:"paged"});assert.ok(overlayView.ok,overlayView.code);assert.ok(src.metrics().reads<=10,JSON.stringify(src.metrics()));
+assert.deepEqual(overlayView.data.shared.domain.shards.visit,j().readCurrent({metadataOnly:true}).data.snapshot.domain.shards.visit);
 const inv=j().portableInventory();assert.ok(inv.ok,inv.code);assert.ok(inv.data.entries.some(e=>e.kind==="original"));
 assert.ok(inv.data.entries.every(e=>src.files.has(e.ref.key)));
 console.log("Record-oriented journal: schema 8 opt-in, existing authenticated API, replay/conflicts, private draft/media, full history and independent backup/restore passed.");
