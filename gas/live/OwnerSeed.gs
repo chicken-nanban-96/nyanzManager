@@ -591,3 +591,75 @@ function resumeNyanzLegacyBackup(){
  for(const t of ScriptApp.getProjectTriggers())if(t.getHandlerFunction()==="tickNyanzFreshBackup")ScriptApp.deleteTrigger(t);
  try{createDrivePort(d).withLock(()=>{p.remove("P03L_LEGACY_BACKUP_PAUSED");p.remove("P03L_FRESH_BACKUP_SOURCE")});const r=enableNyanzLive();if(!r.ok)return r;return installNyanzLiveMaintenance()}catch(e){return {ok:false,code:e?.message==="BUSY"?"BUSY":"MAINTENANCE"}}
 }
+
+
+// Owner-only, resumable derivative warmup. Never changes record HEAD or
+// originals. Google Drive may not have generated a thumbnail for every file.
+function liveThumbnailBatch_(d,port,journal,{reset=false,maxFiles=4,budgetMs=40000}={}){
+ const p=d.properties,key="P03L_THUMBNAIL_WARMUP_STATUS",no=code=>({ok:false,code}),started=d.nowMs();
+ const eligible=m=>m.mime.startsWith("image/")||m.mime==="application/pdf"||m.mime.startsWith("video/");
+ const a=journal.readMediaCurrent("fixture-admin");if(!a.ok)return a;
+ const b=journal.readMediaCurrent("fixture-member");if(!b.ok)return b;
+ if(a.data.generation!==b.data.generation)return no("STALE_GENERATION");
+ const generation=a.data.generation,all=new Map();
+ for(const m of [...a.data.media,...b.data.media]){
+  if(all.has(m.id)&&JSON.stringify(all.get(m.id))!==JSON.stringify(m))return no("INTEGRITY_ERROR");
+  all.set(m.id,m);
+ }
+ const rows=[...all.values()].filter(eligible).sort((x,y)=>x.id.localeCompare(y.id)),catalogue=d.hash(JSON.stringify(rows.map(m=>[m.id,m.sha256])));
+ let s=null;try{s=JSON.parse(p.get(key)||"null")}catch{}
+ const valid=n=>Number.isSafeInteger(n)&&n>=0;
+ if(reset||!s||s.catalogue!==catalogue||s.generation!==generation||s.total!==rows.length||![s.checked,s.cached,s.native,s.unavailable].every(valid)||s.checked!==s.cached+s.native+s.unavailable||s.checked>s.total)
+  s={generation,catalogue,total:rows.length,checked:0,cached:0,native:0,unavailable:0,excluded:all.size-rows.length,at:started};
+ const summary=()=>({generation:s.generation,total:s.total,checked:s.checked,cached:s.cached,native:s.native,unavailable:s.unavailable,excluded:s.excluded,complete:s.checked===s.total,at:s.at});
+ const save=()=>{s.at=d.nowMs();p.set(key,JSON.stringify(s))};
+ const hex=bytes=>Array.from(bytes,x=>x.toString(16).padStart(2,"0")).join("");
+ function checkCached(raw,m){
+  if(raw===null)return false;const v=JSON.parse(raw);
+  if(!liveExact_(v,["schema","originalId","originalSha","hex","sha256"])||v.schema!==1||v.originalId!==m.id||v.originalSha!==m.sha256||typeof v.hex!=="string"||v.hex.length<12||v.hex.length>98304||v.hex.length%2||!/^ffd8ff[0-9a-f]+$/.test(v.hex)||d.hash(v.hex)!==v.sha256)throw Error("INTEGRITY_ERROR");
+  const bytes=Uint8Array.from(v.hex.match(/../g),x=>parseInt(x,16));if(p03gDetectMedia_(bytes)?.mime!=="image/jpeg")throw Error("INTEGRITY_ERROR");
+  return true;
+ }
+ try{
+  save();
+  for(let count=0;s.checked<rows.length&&count<maxFiles&&(count===0||d.nowMs()-started<budgetMs);count++){
+   const m=rows[s.checked],name=d.hash(JSON.stringify([m.id,m.sha256]));
+   const cached=port.withLock(()=>{if(port.readHead().generation!==generation)throw Error("STALE_GENERATION");return checkCached(port.readDerived(name),m)});
+   let outcome;
+   if(cached)outcome="cached";
+   else{
+    const z=journal.readOriginalThumbnail(m.id,generation);
+    if(!z.ok){if(z.code!=="THUMBNAIL_NOT_FOUND")return z;outcome="unavailable"}
+    else if(z.data.mime==="image/jpeg"&&z.data.bytes.length<=48*1024){
+     const bytes=hex(z.data.bytes),value=JSON.stringify({schema:1,originalId:m.id,originalSha:m.sha256,hex:bytes,sha256:d.hash(bytes)});
+     port.withLock(()=>{if(port.readHead().generation!==generation)throw Error("STALE_GENERATION");checkCached(port.writeDerived(name,value),m)});
+     outcome="cached";
+    }else outcome="native";
+   }
+   s[outcome]++;s.checked++;save();
+  }
+  return {ok:true,code:s.checked===s.total?"THUMBNAIL_CHECK_COMPLETE":"THUMBNAIL_CHECK_PROGRESS",data:summary()};
+ }catch(e){return {ok:false,code:["BUSY","STALE_GENERATION","INTEGRITY_ERROR"].includes(e?.message)?e.message:"THUMBNAIL_CHECK_FAILED",data:summary()}}
+}
+function liveThumbnailWarmup_(d,{reset=false}={}){
+ const p=d.properties;
+ if(d.mode!=="LIVE_PRIVATE"||p.get("P03L_INIT")!=="COMPLETE"||p.get("P03L_HTTP_ENABLE")!=="LIVE_PRIVATE"||d.nativeOriginals!==true)return {ok:false,code:"NOT_READY"};
+ const lock=LockService.getUserLock();if(!lock.tryLock(1000))return {ok:false,code:"BUSY"};
+ try{const port=createDrivePort({...d,fastGuard:true,reuseCreatedMeta:true});return liveThumbnailBatch_(d,port,liveRecordJournal_(d,port),{reset})}
+ finally{lock.releaseLock()}
+}
+function stopNyanzThumbnailWarmup(){for(const t of ScriptApp.getProjectTriggers())if(t.getHandlerFunction()==="tickNyanzThumbnailWarmup")ScriptApp.deleteTrigger(t)}
+function tickNyanzThumbnailWarmup(){
+ const r=liveThumbnailWarmup_(p03gLiveDeps_());
+ if(r.data?.complete||!r.ok&&!["BUSY","STALE_GENERATION"].includes(r.code))stopNyanzThumbnailWarmup();
+ console.log(JSON.stringify(r));return r;
+}
+function startNyanzThumbnailWarmup(){
+ const r=liveThumbnailWarmup_(p03gLiveDeps_(),{reset:true});
+ if((r.ok&&!r.data?.complete||["BUSY","STALE_GENERATION"].includes(r.code))&&!ScriptApp.getProjectTriggers().some(t=>t.getHandlerFunction()==="tickNyanzThumbnailWarmup"))ScriptApp.newTrigger("tickNyanzThumbnailWarmup").timeBased().everyMinutes(5).create();
+ console.log(JSON.stringify(r));return r;
+}
+function showNyanzThumbnailWarmup(){
+ let s=null;try{s=JSON.parse(p03gLiveDeps_().properties.get("P03L_THUMBNAIL_WARMUP_STATUS")||"null")}catch{}
+ if(s)delete s.catalogue;console.log(JSON.stringify(s));return s;
+}
