@@ -1273,7 +1273,30 @@ let previewObserver=null,previewScan=0,previewChain=Promise.resolve();
  function startPreviewScan(){
   if(!connected||typeof IntersectionObserver!=="function"||typeof view.querySelectorAll!=="function")return;
   previewObserver?.disconnect();const scan=++previewScan;
-  previewObserver=new IntersectionObserver(entries=>{for(const entry of entries){if(!entry.isIntersecting)continue;const el=entry.target;previewObserver?.unobserve(el);previewChain=previewChain.then(async()=>{if(scan!==previewScan||!el.isConnected||uiBusy||data.state().phase!=="ready")return;const z=await activeMedia.preview(el.dataset.lazyPreview);if(scan!==previewScan||!el.isConnected||data.state().phase!=="ready"||!el.dataset.lazyPreview)return;if(!z.ok){if(el.dataset.attachmentPreview&&!["BUSY","CANCELLED"].includes(z.code)){el.textContent=(el.dataset.previewAlt||"資料")+" · プレビューなし";delete el.dataset.lazyPreview}return}const img=document.createElement("img");img.src=z.data.url;img.alt=el.dataset.previewAlt||"";img.className=el.dataset.previewClass||"";img.loading="lazy";if(el.dataset.attachmentPreview){el.replaceChildren(img);delete el.dataset.lazyPreview}else el.replaceWith(img)}).catch(()=>{})}},{rootMargin:"0px"});
+  const retries=new WeakMap();
+  const valid=el=>scan===previewScan&&el.isConnected&&!uiBusy&&data.state().phase==="ready"&&!!el.dataset.lazyPreview;
+  const update=(el,z)=>{
+   if(!valid(el))return;
+   if(!z.ok){
+    if(z.code==="BUSY"){
+     const n=(retries.get(el)||0)+1;retries.set(el,n);
+     if(n<=2){setTimeout(()=>{if(valid(el))previewObserver?.observe(el)},n*900);return}
+    }
+    if(el.dataset.attachmentPreview&&z.code!=="CANCELLED"){
+     // Keep an already visible cached image. A missing derivative does
+     // not mean the original is absent or damaged.
+     if(!el.querySelector("img")){
+      const label=el.dataset.previewAlt||"資料";
+      el.textContent=label+(z.code==="BUSY"?" · 混雑中（再表示で再取得）":["ORIGINAL_REQUIRED","THUMBNAIL_NOT_FOUND","THUMBNAIL_UNAVAILABLE"].includes(z.code)?" · プレビュー未生成":" · プレビュー取得不可");
+     }
+     if(z.code!=="BUSY")delete el.dataset.lazyPreview;
+    }
+    return;
+   }
+   const img=document.createElement("img");img.src=z.data.url;img.alt=el.dataset.previewAlt||"";img.className=el.dataset.previewClass||"";img.loading="lazy";
+   if(el.dataset.attachmentPreview){el.replaceChildren(img);delete el.dataset.lazyPreview}else el.replaceWith(img);
+  };
+  previewObserver=new IntersectionObserver(entries=>{for(const entry of entries){if(!entry.isIntersecting)continue;const el=entry.target;previewObserver?.unobserve(el);previewChain=previewChain.then(async()=>{if(!valid(el))return;const z=await activeMedia.preview(el.dataset.lazyPreview);update(el,z)}).catch(()=>{})}},{rootMargin:"0px"});
   for(const el of view.querySelectorAll("[data-lazy-preview]"))previewObserver.observe(el);
  }
  function render(){if(connected&&data.state().phase!=="ready")return connectionNotice();notice.textContent="";notice.classList?.remove("trash-feedback-error");const appearance=settings().appearance;Object.assign(document.body.dataset,appearanceDataset(appearance));const unread=data.notifications.list(data.actor).data.unreadCount;if(connected)localNotices.observe(data.actor,data.deviceNotifications());header.innerHTML='<div class="shell-back">'+((state.route!=="home"&&(depth||state.route==="edit"))?shellButton("back","戻る","back",""):"")+'</div><strong class="shell-title">'+(connected?'<img class="shell-brand" src="./icon-192.png" alt="">':"")+'<span>にゃんまね</span></strong><div class="shell-tools">'+shellButton("favorites","お気に入り")+shellButton("search","全体検索")+shellButton("notifications","通知","go","notifications",unread)+'</div>';
