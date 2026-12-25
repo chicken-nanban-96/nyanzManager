@@ -1993,7 +1993,7 @@ function createNativeFirestoreTransport({project,namespace,request,allowLab=fals
   return out
  }
  function getMany(ids){assert(Array.isArray(ids)&&ids.length<=100&&new Set(ids).size===ids.length);if(!ids.length)return [];if(ids.length===1)return [get(ids[0])];const z=call("post",base+":batchGet",{documents:ids.map(name)}),rows=Array.isArray(z)?z:[z],map=new Map();for(const x of rows){const n=x.found?.name??x.missing;assert(typeof n==="string"&&n.startsWith(prefix));const id=n.slice(prefix.length);assert(ids.includes(id)&&!map.has(id));map.set(id,x.found?unpack(x.found):null)}assert(map.size===ids.length);return ids.map(id=>map.get(id))}
- function lookupValues(v){if(v.kind==="record"&&v.type==="relation")return [...new Set([v.value.from.id,v.value.to.id].map(x=>"rel:"+x))];if(v.kind==="notification")return ["notify:"+v.actor+":"+v.value.dedupeKey];return []}
+ function lookupValues(v){if(v.kind==="record"&&v.type==="cat")return ["cat:all"];if(v.kind==="record"&&v.type==="relation")return [...new Set([v.value.from.id,v.value.to.id].map(x=>"rel:"+x))];if(v.kind==="notification")return ["notify:"+v.actor+":"+v.value.dedupeKey];return []}
  function commit(rows){
   assert(Array.isArray(rows)&&rows.length>=1&&rows.length<=450&&new Set(rows.map(r=>r.id)).size===rows.length,"SIZE_LIMIT");
   const writes=rows.map(r=>{assert(r.version===null||typeof r.version==="string");const currentDocument=r.version===null?{exists:false}:{updateTime:r.version};if(r.value===null){assert(r.version!==null);return {delete:name(r.id),currentDocument}}const v=r.value;assert(typeof v?.kind==="string");const raw=JSON.stringify(v);assert(byteSize(raw)<=700*1024,"SIZE_LIMIT");return {update:{name:name(r.id),fields:{kind:{stringValue:v.kind},value:{stringValue:raw},...(v.target?{target:{stringValue:v.target}}:{}),...(lookupValues(v).length?{lookup:{arrayValue:{values:lookupValues(v).map(stringValue=>({stringValue}))}}}:{})}},currentDocument}});
@@ -2152,7 +2152,7 @@ function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSiz
    if(!create&&!old)return no("NOT_FOUND");
    if(old&&(current.value.kind!=="record"||current.value.type!==t||old.id!==req.id||old.type!==t))throw Error("INTEGRITY_ERROR");
    if(old?.deletedAt)return no("NOT_FOUND");if(old&&old.revision!==req.revision)return no("NOT_IMPLEMENTED");
-   const oldRefs=[...mediaRefs(old)].sort(),newPayload=payloadMedia.filter(k=>!oldRefs.includes(k));if(newPayload.length&&(!native||p.scope?.mode==="all"||newPayload.length>20))return no("NOT_IMPLEMENTED");
+   const oldRefs=[...mediaRefs(old)].sort(),newPayload=payloadMedia.filter(k=>!oldRefs.includes(k));if(newPayload.length&&(!native||newPayload.length>20))return no("NOT_IMPLEMENTED");
    const missing=oldRefs.map(mediaId).filter(k=>!map.has(k));if(missing.length>100)return no("NOT_IMPLEMENTED");if(missing.length){const docs=store.getMany(missing);missing.forEach((k,i)=>map.set(k,docs[i]))}
    const media=new Map();for(const k of oldRefs){const d=map.get(mediaId(k));assert(d?.value.kind==="media"&&d.value.value.id===k&&d.value.access.includes(actor));checkRaw(d.value.value);media.set(k,clean(d.value.value))}
    const freshMedia=new Map();for(const k of newPayload){if(map.get(mediaId(k))||!k.startsWith("local-"+actor+"-"))return no("NOT_IMPLEMENTED");const m=resolveStaged(k);if(!m||m.id!==k||m.actor!==actor||!m.ready||m.received!==m.size)return no("NOT_IMPLEMENTED");const source={id:m.id,name:m.name,mime:m.mime,ext:m.ext,bytes:m.bytes,...(m.raw?{raw:m.raw}:{})},meta=inspect(source);assert(meta.size===m.size);freshMedia.set(k,{source,meta});media.set(k,meta)}
@@ -2181,7 +2181,11 @@ function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSiz
    const relatedRows=[...partnerRows,...membershipRows];
    const catKeys=relatedRows.flatMap(d=>{const r=d.value.value;return r.cats?r.cats.map(c=>c.catId):r.catId?[r.catId]:r.scope?.catIds??[]}).filter(id).map(k=>recordId("cat",k));
    if(!fetchDeps(catKeys))return no("NOT_IMPLEMENTED");
-   const records=[...(current?[current]:[]),...new Set([...deps,...partners,...membershipKeys,...catKeys]),...linked].map(x=>typeof x==="string"?map.get(x):x).filter(Boolean),uniqueRecords=[...new Map(records.map(d=>[d.id,d])).values()];
+   // All-cat scopes need the complete cat master only, never all medical records. Older namespaces without the index use the existing safe fallback.
+   let allCats=[];if((newPayload.length&&p.scope?.mode==="all")||(linked.length&&(p.scope?.mode==="all"||relatedRows.some(d=>d.value.value.scope?.mode==="all")))){
+    allCats=store.query({lookups:["cat:all"]});if(allCats.length!==(h.value.recordCounts.cat??0))return no("NOT_IMPLEMENTED");assert(allCats.every(d=>d.value.kind==="record"&&d.value.group==="domain"&&d.value.type==="cat"&&d.id===recordId("cat",d.value.value.id)));allCats.sort((a,b)=>a.value.order-b.value.order);for(const d of allCats)map.set(d.id,d)
+   }
+   const records=[...allCats,...(current?[current]:[]),...new Set([...deps,...partners,...membershipKeys,...catKeys]),...linked].map(x=>typeof x==="string"?map.get(x):x).filter(Boolean),uniqueRecords=[...new Map(records.map(d=>[d.id,d])).values()];
    for(const d of uniqueRecords)assert(d.value.kind==="record"&&d.id===recordId(d.value.type,d.value.value.id)&&d.value.value.type===d.value.type&&groups.includes(d.value.group));
    const select=(ks,v)=>Object.fromEntries(ks.map(k=>{assert(Object.hasOwn(v,k));return [k,v[k]]}));
    const settings={},notificationSettings={};for(const a of actors){const d=map.get("s-"+a),n=map.get("ns-"+a);assert(d?.value.kind==="setting"&&d.value.actor===a&&n?.value.kind==="aux"&&n.value.slot==="notification-setting"&&n.value.actor===a);settings[a]=d.value.value;notificationSettings[a]=n.value.value}
