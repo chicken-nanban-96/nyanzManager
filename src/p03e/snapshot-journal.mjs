@@ -720,7 +720,9 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
  function referenceInventory(){return locked(()=>{const s=load(true);return ok({generation:s.generation,refs:inventoryOf(s).map(x=>x.ref)})})}
  // Capture the immutable reachable graph once. No auth, obsolete generations,
  // derivatives, or uncommitted files. Source and archive IDs never need to match.
- function portableInventory(){return locked(()=>{const s=load(true);return ok({head:{generation:s.generation,manifest:s.manifestRef},snapshotHash:hash(JSON.stringify(s.snapshot)),mediaHash:hash(JSON.stringify(s.media)),entries:inventoryOf(s)})})}
+ function portableOf(s){return {head:{generation:s.generation,manifest:s.manifestRef},snapshotHash:hash(JSON.stringify(s.snapshot)),mediaHash:hash(JSON.stringify(s.media)),entries:inventoryOf(s)}}
+ function portableInventory(){return locked(()=>ok(portableOf(load(true))))}
+ function readPortableCurrent(){return locked(()=>{const s=load(true);return ok({inventory:portableOf(s),generation:s.generation,snapshot:clone(s.snapshot),media:clone(s.media)})})}
  // Direct internal detail read. The authenticated gateway must validate the
  // requested type and never expose archive rows or private operation data.
  function readRecordCurrent(type,key){return locked(()=>{
@@ -864,6 +866,6 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
  })}
  // Called only with trusted model-generated state, not a client-supplied snapshot.
  function commit(s,expectedGeneration,lookup=resolveMedia){return locked(()=>{const old=load(deferMedia);if(!gen(expectedGeneration)||old.generation!==expectedGeneration)return no("STALE_GENERATION");if(old.snapshot.drafts&&!s.drafts)s={...s,drafts:old.snapshot.drafts};if(s.drafts&&s.drafts.generation<(old.snapshot.drafts||emptyDrafts()).generation)return no("STALE_GENERATION");for(const k of kinds)if(s[k].generation<old.snapshot[k].generation)return no("STALE_GENERATION");if(JSON.stringify(s)===JSON.stringify(old.snapshot))return ok({generation:old.generation});return publish(s,old.generation+1,old,lookup)})}
- return {initialize,initializeStep,readCurrent,clearRequestCache,repartition,repartitionStep,recordMigrationStep,activateRecordGraph,readGeneration,readViewCurrent,readMediaCurrent,readRecordCurrent,readHistoryCurrent,readOperationCurrent,tryVisitUpdate,referenceInventory,portableInventory,readOriginal,readOriginalRange,readOriginalThumbnail,renameOriginals,commit,mediaLimits:Object.freeze({maxFile,maxCommittedBytes:maxTotal,maxCommittedCount:maxCount,fullReadLimit,...(native?{nativeOriginals:true}:{})})};
+ return {initialize,initializeStep,readCurrent,clearRequestCache,repartition,repartitionStep,recordMigrationStep,activateRecordGraph,readGeneration,readViewCurrent,readMediaCurrent,readRecordCurrent,readHistoryCurrent,readOperationCurrent,tryVisitUpdate,referenceInventory,portableInventory,readPortableCurrent,readOriginal,readOriginalRange,readOriginalThumbnail,renameOriginals,commit,mediaLimits:Object.freeze({maxFile,maxCommittedBytes:maxTotal,maxCommittedCount:maxCount,fullReadLimit,...(native?{nativeOriginals:true}:{})})};
 }
 export {validateSnapshot,createSnapshotJournal,originalNamePlan};

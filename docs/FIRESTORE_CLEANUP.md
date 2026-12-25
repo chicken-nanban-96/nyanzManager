@@ -13,3 +13,6 @@
 
 ### Native indexed head groundwork
 New isolated native namespaces use a versioned document-count and SHA-256 accumulator over IDs and values. A full export still calculates the logical snapshot SHA-256, and full reads validate the accumulator. Existing native-v1 namespaces retain their prior format. Relationship and notification lookup keys are written atomically with the documents. This is groundwork for bounded writes; the gateway has not yet enabled them.
+
+### Bounded record writes and single-read archive
+Native-v2 ordinary independent visit, examination and note create/update uses only the target, necessary master records, operation receipt and indexed relation/notification checks. One atomic commit includes history, notification and replay receipt. Compact view deltas avoid rebuilding the whole client view on the server. Mock checks at 100/1000 visits: visit update 13 reads, note create 29, note update 10, detail 2. Older clients, linked records, changed attachment sets, stale generations, initial-tag/bulk import and complex mutations use the full safe path. Current-only read APIs avoid old histories and operation receipts. Logical backup/migration now obtains snapshot and inventory under a single journal lock/read. Full integrity validation and logical archive SHA-256 remain mandatory. Real GAS speed and live deployment have not been verified.

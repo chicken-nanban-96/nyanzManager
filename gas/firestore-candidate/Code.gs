@@ -810,7 +810,9 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
  function referenceInventory(){return locked(()=>{const s=load(true);return ok({generation:s.generation,refs:inventoryOf(s).map(x=>x.ref)})})}
  // Capture the immutable reachable graph once. No auth, obsolete generations,
  // derivatives, or uncommitted files. Source and archive IDs never need to match.
- function portableInventory(){return locked(()=>{const s=load(true);return ok({head:{generation:s.generation,manifest:s.manifestRef},snapshotHash:hash(JSON.stringify(s.snapshot)),mediaHash:hash(JSON.stringify(s.media)),entries:inventoryOf(s)})})}
+ function portableOf(s){return {head:{generation:s.generation,manifest:s.manifestRef},snapshotHash:hash(JSON.stringify(s.snapshot)),mediaHash:hash(JSON.stringify(s.media)),entries:inventoryOf(s)}}
+ function portableInventory(){return locked(()=>ok(portableOf(load(true))))}
+ function readPortableCurrent(){return locked(()=>{const s=load(true);return ok({inventory:portableOf(s),generation:s.generation,snapshot:clone(s.snapshot),media:clone(s.media)})})}
  // Direct internal detail read. The authenticated gateway must validate the
  // requested type and never expose archive rows or private operation data.
  function readRecordCurrent(type,key){return locked(()=>{
@@ -954,7 +956,7 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
  })}
  // Called only with trusted model-generated state, not a client-supplied snapshot.
  function commit(s,expectedGeneration,lookup=resolveMedia){return locked(()=>{const old=load(deferMedia);if(!gen(expectedGeneration)||old.generation!==expectedGeneration)return no("STALE_GENERATION");if(old.snapshot.drafts&&!s.drafts)s={...s,drafts:old.snapshot.drafts};if(s.drafts&&s.drafts.generation<(old.snapshot.drafts||emptyDrafts()).generation)return no("STALE_GENERATION");for(const k of kinds)if(s[k].generation<old.snapshot[k].generation)return no("STALE_GENERATION");if(JSON.stringify(s)===JSON.stringify(old.snapshot))return ok({generation:old.generation});return publish(s,old.generation+1,old,lookup)})}
- return {initialize,initializeStep,readCurrent,clearRequestCache,repartition,repartitionStep,recordMigrationStep,activateRecordGraph,readGeneration,readViewCurrent,readMediaCurrent,readRecordCurrent,readHistoryCurrent,readOperationCurrent,tryVisitUpdate,referenceInventory,portableInventory,readOriginal,readOriginalRange,readOriginalThumbnail,renameOriginals,commit,mediaLimits:Object.freeze({maxFile,maxCommittedBytes:maxTotal,maxCommittedCount:maxCount,fullReadLimit,...(native?{nativeOriginals:true}:{})})};
+ return {initialize,initializeStep,readCurrent,clearRequestCache,repartition,repartitionStep,recordMigrationStep,activateRecordGraph,readGeneration,readViewCurrent,readMediaCurrent,readRecordCurrent,readHistoryCurrent,readOperationCurrent,tryVisitUpdate,referenceInventory,portableInventory,readPortableCurrent,readOriginal,readOriginalRange,readOriginalThumbnail,renameOriginals,commit,mediaLimits:Object.freeze({maxFile,maxCommittedBytes:maxTotal,maxCommittedCount:maxCount,fullReadLimit,...(native?{nativeOriginals:true}:{})})};
 }
 
 return {validateSnapshot,createSnapshotJournal,originalNamePlan};
@@ -1108,7 +1110,8 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
      if(!exact(p,["operationId"])||!id(p.operationId))return no("VALIDATION_ERROR");
      const z=journal.readOperationCurrent(actor,p.operationId);if(z.ok)return ok({operationId:p.operationId,result:resultOf(z.data.entry),generation:z.data.generation});if(z.code!=="NOT_IMPLEMENTED")return z;
     }
-    const read=r.action==="view.load"&&p.historyMode==="paged"&&p.includeDrafts===true&&typeof journal.readViewCurrent==="function"&&deferMedia?journal.readViewCurrent():journal.readCurrent(deferMedia?{metadataOnly:true}:undefined);if(!read.ok)return read;
+    const currentOnly=typeof journal.tryRecordWrite==="function"&&["record.list","record.page","record.searchPage","settings.get","trash.list","relation.list","tags.get","benefit.list","notification.list","notification.settings.get","draft.list","draft.get","storage.usage"].includes(r.action);
+    const read=(currentOnly||r.action==="view.load"&&p.historyMode==="paged"&&p.includeDrafts===true)&&typeof journal.readViewCurrent==="function"&&deferMedia?journal.readViewCurrent():journal.readCurrent(deferMedia?{metadataOnly:true}:undefined);if(!read.ok)return read;
     const {snapshot:s,generation,media=[]}=read.data,committed=new Map(media.map(m=>[m.id,m])),t=now();
     const draftState=s.drafts||{generation:0,owners:{"fixture-admin":{},"fixture-member":{}}};
     function refs(x,out){if(!x||typeof x!=="object")return;if(own(x,"attachmentId"))out.add(x.attachmentId);for(const v of Object.values(x))refs(v,out)}
@@ -3252,6 +3255,8 @@ const plain=x=>!!x&&typeof x==="object"&&!Array.isArray(x),id=x=>typeof x==="str
 const fail=code=>{throw Error(code)},assert=(x,code="INTEGRITY_ERROR")=>{if(!x)fail(code)},ok=data=>({ok:true,data}),no=code=>({ok:false,code});
 const metaKeys=["id","name","mime","ext","size","sha256"],clean=m=>Object.fromEntries(metaKeys.map(k=>[k,m[k]]));
 const groups=["domain","medical","notes","notifications","drafts"],safeMax=16*1024*1024;
+// Capture inventory and logical snapshot under one lock; old adapters remain readable.
+function readPortableSource(journal){if(typeof journal.readPortableCurrent==="function")return journal.readPortableCurrent();const i=journal.portableInventory();if(!i.ok)return i;const d=journal.readCurrent({metadataOnly:true});return d.ok?ok({...d.data,inventory:i.data}):d}
 function createLogicalArchive({archive,sourceId,archiveId,hash,hashBytes,byteSize,now=()=>new Date().toISOString(),withRunLock=fn=>fn(),onError=()=>{}}){
  assert(id(sourceId)&&id(archiveId)&&sourceId!==archiveId&&archive&&[archive.readText,archive.putText,archive.readBinary,archive.putBinary,hash,hashBytes,byteSize,withRunLock,now].every(f=>typeof f==="function"),"INVALID_CONFIG");
  const guard=fn=>{try{return withRunLock(fn)}catch(e){onError(e);return no(/^[A-Z_]{3,50}$/.test(e.message||"")?e.message:"MAINTENANCE")}};
@@ -3274,8 +3279,8 @@ function createLogicalArchive({archive,sourceId,archiveId,hash,hashBytes,byteSiz
  }
  function original(m){verifyMeta(m);const b=archive.readBinary(bin(m));if(b===null)return null;assert(b instanceof Uint8Array&&b.length===m.size&&hashBytes(b)===m.sha256);return {...m,bytes:b}}
  function sourcePlan(run,journal){
-  const i=journal.portableInventory();if(!i.ok)return i;const d=journal.readCurrent({metadataOnly:true});if(!d.ok)return d;
-  const inv=i.data,{snapshot,media,generation}=d.data,h=index(snapshot,media.map(clean));assert(generation===inv.head.generation&&h.snapshotHash===inv.snapshotHash&&h.mediaHash===inv.mediaHash,"STALE_GENERATION");
+  const d=readPortableSource(journal);if(!d.ok)return d;
+  const {inventory:inv,snapshot,media,generation}=d.data,h=index(snapshot,media.map(clean));assert(generation===inv.head.generation&&h.snapshotHash===inv.snapshotHash&&h.mediaHash===inv.mediaHash,"STALE_GENERATION");
   const refs=media.map(clean).map(m=>{const row=inv.entries.find(e=>e.kind==="original"&&e.meta.id===m.id);assert(row&&same(row.meta,m)&&row.ref.sha256===m.sha256&&row.ref.bytes===m.size,"NATIVE_ORIGINAL_REQUIRED");return {meta:m,ref:row.ref}});
   const parts=groups.filter(k=>Object.hasOwn(snapshot,k)).map(kind=>{const raw=JSON.stringify(snapshot[kind]);assert(byteSize(raw)<=safeMax,"SIZE_LIMIT");return {kind,bytes:byteSize(raw),sha256:hash(raw)}});
   // Persist plain JSON per logical group; manifest written last. If interrupted
@@ -3385,9 +3390,8 @@ function createFirestoreMigration({sourceJournal,sourcePort,destinationJournal,s
  assert(id(sourceId)&&id(destinationId)&&sourceId!==destinationId&&id(run)&&[hash,hashBytes,readPlan,writePlan,emptyDestination].every(f=>typeof f==="function"),"INVALID_CONFIG");
  function step(){
   try{
-   const current=sourceJournal.portableInventory();if(!current.ok)return current;const inv=current.data;
-   const data=sourceJournal.readCurrent({metadataOnly:true});if(!data.ok)return data;
-   const {snapshot,media,generation}=data.data,expected=media.map(clean);assert(generation===inv.head.generation&&hash(JSON.stringify(snapshot))===inv.snapshotHash&&hash(JSON.stringify(expected))===inv.mediaHash,"STALE_GENERATION");
+   const data=readPortableSource(sourceJournal);if(!data.ok)return data;
+   const {inventory:inv,snapshot,media,generation}=data.data,expected=media.map(clean);assert(generation===inv.head.generation&&hash(JSON.stringify(snapshot))===inv.snapshotHash&&hash(JSON.stringify(expected))===inv.mediaHash,"STALE_GENERATION");
    const backup=archiveService.exportJson(run);if(!backup.ok)return backup;
    assert(backup.data.manifest.sourceId===sourceId&&backup.data.manifest.sourceHeadHash===hash(JSON.stringify(inv.head))&&same(backup.data.snapshot,snapshot)&&same(backup.data.media,expected),"BACKUP_SOURCE_MISMATCH");
    const receipt=archiveService.verifyReady(run);if(!receipt.ok)return receipt;assert(receipt.data.snapshotHash===inv.snapshotHash&&receipt.data.mediaHash===inv.mediaHash,"BACKUP_SOURCE_MISMATCH");
@@ -3403,8 +3407,8 @@ function createFirestoreMigration({sourceJournal,sourcePort,destinationJournal,s
    }
    if(!z.ok||!z.data.complete)return z;
    const after=sourceJournal.portableInventory();if(!after.ok)return after;assert(same(after.data.head,plan.head),"STALE_GENERATION");
-   const actual=destinationJournal.readCurrent({metadataOnly:true});if(!actual.ok)return actual;assert(same(actual.data.snapshot,snapshot)&&same(actual.data.media.map(clean),expected));
-   const nextInv=destinationJournal.portableInventory();if(!nextInv.ok)return nextInv;
+   const actual=readPortableSource(destinationJournal);if(!actual.ok)return actual;assert(same(actual.data.snapshot,snapshot)&&same(actual.data.media.map(clean),expected));
+   const nextInv=ok(actual.data.inventory);
    for(const m of expected){const a=inv.entries.find(e=>e.kind==="original"&&e.meta.id===m.id),b=nextInv.data.entries.find(e=>e.kind==="original"&&e.meta.id===m.id);assert(a&&b&&same(a.ref,b.ref)&&same(a.meta,b.meta),"ORIGINAL_REF_CHANGED")}
    return ok({...z.data,sourceGeneration:generation,snapshotHash:plan.snapshotHash,mediaHash:plan.mediaHash,readyForReview:true,activated:false})
   }catch(e){return no(/^[A-Z_]{3,50}$/.test(e.message||"")?e.message:"MAINTENANCE")}

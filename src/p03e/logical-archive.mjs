@@ -5,6 +5,8 @@ const plain=x=>!!x&&typeof x==="object"&&!Array.isArray(x),id=x=>typeof x==="str
 const fail=code=>{throw Error(code)},assert=(x,code="INTEGRITY_ERROR")=>{if(!x)fail(code)},ok=data=>({ok:true,data}),no=code=>({ok:false,code});
 const metaKeys=["id","name","mime","ext","size","sha256"],clean=m=>Object.fromEntries(metaKeys.map(k=>[k,m[k]]));
 const groups=["domain","medical","notes","notifications","drafts"],safeMax=16*1024*1024;
+// Capture inventory and logical snapshot under one lock; old adapters remain readable.
+function readPortableSource(journal){if(typeof journal.readPortableCurrent==="function")return journal.readPortableCurrent();const i=journal.portableInventory();if(!i.ok)return i;const d=journal.readCurrent({metadataOnly:true});return d.ok?ok({...d.data,inventory:i.data}):d}
 function createLogicalArchive({archive,sourceId,archiveId,hash,hashBytes,byteSize,now=()=>new Date().toISOString(),withRunLock=fn=>fn(),onError=()=>{}}){
  assert(id(sourceId)&&id(archiveId)&&sourceId!==archiveId&&archive&&[archive.readText,archive.putText,archive.readBinary,archive.putBinary,hash,hashBytes,byteSize,withRunLock,now].every(f=>typeof f==="function"),"INVALID_CONFIG");
  const guard=fn=>{try{return withRunLock(fn)}catch(e){onError(e);return no(/^[A-Z_]{3,50}$/.test(e.message||"")?e.message:"MAINTENANCE")}};
@@ -27,8 +29,8 @@ function createLogicalArchive({archive,sourceId,archiveId,hash,hashBytes,byteSiz
  }
  function original(m){verifyMeta(m);const b=archive.readBinary(bin(m));if(b===null)return null;assert(b instanceof Uint8Array&&b.length===m.size&&hashBytes(b)===m.sha256);return {...m,bytes:b}}
  function sourcePlan(run,journal){
-  const i=journal.portableInventory();if(!i.ok)return i;const d=journal.readCurrent({metadataOnly:true});if(!d.ok)return d;
-  const inv=i.data,{snapshot,media,generation}=d.data,h=index(snapshot,media.map(clean));assert(generation===inv.head.generation&&h.snapshotHash===inv.snapshotHash&&h.mediaHash===inv.mediaHash,"STALE_GENERATION");
+  const d=readPortableSource(journal);if(!d.ok)return d;
+  const {inventory:inv,snapshot,media,generation}=d.data,h=index(snapshot,media.map(clean));assert(generation===inv.head.generation&&h.snapshotHash===inv.snapshotHash&&h.mediaHash===inv.mediaHash,"STALE_GENERATION");
   const refs=media.map(clean).map(m=>{const row=inv.entries.find(e=>e.kind==="original"&&e.meta.id===m.id);assert(row&&same(row.meta,m)&&row.ref.sha256===m.sha256&&row.ref.bytes===m.size,"NATIVE_ORIGINAL_REQUIRED");return {meta:m,ref:row.ref}});
   const parts=groups.filter(k=>Object.hasOwn(snapshot,k)).map(kind=>{const raw=JSON.stringify(snapshot[kind]);assert(byteSize(raw)<=safeMax,"SIZE_LIMIT");return {kind,bytes:byteSize(raw),sha256:hash(raw)}});
   // Persist plain JSON per logical group; manifest written last. If interrupted
@@ -138,9 +140,8 @@ function createFirestoreMigration({sourceJournal,sourcePort,destinationJournal,s
  assert(id(sourceId)&&id(destinationId)&&sourceId!==destinationId&&id(run)&&[hash,hashBytes,readPlan,writePlan,emptyDestination].every(f=>typeof f==="function"),"INVALID_CONFIG");
  function step(){
   try{
-   const current=sourceJournal.portableInventory();if(!current.ok)return current;const inv=current.data;
-   const data=sourceJournal.readCurrent({metadataOnly:true});if(!data.ok)return data;
-   const {snapshot,media,generation}=data.data,expected=media.map(clean);assert(generation===inv.head.generation&&hash(JSON.stringify(snapshot))===inv.snapshotHash&&hash(JSON.stringify(expected))===inv.mediaHash,"STALE_GENERATION");
+   const data=readPortableSource(sourceJournal);if(!data.ok)return data;
+   const {inventory:inv,snapshot,media,generation}=data.data,expected=media.map(clean);assert(generation===inv.head.generation&&hash(JSON.stringify(snapshot))===inv.snapshotHash&&hash(JSON.stringify(expected))===inv.mediaHash,"STALE_GENERATION");
    const backup=archiveService.exportJson(run);if(!backup.ok)return backup;
    assert(backup.data.manifest.sourceId===sourceId&&backup.data.manifest.sourceHeadHash===hash(JSON.stringify(inv.head))&&same(backup.data.snapshot,snapshot)&&same(backup.data.media,expected),"BACKUP_SOURCE_MISMATCH");
    const receipt=archiveService.verifyReady(run);if(!receipt.ok)return receipt;assert(receipt.data.snapshotHash===inv.snapshotHash&&receipt.data.mediaHash===inv.mediaHash,"BACKUP_SOURCE_MISMATCH");
@@ -156,8 +157,8 @@ function createFirestoreMigration({sourceJournal,sourcePort,destinationJournal,s
    }
    if(!z.ok||!z.data.complete)return z;
    const after=sourceJournal.portableInventory();if(!after.ok)return after;assert(same(after.data.head,plan.head),"STALE_GENERATION");
-   const actual=destinationJournal.readCurrent({metadataOnly:true});if(!actual.ok)return actual;assert(same(actual.data.snapshot,snapshot)&&same(actual.data.media.map(clean),expected));
-   const nextInv=destinationJournal.portableInventory();if(!nextInv.ok)return nextInv;
+   const actual=readPortableSource(destinationJournal);if(!actual.ok)return actual;assert(same(actual.data.snapshot,snapshot)&&same(actual.data.media.map(clean),expected));
+   const nextInv=ok(actual.data.inventory);
    for(const m of expected){const a=inv.entries.find(e=>e.kind==="original"&&e.meta.id===m.id),b=nextInv.data.entries.find(e=>e.kind==="original"&&e.meta.id===m.id);assert(a&&b&&same(a.ref,b.ref)&&same(a.meta,b.meta),"ORIGINAL_REF_CHANGED")}
    return ok({...z.data,sourceGeneration:generation,snapshotHash:plan.snapshotHash,mediaHash:plan.mediaHash,readyForReview:true,activated:false})
   }catch(e){return no(/^[A-Z_]{3,50}$/.test(e.message||"")?e.message:"MAINTENANCE")}
