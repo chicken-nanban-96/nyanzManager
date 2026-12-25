@@ -5,7 +5,7 @@ function createP02b(env){
  const plain=x=>x!==null&&typeof x==="object"&&!Array.isArray(x);
  const exact=(x,keys)=>plain(x)&&Object.keys(x).length===keys.length&&keys.every(k=>Object.prototype.hasOwnProperty.call(x,k));
  const own=u=>({userId:u.userId,displayName:u.displayName,role:u.role});
- const config=env.config, ttl=300,idle=1800,absolute=28800;
+ const config=env.config,ttl=300,touchInterval=Number.isInteger(env.sessionTouchInterval)&&env.sessionTouchInterval>=0&&env.sessionTouchInterval<=300?env.sessionTouchInterval:0,idle=1800+touchInterval,absolute=28800;
  function clean(s,t){s.challenges=s.challenges.filter(c=>c.expires>t);s.sessions=s.sessions.filter(c=>c.expires>t&&c.last+idle>t)}
  function gen(s,purpose){if(!Number.isSafeInteger(s.seq)||s.seq<0||s.seq>=Number.MAX_SAFE_INTEGER-1)throw Error("STATE");return env.derive(purpose+"|"+(++s.seq)+"|"+env.uuid())}
  function start(p){
@@ -47,11 +47,11 @@ function createP02b(env){
  }
  function authenticated(action,p,auth){
   if(!exact(p,[]))return no("VALIDATION_ERROR");if(!opaque(auth))return no("UNAUTHENTICATED");
-  return env.tx(s=>{const t=env.now();clean(s,t);const i=s.sessions.findIndex(x=>env.equal(x.tokenHash,env.hash(auth)));if(i<0)return no("SESSION_EXPIRED");const ss=s.sessions[i],u=s.members.find(x=>x.userId===ss.userId);
+  return env.tx(s=>{const t=env.now();clean(s,t);const tokenHash=env.hash(auth),i=s.sessions.findIndex(x=>env.equal(x.tokenHash,tokenHash));if(i<0)return no("SESSION_EXPIRED");const ss=s.sessions[i],u=s.members.find(x=>x.userId===ss.userId);
    if(!u||u.state!=="active"||!["admin","member"].includes(u.role)){s.sessions.splice(i,1);return no("FORBIDDEN")}
    if(action==="admin.members"&&u.role!=="admin")return no("FORBIDDEN");
    if(action==="session.logout"){s.sessions.splice(i,1);return ok({revoked:true})}
-   ss.last=t;
+   if(t-ss.last>=touchInterval)ss.last=t;
    if(action==="session.me")return ok({user:own(u),expiresAt:ss.expires});
    if(action==="settings.get")return ok({userId:u.userId,theme:u.theme});
    if(action==="admin.members")return ok({members:s.members.map(x=>({...own(x),state:x.state}))});

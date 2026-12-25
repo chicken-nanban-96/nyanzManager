@@ -8,7 +8,7 @@ function createP02b(env){
  const plain=x=>x!==null&&typeof x==="object"&&!Array.isArray(x);
  const exact=(x,keys)=>plain(x)&&Object.keys(x).length===keys.length&&keys.every(k=>Object.prototype.hasOwnProperty.call(x,k));
  const own=u=>({userId:u.userId,displayName:u.displayName,role:u.role});
- const config=env.config, ttl=300,idle=1800,absolute=28800;
+ const config=env.config,ttl=300,touchInterval=Number.isInteger(env.sessionTouchInterval)&&env.sessionTouchInterval>=0&&env.sessionTouchInterval<=300?env.sessionTouchInterval:0,idle=1800+touchInterval,absolute=28800;
  function clean(s,t){s.challenges=s.challenges.filter(c=>c.expires>t);s.sessions=s.sessions.filter(c=>c.expires>t&&c.last+idle>t)}
  function gen(s,purpose){if(!Number.isSafeInteger(s.seq)||s.seq<0||s.seq>=Number.MAX_SAFE_INTEGER-1)throw Error("STATE");return env.derive(purpose+"|"+(++s.seq)+"|"+env.uuid())}
  function start(p){
@@ -50,11 +50,11 @@ function createP02b(env){
  }
  function authenticated(action,p,auth){
   if(!exact(p,[]))return no("VALIDATION_ERROR");if(!opaque(auth))return no("UNAUTHENTICATED");
-  return env.tx(s=>{const t=env.now();clean(s,t);const i=s.sessions.findIndex(x=>env.equal(x.tokenHash,env.hash(auth)));if(i<0)return no("SESSION_EXPIRED");const ss=s.sessions[i],u=s.members.find(x=>x.userId===ss.userId);
+  return env.tx(s=>{const t=env.now();clean(s,t);const tokenHash=env.hash(auth),i=s.sessions.findIndex(x=>env.equal(x.tokenHash,tokenHash));if(i<0)return no("SESSION_EXPIRED");const ss=s.sessions[i],u=s.members.find(x=>x.userId===ss.userId);
    if(!u||u.state!=="active"||!["admin","member"].includes(u.role)){s.sessions.splice(i,1);return no("FORBIDDEN")}
    if(action==="admin.members"&&u.role!=="admin")return no("FORBIDDEN");
    if(action==="session.logout"){s.sessions.splice(i,1);return ok({revoked:true})}
-   ss.last=t;
+   if(t-ss.last>=touchInterval)ss.last=t;
    if(action==="session.me")return ok({user:own(u),expiresAt:ss.expires});
    if(action==="settings.get")return ok({userId:u.userId,theme:u.theme});
    if(action==="admin.members")return ok({members:s.members.map(x=>({...own(x),state:x.state}))});
@@ -1895,7 +1895,7 @@ function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,n
     if(typeof journal.tryRecordWrite==="function"&&["record.create","record.update","concern.append","concern.editEntry"].includes(r.action)&&(!inline||compactReply&&paged&&delta)){
      const fast=gateway.dispatch(r,{nativeFastOnly:true,deltaBase:delta?deltaBase:null});if(fast.code!=="FAST_PATH_UNAVAILABLE")return fast;
     }
-    if(delta){try{const authorized=auth.dispatch({apiVersion:1,action:"session.me",auth:r.auth,payload:{}});if(!authorized.ok)return no(authorized.code||"UNAUTHENTICATED");if(typeof journal.prefetchForDelta==="function")journal.prefetchForDelta();const a=gateway.dispatch({apiVersion:1,requestId:r.requestId,action:"view.load",auth:r.auth,payload:{includeDrafts:true,...(paged?{historyMode:"paged"}:{})}});if(a.ok&&a.data.generation===deltaBase)base=a.data}catch{}}
+    if(delta){if(!compactReply)try{const authorized=auth.dispatch({apiVersion:1,action:"session.me",auth:r.auth,payload:{}});if(!authorized.ok)return no(authorized.code||"UNAUTHENTICATED");if(typeof journal.prefetchForDelta==="function")journal.prefetchForDelta();const a=gateway.dispatch({apiVersion:1,requestId:r.requestId,action:"view.load",auth:r.auth,payload:{includeDrafts:true,...(paged?{historyMode:"paged"}:{})}});if(a.ok&&a.data.generation===deltaBase)base=a.data}catch{}}
     if(authActions.includes(r.action))z=auth.dispatch(r);
     else if(!staging&&!allowVolatileMedia&&volatileMedia.includes(r.action)){const a=auth.dispatch({apiVersion:1,action:"session.me",auth:r.auth,payload:{}});return a.ok?no("STAGING_NOT_CONNECTED"):a}
     else z=gateway.dispatch(r);
@@ -1917,7 +1917,7 @@ return {createSyntheticServer};
 })();
 
 // Dedicated synthetic-only Drive port. No browser entry point. Never use an existing data root.
-function createDrivePort({properties,drive,lock,uuid,byteSize,ownerEmail,rootId,mode,keyPrefix="P03F_",expectedRootName="NyanzManager-P03f-SYNTHETIC",filePrefix="p03f-",fastGuard=false,reuseCreatedMeta=false,nativeOriginals=false}){
+function createDrivePort({properties,drive,lock,uuid,byteSize,ownerEmail,rootId,mode,keyPrefix="P03F_",expectedRootName="NyanzManager-P03f-SYNTHETIC",filePrefix="p03f-",fastGuard=false,reuseCreatedMeta=false,nativeOriginals=false,lazyDriveRoot=false,reuseVerifiedOriginalMeta=false}){
  if(!/^[A-Z][A-Z0-9_]{2,50}_$/.test(keyPrefix)||!/^NyanzManager-[A-Za-z0-9-]+-SYNTHETIC$/.test(expectedRootName)||!/^p[a-z0-9-]+-$/.test(filePrefix))throw Error("INVALID_CONFIG");
  const KEY=Object.fromEntries(Object.entries({enable:"ENABLE",root:"ROOT_ID",head:"HEAD",auth:"AUTH",initialized:"INITIALIZED",stage:"STAGE_HEAD",stageInitialized:"STAGE_INITIALIZED"}).map(([k,v])=>[k,keyPrefix+v]));
  const validId=x=>typeof x==="string"&&/^[A-Za-z0-9_-]{1,100}$/.test(x);
@@ -1926,10 +1926,11 @@ function createDrivePort({properties,drive,lock,uuid,byteSize,ownerEmail,rootId,
  let held=false,root=null,createdMeta=null;
  function requireLock(){if(!held)throw Error("LOCK_REQUIRED");if(!fastGuard)guard()}
  function verifyRoot(){const r=drive.folder(rootId);if(!privateOwned(r)||r.id!==rootId||r.trashed||r.name!==expectedRootName)throw Error("UNSAFE_ROOT");return r}
- function withLock(fn){guard();if(held||!lock.tryLock(3000))throw Error("BUSY");held=true;createdMeta=new Map();try{guard();root=verifyRoot();return fn()}finally{createdMeta.clear();createdMeta=null;root=null;held=false;lock.releaseLock()}}
+ function requireDriveRoot(){requireLock();if(!root)root=verifyRoot();return root}
+ function withLock(fn){guard();if(held||!lock.tryLock(3000))throw Error("BUSY");held=true;createdMeta=new Map();try{guard();if(!lazyDriveRoot)root=verifyRoot();return fn()}finally{createdMeta.clear();createdMeta=null;root=null;held=false;lock.releaseLock()}}
  function checkFile(f,key){if(!privateOwned(f)||f.trashed||f.id!==key||f.mimeType!=="application/json"||!Array.isArray(f.parents)||f.parents.length!==1||f.parents[0]!==root.id||typeof f.name!=="string"||!f.name.startsWith(filePrefix)||!f.name.endsWith(".json")||!validId(f.name.slice(filePrefix.length,-5)))throw Error("INTEGRITY_ERROR");return f}
- function putBlob(value){requireLock();if(typeof value!=="string"||byteSize(value)>2*1024*1024)throw Error("SIZE_LIMIT");const id=uuid();if(!validId(id))throw Error("INTEGRITY_ERROR");const f=drive.createJson(root.id,filePrefix+id+".json",value);if(!validId(f.id))throw Error("INTEGRITY_ERROR");checkFile(f,f.id);if(reuseCreatedMeta)createdMeta.set(f.id,f);return f.id}
- function getBlob(key){requireLock();if(!validId(key))throw Error("INTEGRITY_ERROR");// Only a freshly created file already verified under this lock can reuse metadata. Always read its actual bytes.
+ function putBlob(value){requireDriveRoot();if(typeof value!=="string"||byteSize(value)>2*1024*1024)throw Error("SIZE_LIMIT");const id=uuid();if(!validId(id))throw Error("INTEGRITY_ERROR");const f=drive.createJson(root.id,filePrefix+id+".json",value);if(!validId(f.id))throw Error("INTEGRITY_ERROR");checkFile(f,f.id);if(reuseCreatedMeta)createdMeta.set(f.id,f);return f.id}
+ function getBlob(key){requireDriveRoot();if(!validId(key))throw Error("INTEGRITY_ERROR");// Only a freshly created file already verified under this lock can reuse metadata. Always read its actual bytes.
  const f=checkFile(createdMeta.get(key)||drive.file(key),key);if(!Number.isSafeInteger(f.bytes)||f.bytes<0||f.bytes>2*1024*1024)throw Error("INTEGRITY_ERROR");const content=drive.readText(key);if(typeof content!=="string"||byteSize(content)!==f.bytes)throw Error("INTEGRITY_ERROR");return content}
  function parse(key){const raw=properties.get(key);if(raw===null)return null;if(typeof raw!=="string"||byteSize(raw)>8000)throw Error("INTEGRITY_ERROR");try{return JSON.parse(raw)}catch{throw Error("INTEGRITY_ERROR")}}
  function store(key,value){const text=JSON.stringify(value);if(byteSize(text)>8000)throw Error("SIZE_LIMIT");properties.set(key,text)}
@@ -1946,7 +1947,7 @@ function createDrivePort({properties,drive,lock,uuid,byteSize,ownerEmail,rootId,
  // A deterministic name binds the derivative to an immutable original.
  function derivedName(key){if(!/^[a-f0-9]{64}$/.test(key))throw Error("VALIDATION_ERROR");return filePrefix+"thumb-"+key+".json"}
  function readDerived(key){
-  requireLock();if(typeof drive.filesByName!=="function")throw Error("NOT_IMPLEMENTED");
+  requireDriveRoot();if(typeof drive.filesByName!=="function")throw Error("NOT_IMPLEMENTED");
   const name=derivedName(key),rows=drive.filesByName(root.id,name);
   if(!Array.isArray(rows)||rows.length>1)throw Error("INTEGRITY_ERROR");
   if(!rows.length)return null;const f=checkFile(rows[0],rows[0].id);
@@ -1954,13 +1955,13 @@ function createDrivePort({properties,drive,lock,uuid,byteSize,ownerEmail,rootId,
   const raw=drive.readText(f.id);if(typeof raw!=="string"||byteSize(raw)!==f.bytes)throw Error("INTEGRITY_ERROR");return raw;
  }
  function writeDerived(key,value){
-  requireLock();if(typeof value!=="string"||byteSize(value)>110000)throw Error("SIZE_LIMIT");
+  requireDriveRoot();if(typeof value!=="string"||byteSize(value)>110000)throw Error("SIZE_LIMIT");
   const old=readDerived(key);if(old!==null)return old;
   const name=derivedName(key),f=drive.createJson(root.id,name,value);checkFile(f,f.id);
   if(f.name!==name||readDerived(key)!==value)throw Error("INTEGRITY_ERROR");return value;
  }
  function inventory(limit=1000){
-  requireLock();if(!Number.isSafeInteger(limit)||limit<1||limit>2000||typeof drive.inventory!=="function")throw Error("NOT_IMPLEMENTED");return drive.inventory(root.id,limit);
+  requireDriveRoot();if(!Number.isSafeInteger(limit)||limit<1||limit>2000||typeof drive.inventory!=="function")throw Error("NOT_IMPLEMENTED");return drive.inventory(root.id,limit);
  }
  // Raw originals are immutable private Drive files; JSON contains references only.
  function validNamedOriginal(name,ext){return typeof name==="string"&&name.length<=180&&!/[\x00-\x1f\x7f\\/:*?"<>|]/.test(name)&&/__[a-f0-9]{12}\.[a-z0-9]{1,8}$/.test(name)&&name.endsWith("."+ext)}
@@ -1968,21 +1969,22 @@ function createDrivePort({properties,drive,lock,uuid,byteSize,ownerEmail,rootId,
   if(!privateOwned(f)||f.trashed||f.id!==key||!Array.isArray(f.parents)||f.parents.length!==1||f.parents[0]!==root.id||f.mimeType!==m.mime||f.bytes!==m.size||typeof f.name!=="string"||!f.name.endsWith("."+m.ext)||!(f.name.startsWith(filePrefix+"raw-")&&validId(f.name.slice((filePrefix+"raw-").length,-m.ext.length-1))||validNamedOriginal(f.name,m.ext)))throw Error("INTEGRITY_ERROR");
   return f
  }
+ function verifiedOriginalFile(ref,m){const f=originalFile(createdMeta.get(ref.key)||drive.file(ref.key),ref.key,m);if(reuseVerifiedOriginalMeta)createdMeta.set(ref.key,f);return f}
  function putOriginal(m,bytes){
-  requireLock();if(!m||!Number.isSafeInteger(m.size)||m.size<1||m.size>24*1024*1024||!(bytes instanceof Uint8Array)||bytes.length!==m.size||!/^[a-f0-9]{64}$/.test(m.sha256)||!/^[a-z0-9]{1,8}$/.test(m.ext)||typeof m.mime!=="string")throw Error("INTEGRITY_ERROR");
+  requireDriveRoot();if(!m||!Number.isSafeInteger(m.size)||m.size<1||m.size>24*1024*1024||!(bytes instanceof Uint8Array)||bytes.length!==m.size||!/^[a-f0-9]{64}$/.test(m.sha256)||!/^[a-z0-9]{1,8}$/.test(m.ext)||typeof m.mime!=="string")throw Error("INTEGRITY_ERROR");
   const name=filePrefix+"raw-"+uuid()+"."+m.ext,f=drive.createBinary(root.id,name,m.mime,bytes);
   if(!validId(f.id))throw Error("INTEGRITY_ERROR");originalFile(f,f.id,m);if(reuseCreatedMeta)createdMeta.set(f.id,f);
   return {key:f.id,bytes:m.size,sha256:m.sha256}
  }
  function getOriginal(ref,m){
-  requireLock();if(!ref||!validId(ref.key)||ref.bytes!==m.size||ref.sha256!==m.sha256)throw Error("INTEGRITY_ERROR");
-  originalFile(createdMeta.get(ref.key)||drive.file(ref.key),ref.key,m);
+  requireDriveRoot();if(!ref||!validId(ref.key)||ref.bytes!==m.size||ref.sha256!==m.sha256)throw Error("INTEGRITY_ERROR");
+  verifiedOriginalFile(ref,m);
   const bytes=drive.readBinary(ref.key);if(!(bytes instanceof Uint8Array)||bytes.length!==m.size)throw Error("INTEGRITY_ERROR");return bytes
  }
- function verifyOriginal(ref,m){requireLock();if(!ref||!validId(ref.key)||ref.bytes!==m.size||ref.sha256!==m.sha256)throw Error("INTEGRITY_ERROR");if(typeof drive.checksum!=="function")return false;originalFile(createdMeta.get(ref.key)||drive.file(ref.key),ref.key,m);const sum=drive.checksum(ref.key);if(sum===null)return false;if(sum!==m.sha256)throw Error("INTEGRITY_ERROR");return true}
+ function verifyOriginal(ref,m){requireDriveRoot();if(!ref||!validId(ref.key)||ref.bytes!==m.size||ref.sha256!==m.sha256)throw Error("INTEGRITY_ERROR");if(typeof drive.checksum!=="function")return false;verifiedOriginalFile(ref,m);const sum=drive.checksum(ref.key);if(sum===null)return false;if(sum!==m.sha256)throw Error("INTEGRITY_ERROR");return true}
  function getOriginalForDisplay(ref,m){if(!verifyOriginal(ref,m))return null;const bytes=drive.readBinary(ref.key);if(!(bytes instanceof Uint8Array)||bytes.length!==m.size)throw Error("INTEGRITY_ERROR");return bytes}
- function getOriginalThumbnail(ref,m){requireLock();if(!ref||!validId(ref.key)||ref.bytes!==m.size||ref.sha256!==m.sha256)throw Error("INTEGRITY_ERROR");originalFile(drive.file(ref.key),ref.key,m);if(typeof drive.readThumbnail!=="function")return null;return drive.readThumbnail(ref.key)}
- function renameOriginal(ref,m,name){requireLock();if(!ref||!validId(ref.key)||ref.bytes!==m.size||ref.sha256!==m.sha256||!validNamedOriginal(name,m.ext))throw Error("INTEGRITY_ERROR");const before=originalFile(drive.file(ref.key),ref.key,m);if(before.name===name)return false;if(typeof drive.renameBinary!=="function")throw Error("NOT_IMPLEMENTED");drive.renameBinary(ref.key,name);const after=originalFile(drive.file(ref.key),ref.key,m);if(after.name!==name)throw Error("WRITE_FAILED");return true}
+ function getOriginalThumbnail(ref,m){requireDriveRoot();if(!ref||!validId(ref.key)||ref.bytes!==m.size||ref.sha256!==m.sha256)throw Error("INTEGRITY_ERROR");originalFile(drive.file(ref.key),ref.key,m);if(typeof drive.readThumbnail!=="function")return null;return drive.readThumbnail(ref.key)}
+ function renameOriginal(ref,m,name){requireDriveRoot();if(!ref||!validId(ref.key)||ref.bytes!==m.size||ref.sha256!==m.sha256||!validNamedOriginal(name,m.ext))throw Error("INTEGRITY_ERROR");const before=reuseVerifiedOriginalMeta?verifiedOriginalFile(ref,m):originalFile(drive.file(ref.key),ref.key,m);if(before.name===name)return false;if(typeof drive.renameBinary!=="function")throw Error("NOT_IMPLEMENTED");drive.renameBinary(ref.key,name);createdMeta.delete(ref.key);if(!reuseVerifiedOriginalMeta){const after=originalFile(drive.file(ref.key),ref.key,m);if(after.name!==name)throw Error("WRITE_FAILED")}return true}
  if(nativeOriginals&&[drive.createBinary,drive.readBinary].some(f=>typeof f!=="function"))throw Error("INVALID_CONFIG");
  return {withLock,putBlob,getBlob,readHead,writeHead,readAuth,writeAuth,readStageHead,writeStageHead,readDerived,writeDerived,inventory,...(nativeOriginals?{putOriginal,getOriginal,getOriginalThumbnail,...(typeof drive.checksum==="function"?{verifyOriginal,getOriginalForDisplay}:{}),...(typeof drive.renameBinary==="function"?{renameOriginal}:{})}:{})};
 }
@@ -2439,7 +2441,7 @@ function nqEnv_(s,profile=null,codec=null){
  for(const [k,v] of [["NQU3_ENABLE","SYNTHETIC_ONLY"],["NQU3_ROOT_ID",s.root]]){const old=p.get(k);nqAssert_(old===null||old===v,"UNSAFE_ROOT");if(old===null)p.set(k,v)}
  if(codec?.checksum){d.drive.checksum=key=>timed("drive.checksum",()=>{let r;try{r=UrlFetchApp.fetch("https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(key)+"?fields=id,sha256Checksum",{method:"get",headers:{Authorization:"Bearer "+ScriptApp.getOAuthToken()},muteHttpExceptions:true})}catch{return null}if(r.getResponseCode()!==200)return null;let data;try{data=JSON.parse(r.getContentText())}catch{return null}if(data.id!==key)throw Error("INTEGRITY_ERROR");if(data.sha256Checksum==null)return null;if(!/^[a-f0-9]{64}$/.test(data.sha256Checksum))throw Error("INTEGRITY_ERROR");return data.sha256Checksum})}
  if(profile){for(const key of ["folder","file","filesByName","createJson","readText","createBinary","readBinary","renameBinary"]){const original=d.drive[key];d.drive[key]=(...args)=>timed("drive."+key,()=>original(...args))}for(const key of ["hashBytes","hash","byteSize","sessionHash"]){const original=d[key];d[key]=(...args)=>timed(key,()=>original(...args))}}
- const port=createDrivePort({...d,rootId:s.root,mode:"SYNTHETIC_ONLY",keyPrefix:"NQU3_",expectedRootName:name,filePrefix:"pnq-",nativeOriginals:true,fastGuard:true,reuseCreatedMeta:true});
+ const port=createDrivePort({...d,rootId:s.root,mode:"SYNTHETIC_ONLY",keyPrefix:"NQU3_",expectedRootName:name,filePrefix:"pnq-",nativeOriginals:true,fastGuard:true,reuseCreatedMeta:true,lazyDriveRoot:true,reuseVerifiedOriginalMeta:true});
  const metrics={get:0,batchGet:0,query:0,commit:0,readDocuments:0,writeDocuments:0,httpMs:0};
  const request=({method,url,body})=>{
   let kind=method==="get"?"get":url.endsWith(":batchGet")?"batchGet":url.endsWith(":runQuery")?"query":"commit";
@@ -2454,7 +2456,7 @@ function nqEnv_(s,profile=null,codec=null){
  const cfg={mode:"SYNTHETIC_ONLY",hash:d.hash,hashBytes:d.hashBytes,byteSize:d.byteSize,detectMedia:p03fDetectMedia_,backend:port,store,...(codec?{maxCommittedBytes:64*1024*1024}:{})},j=nyanzNativeJournal_.createNativeFirestoreJournal(cfg);
  const token=d.sessionHash("native-"+s.run),member=d.sessionHash("native-member-"+s.run);
  function auth(){const at=Math.floor(Date.now()/1000);port.withLock(()=>port.writeAuth({seq:0,challenges:[],members:[{userId:"fixture-admin",role:"admin",state:"active",displayName:"架空管理者"},{userId:"fixture-member",role:"member",state:"active",displayName:"架空利用者"}],sessions:[{tokenHash:d.sessionHash(token),userId:"fixture-admin",last:at,expires:at+28800},{tokenHash:d.sessionHash(member),userId:"fixture-member",last:at,expires:at+28800}]}))}
- function call(action,payload={},extra={},asMember=false){const server=createP03fServer_({...cfg,port,binaryTransfer:{encode:b=>timed("base64Encode",()=>npEncode_(b,codec?.base64??"array")),decode:s=>timed("base64Decode",()=>new Uint8Array(Utilities.base64Decode(s)))},deferMedia:true,cacheAuth:true,deltaViews:true,uuid:d.uuid,now:()=>Date.now(),journalFactory:opt=>nyanzNativeJournal_.createNativeFirestoreJournal({...opt,store}),authEnv:{hash:d.sessionHash,equal:(a,b)=>a===b,derive:()=>{throw Error("TEST_ONLY")},exchange:()=>{throw Error("TEST_ONLY")}}});const body=timed("requestJSON",()=>JSON.stringify({apiVersion:1,requestId:d.uuid(),action,auth:asMember?member:token,payload,...extra})),raw=server.handle(body);return timed("responseJSON",()=>JSON.parse(raw))}
+ function call(action,payload={},extra={},asMember=false){const server=createP03fServer_({...cfg,port,binaryTransfer:{encode:b=>timed("base64Encode",()=>npEncode_(b,codec?.base64??"array")),decode:s=>timed("base64Decode",()=>new Uint8Array(Utilities.base64Decode(s)))},deferMedia:true,cacheAuth:true,deltaViews:true,uuid:d.uuid,now:()=>Date.now(),journalFactory:opt=>nyanzNativeJournal_.createNativeFirestoreJournal({...opt,store}),authEnv:{sessionTouchInterval:60,hash:d.sessionHash,equal:(a,b)=>a===b,derive:()=>{throw Error("TEST_ONLY")},exchange:()=>{throw Error("TEST_ONLY")}}});const body=timed("requestJSON",()=>JSON.stringify({apiVersion:1,requestId:d.uuid(),action,auth:asMember?member:token,payload,...extra})),raw=server.handle(body);return timed("responseJSON",()=>JSON.parse(raw))}
  return {j,store,call,auth,metrics,hashBytes:d.hashBytes}
 }
 function nqFixture_(){let i=0;const s=nyanzCandidateData_({uuid:()=>"fixture-"+ ++i,now:()=>"2026-12-25T00:00:00Z"}).snapshot(),rows=s.domain.shards.visit,v=rows[0];for(let n=rows.length;n<NATIVE_QUICK_COUNT_;n++)rows.push({...JSON.parse(JSON.stringify(v)),id:"native-visit-"+n});return s}
@@ -2527,7 +2529,7 @@ function nmOne_(s,q,e){
 function tickNyanzNativeMedia(){const q=nmBase_(),lock=LockService.getUserLock();if(!lock.tryLock(1000))return {ok:false,code:"BUSY"};let s;try{s=nmRead_();nqAssert_(s&&s.run===q.run,"NOT_READY");if(s.error||s.phase==="done"){nqStop_(["tickNyanzNativeMedia"]);return nmReport_(s)}const e=nqEnv_(q);e.auth();const at=Date.now();while(s.phase!=="done"&&Date.now()-at<50000){nmOne_(s,q,e);nmSave_(s)}if(s.phase==="done")nqStop_(["tickNyanzNativeMedia"]);return nmReport_(s)}catch(e){nqStop_(["tickNyanzNativeMedia"]);if(!s)return {ok:false,code:"NOT_READY"};s.error=/^[A-Z0-9_]{1,80}$/.test(e?.message||"")?e.message:"MEDIA_RUNTIME_ERROR";nmSave_(s);return nmReport_(s)}finally{lock.releaseLock()}}
 
 /* Focused profiler: 1 and 5 MiB, one new note and its replacement. */
-const NATIVE_PROFILE_KEY_="NYANZ_NATIVE_MEDIA_PROFILE_V3";
+const NATIVE_PROFILE_KEY_="NYANZ_NATIVE_MEDIA_PROFILE_V4";
 function npRead_(){return JSON.parse(nqProps_().getProperty(NATIVE_PROFILE_KEY_)||"null")}
 function npSave_(s){const raw=JSON.stringify(s);nqAssert_(raw.length<8000,"STATE_LIMIT");nqProps_().setProperty(NATIVE_PROFILE_KEY_,raw)}
 function npReport_(s){const r=s?{ok:!s.error,complete:s.phase==="done",phase:s.phase,error:s.error??null,units:"ms",format:"[calls,ms]",sizes:s.sizes,codec:s.codec??null,calibration:s.calibration??null,results:s.results}: {ok:false,code:"INIT_FIRST"};console.log(JSON.stringify(r));return r}
@@ -2538,8 +2540,8 @@ function npStart_(sizes){const q=nmBase_(),lock=LockService.getUserLock();if(!lo
 function npOne_(s,q){
  const phase=s.phase;if(phase==="calibrate"){const a=npCalibrate_(Math.min(s.sizes[0],1048576));s.codec={...a.codec,checksum:true};s.calibration=a.timings;s.phase="upload1";return}const profile={},e=nqEnv_(q,profile,s.codec);e.auth();
  function measure(fn){for(const k of Object.keys(profile))delete profile[k];const before={...e.metrics},at=Date.now(),response=fn(),total=Date.now()-at;const counts=Object.fromEntries(Object.keys(before).map(k=>[k,e.metrics[k]-before[k]]));const sum=Object.values(profile).reduce((a,x)=>a+x[1],0);s.results[phase]={total,fsMs:counts.httpMs,reads:counts.readDocuments,writes:counts.writeDocuments,parts:Object.fromEntries(Object.entries(profile).map(([k,v])=>[k,v.slice()])),otherMs:Math.max(0,total-counts.httpMs-sum)};const gen=response.viewDelta?.generation??response.view?.generation;if(Number.isSafeInteger(gen))s.generation=gen;return nqOk_(response)}
- function upload(i){const bytes=nmPdf_(s.sizes[i]),sha256=e.hashBytes(bytes),base64=Utilities.base64Encode(Array.from(new Int8Array(bytes.buffer,bytes.byteOffset,bytes.byteLength))),id="np3-pdf-"+(i+1);const d=measure(()=>e.call("media.upload",{uploadId:id,name:id+".pdf",mime:"application/pdf",size:bytes.length,sha256,base64}));nqAssert_(d.size===bytes.length,"UPLOAD_SIZE");s["id"+(i+1)]=d.id;s["sha"+(i+1)]=sha256}
- function save(i){const op="np3-"+phase;let result;if(s.inFlight===op){const prior=e.call("operation.status",{operationId:op});if(prior.ok){nqAssert_(prior.data.result.ok,"REPLAY_FAILED");s.generation=prior.data.generation;s.results[phase]={recovered:true};result=prior.data.result.data??prior.data.result.item}else nqAssert_(prior.code==="NOT_FOUND",prior.code)}else{s.inFlight=op;npSave_(s)}
+ function upload(i){const bytes=nmPdf_(s.sizes[i]),sha256=e.hashBytes(bytes),base64=Utilities.base64Encode(Array.from(new Int8Array(bytes.buffer,bytes.byteOffset,bytes.byteLength))),id="np4-pdf-"+(i+1);const d=measure(()=>e.call("media.upload",{uploadId:id,name:id+".pdf",mime:"application/pdf",size:bytes.length,sha256,base64}));nqAssert_(d.size===bytes.length,"UPLOAD_SIZE");s["id"+(i+1)]=d.id;s["sha"+(i+1)]=sha256}
+ function save(i){const op="np4-"+phase;let result;if(s.inFlight===op){const prior=e.call("operation.status",{operationId:op});if(prior.ok){nqAssert_(prior.data.result.ok,"REPLAY_FAILED");s.generation=prior.data.generation;s.results[phase]={recovered:true};result=prior.data.result.data??prior.data.result.item}else nqAssert_(prior.code==="NOT_FOUND",prior.code)}else{s.inFlight=op;npSave_(s)}
  if(!result){const h=e.store.get("head");nqAssert_(h&&Number.isSafeInteger(h.value.generation),"NOT_READY");s.generation=h.value.generation;const fields={...nqNote_("架空速度内訳"),body:nmPacket_(s["id"+(i+1)])};const payload=i?{operationId:op,target:{type:"note",id:s.noteId},expectedRevision:s.noteRevision,fields}:{operationId:op,type:"note",fields};result=measure(()=>e.call(i?"record.update":"record.create",payload,{includeView:true,historyMode:"paged",deltaBase:s.generation,compactDelta:true}))}nqAssert_(result.attachments.some(x=>x.attachmentId===s["id"+(i+1)]),"ATTACHMENT_MISSING");s.noteId=result.id;s.noteRevision=result.revision;s.inFlight=null}
  function read(i){const d=measure(()=>e.call("media.readNative",{id:s["id"+(i+1)]},{},true));const bytes=new Uint8Array(Utilities.base64Decode(d.base64));nqAssert_(bytes.length===s.sizes[i]&&d.sha256===s["sha"+(i+1)]&&e.hashBytes(bytes)===d.sha256,"ORIGINAL_MISMATCH")}
  if(phase==="upload1"){upload(0);s.phase="save1"}else if(phase==="save1"){save(0);s.phase="read1"}else if(phase==="read1"){read(0);s.phase="upload5"}else if(phase==="upload5"){upload(1);s.phase="save5"}else if(phase==="save5"){save(1);s.phase="read5"}else if(phase==="read5"){read(1);s.phase="done"}else throw Error("INVALID_PHASE")
