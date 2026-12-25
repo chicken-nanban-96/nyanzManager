@@ -17,6 +17,22 @@ try{
   const z=await d.save("visit",fields,old);assert.equal(z.ok,true,z.code);assert.equal(attempts.length,3);assert.equal(new Set(attempts).size,1);assert.equal(d.get("visit",old.id).revision,old.revision+1);
   attempts=[];unknown=true;const u=await d.save("visit",fields,d.get("visit",old.id));assert.equal(u.code,"OUTCOME_UNKNOWN");assert.equal(attempts.length,1);assert.equal(d.state().phase,"unknown");
  });
+ await test("権限不足と認証失効を区別・有効なセッションを保持",async()=>{
+  const restricted=createConnectedData({client:member,uuid:randomUUID});
+  assert.equal((await restricted.refresh()).ok,true);
+  const denied=await restricted.backups.schedule("daily");
+  assert.equal(denied.code,"FORBIDDEN");assert.equal(restricted.state().phase,"ready");
+  assert.equal(restricted.list("cat").length,3);assert.equal((await restricted.refresh()).ok,true);
+  let revoked=false,unverified=false;
+  const d=createConnectedData({client:{call:async(action,p,options)=>{
+   if(action==="storage.auditStatus")return {ok:false,code:"FORBIDDEN"};
+   if(action==="session.me"&&(revoked||unverified))return {ok:false,code:revoked?"FORBIDDEN":"BUSY"};
+   return admin.call(action,p,options);
+  }},uuid:randomUUID});
+  assert.equal((await d.refresh()).ok,true);
+  unverified=true;assert.equal((await d.storageAudit()).code,"FORBIDDEN");assert.equal(d.state().phase,"ready");
+  revoked=true;assert.equal((await d.storageAudit()).code,"FORBIDDEN");assert.equal(d.state().phase,"disconnected");
+ });
  await test("別利用者HTTP認証と実接続データの読み出し",async()=>{assert.equal((await admin.call("session.me")).data.user.userId,"fixture-admin");assert.equal((await member.call("session.me")).data.user.userId,"fixture-member");const d=data();assert.equal((await d.refresh()).ok,true);assert.equal(d.list("cat").length,3)});
  await test("共有記録保存・別HTTP要求再取得・再送一件のみ",async()=>{const p={operationId:randomUUID(),type:"chartNumber",fields:{catId:"cat-a",hospitalId:"hospital-a",number:"0012"}},r=await member.call("record.create",p);assert.equal(r.ok,true,r.code);assert.equal((await admin.call("record.get",{target:{type:"chartNumber",id:r.data.id}})).data.item.number,"0012");assert.equal((await member.call("record.create",p)).data.id,r.data.id);assert.equal((await admin.call("record.list",{type:"chartNumber"})).data.items.length,1)});
  await test("接続アダプタの下書きは再起動後も本人限定",async()=>{const d=data();assert.equal((await d.refresh()).ok,true);assert.equal((await d.drafts.save("http-draft",0,{title:"架空"})).ok,true);const next=data();assert.equal((await next.refresh()).ok,true);assert.equal(next.drafts.items()[0].value.title,"架空");assert.equal((await member.call("draft.get",{id:"http-draft"})).code,"NOT_FOUND")});
