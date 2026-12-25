@@ -246,6 +246,44 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
  function readCurrent({metadataOnly=false}={}){return locked(()=>{const {mediaIndex,parts,segmentedParts,selectiveParts,manifestRef,mediaIndexSegments,mediaIndexDescriptor,...data}=load(metadataOnly);return ok(data)})}
  // Owner-only reorganization: same records, original refs and operation history; no logical edit.
  function repartition(){return locked(()=>{if(!selectiveReads)return no("DISABLED");const old=load(true);if(old.selectiveParts)return ok({generation:old.generation,changed:false});const z=publishIndex(old.snapshot,old.generation+1,old,old.mediaIndex);return z.ok?ok({generation:z.data.generation,changed:true}):z})}
+ // Bounded owner upgrade. Checkpoints are immutable, verified, and bound to the old HEAD.
+ function repartitionStep({getCheckpoint,setCheckpoint,clearCheckpoint,shouldYield=()=>false,maxWrites=3}={}){
+  return locked(()=>{
+   if(!selectiveReads||typeof getCheckpoint!=="function"||typeof setCheckpoint!=="function"||typeof clearCheckpoint!=="function"||!Number.isSafeInteger(maxWrites)||maxWrites<1||maxWrites>12)return no("DISABLED");
+   const {h,m}=manifestHead();if(m.schemaVersion===7){clearCheckpoint();return ok({generation:h.generation,changed:false,complete:true})}
+   const old=load(true),values={...selectiveValues(old.snapshot),mediaIndex:old.mediaIndex},keys=Object.keys(values);
+   const saved=getCheckpoint();let state=saved===null?null:JSON.parse(read(saved));
+   if(state===null||JSON.stringify(state.source)!==JSON.stringify(h))state={schema:1,source:h,keys,done:{},partial:null};
+   if(!exact(state,["schema","source","keys","done","partial"])||state.schema!==1||JSON.stringify(state.keys)!==JSON.stringify(keys)||!plain(state.done))throw Error("INTEGRITY_ERROR");
+   const completed=Object.keys(state.done);if(completed.length>keys.length||completed.some((k,i)=>k!==keys[i]))throw Error("INTEGRITY_ERROR");
+   const persist=()=>setCheckpoint(put(state));let writes=0;
+   // Each completed part is built from the same immutable, fully validated source.
+   // The stage stores refs only; every data piece is checked by put/read before checkpointing.
+   while(Object.keys(state.done).length<keys.length&&writes<maxWrites&&!shouldYield()){
+    const key=keys[Object.keys(state.done).length],raw=JSON.stringify(values[key]),sha256=hash(raw);
+    if(!raw.length||raw.length>segmentUnitLimit)throw Error("SIZE_LIMIT");
+    let part=state.partial;
+    if(part===null)part={key,units:raw.length,sha256,at:0,segments:[]};
+    if(!exact(part,["key","units","sha256","at","segments"])||part.key!==key||part.units!==raw.length||part.sha256!==sha256||!gen(part.at)||part.at>raw.length||!Array.isArray(part.segments))throw Error("INTEGRITY_ERROR");
+    if(part.at<raw.length){
+     let size=Math.min(segmentSize,raw.length-part.at),piece;
+     for(;;){piece={offset:part.at,text:raw.slice(part.at,part.at+size)};if(byteSize(JSON.stringify(piece))<=maxBytes)break;if(size<=1)throw Error("SIZE_LIMIT");size=Math.floor(size/2)}
+     part.segments.push(put(piece));part.at+=size;writes++;
+    }
+    if(part.at===raw.length){state.done[key]={units:part.units,sha256:part.sha256,segments:part.segments};state.partial=null}else state.partial=part;
+    persist();
+   }
+   const progress=Object.keys(state.done).length,total=keys.length;
+   if(progress<total||shouldYield())return ok({generation:h.generation,changed:false,complete:false,progress,total,part:keys[progress]??"final",unitsDone:state.partial?.at??0,unitsTotal:state.partial?.units??0});
+   // All refs were read-back verified when created. Recheck the immutable descriptors against source hashes.
+   for(const k of keys){const raw=JSON.stringify(values[k]),v=state.done[k];if(!exact(v,["units","sha256","segments"])||v.units!==raw.length||v.sha256!==hash(raw)||!Array.isArray(v.segments)||!v.segments.length)throw Error("INTEGRITY_ERROR");for(const r of v.segments)checkRef(r)}
+   const parts={...state.done},mediaIndex=parts.mediaIndex;delete parts.mediaIndex;
+   const manifest=put({schemaVersion:7,generation:h.generation+1,parts,mediaIndex,chunkBytes}),next={generation:h.generation+1,manifest};
+   try{backend.writeHead(next)}catch{if(JSON.stringify(backend.readHead())!==JSON.stringify(next))return no("OUTCOME_UNKNOWN")}
+   if(JSON.stringify(backend.readHead())!==JSON.stringify(next))return no("OUTCOME_UNKNOWN");
+   clearCheckpoint();return ok({generation:next.generation,changed:true,complete:true,progress:total,total});
+  })
+ }
  function readGeneration(){return locked(()=>ok(manifestHead().h.generation))}
  function readViewCurrent(){return locked(()=>{const {h,m}=manifestHead();if(m.schemaVersion!==7){const x=load(true);return ok({generation:x.generation,snapshot:x.snapshot,media:x.media})}const s={schemaVersion:2,mode:"SYNTHETIC_ONLY"};for(const k of Object.keys(groups))s[k]=selectBase(m,k,false);s.notifications=readSegments(m.parts.notifications);if(m.parts.drafts)s.drafts=readSegments(m.parts.drafts);return ok({generation:h.generation,snapshot:s,media:indexedMedia(m).map(mediaMetadata)})})}
  function readMediaCurrent(actor){return locked(()=>{if(!actors.includes(actor))return no("FORBIDDEN");const {h,m}=manifestHead();if(m.schemaVersion!==7)return no("NOT_IMPLEMENTED");const index=indexedMedia(m),access=readSegments(m.parts.access),ids=new Set(index.map(r=>r.id));if(!exact(access,actors)||actors.some(a=>!Array.isArray(access[a])||new Set(access[a]).size!==access[a].length||access[a].some(id=>!ids.has(id))))throw Error("INTEGRITY_ERROR");const allowed=new Set(access[actor]);return ok({generation:h.generation,media:index.filter(r=>allowed.has(r.id)).map(mediaMetadata)})})}
@@ -270,6 +308,6 @@ function createSnapshotJournal({backend,hash,hashBytes,byteSize,mode,resolveMedi
  })}
  // Called only with trusted model-generated state, not a client-supplied snapshot.
  function commit(s,expectedGeneration,lookup=resolveMedia){return locked(()=>{const old=load(deferMedia);if(!gen(expectedGeneration)||old.generation!==expectedGeneration)return no("STALE_GENERATION");if(old.snapshot.drafts&&!s.drafts)s={...s,drafts:old.snapshot.drafts};if(s.drafts&&s.drafts.generation<(old.snapshot.drafts||emptyDrafts()).generation)return no("STALE_GENERATION");for(const k of kinds)if(s[k].generation<old.snapshot[k].generation)return no("STALE_GENERATION");if(JSON.stringify(s)===JSON.stringify(old.snapshot))return ok({generation:old.generation});return publish(s,old.generation+1,old,lookup)})}
- return {initialize,initializeStep,readCurrent,repartition,readGeneration,readViewCurrent,readMediaCurrent,referenceInventory,readOriginal,readOriginalRange,readOriginalThumbnail,renameOriginals,commit,mediaLimits:Object.freeze({maxFile,maxCommittedBytes:maxTotal,maxCommittedCount:maxCount,fullReadLimit,...(native?{nativeOriginals:true}:{})})};
+ return {initialize,initializeStep,readCurrent,repartition,repartitionStep,readGeneration,readViewCurrent,readMediaCurrent,referenceInventory,readOriginal,readOriginalRange,readOriginalThumbnail,renameOriginals,commit,mediaLimits:Object.freeze({maxFile,maxCommittedBytes:maxTotal,maxCommittedCount:maxCount,fullReadLimit,...(native?{nativeOriginals:true}:{})})};
 }
 export {validateSnapshot,createSnapshotJournal,originalNamePlan};

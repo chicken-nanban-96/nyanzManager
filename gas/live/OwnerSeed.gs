@@ -82,10 +82,20 @@ function disableNyanzLive(){return disableP03g()}
    const port=createDrivePort({...d,fastGuard:true,reuseCreatedMeta:true}),cache=new Map();let units=0;
    const backend={...port,withLock(fn){return port.withLock(()=>{if(p.get("P03L_HTTP_ENABLE")!=="0"||p.get("P03L_INIT")!=="COMPLETE"||p.get("P03L_NATIVE_SEED_COMPLETE")!=="YES"||!port.readAuth())throw Error("DISABLED");try{return fn()}finally{cache.clear();units=0}})},getBlob(k){if(cache.has(k))return cache.get(k);const v=port.getBlob(k);if(typeof v==="string"&&units+v.length<=8*1024*1024){cache.set(k,v);units+=v.length}return v}};
    const j=createP03gJournal_({mode:"LIVE_PRIVATE",backend,hash:d.hash,hashBytes:d.hashBytes,byteSize:d.byteSize,detectMedia:p03gDetectMedia_,compact:true,reuseParts:true,deferMedia:true,selectiveReads:true,...p03gCapacityProfile_(p)});
-   const z=j.repartition();return z.ok?{ok:true,code:z.data.changed?"STORAGE_OPTIMIZED":"ALREADY_OPTIMIZED",data:z.data}:z;
+   const key="P03L_OPTIMIZE_CHECKPOINT",started=d.nowMs();
+   const z=j.repartitionStep({getCheckpoint:()=>{const v=p.get(key);return v===null?null:JSON.parse(v)},setCheckpoint:r=>p.set(key,JSON.stringify(r)),clearCheckpoint:()=>{if(p.get(key)!==null)p.remove(key)},shouldYield:()=>d.nowMs()-started>=90000,maxWrites:3});
+   return z.ok?{ok:true,code:z.data.complete?(z.data.changed?"STORAGE_OPTIMIZED":"ALREADY_OPTIMIZED"):"OPTIMIZATION_PROGRESS",data:z.data}:z;
   }catch(e){return no(e?.message==="BUSY"?"BUSY":"MAINTENANCE")}
  }
  function optimizeNyanzLiveStorage(){const z=liveOptimizeStorage_(p03gLiveDeps_());console.log(JSON.stringify(z));return z}
+ function stopNyanzLiveStorageOptimization(){for(const t of ScriptApp.getProjectTriggers())if(t.getHandlerFunction()==="tickNyanzLiveStorageOptimization")ScriptApp.deleteTrigger(t)}
+ function startNyanzLiveStorageOptimization(){const d=p03gLiveDeps_();if(d.properties.get("P03L_HTTP_ENABLE")!=="0")return {ok:false,code:"HTTP_MUST_BE_DISABLED"};stopNyanzLiveStorageOptimization();ScriptApp.newTrigger("tickNyanzLiveStorageOptimization").timeBased().everyMinutes(1).create();const r={ok:true,code:"OPTIMIZATION_SCHEDULED"};console.log(JSON.stringify(r));return r}
+ function tickNyanzLiveStorageOptimization(){
+  const z=optimizeNyanzLiveStorage();
+  if(z.ok&&z.data.complete){const enabled=enableNyanzLive();console.log(JSON.stringify(enabled));if(enabled.ok)stopNyanzLiveStorageOptimization()}
+  else if(!z.ok&&!["BUSY","OUTCOME_UNKNOWN"].includes(z.code))stopNyanzLiveStorageOptimization();
+  return z;
+ }
 
 function liveInviteMember_(d){
  const p=d.properties,email=(p.get("P03L_MEMBER_EMAIL")||"").trim().toLowerCase();

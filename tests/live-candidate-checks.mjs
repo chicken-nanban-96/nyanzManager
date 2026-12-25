@@ -63,10 +63,14 @@ d.drive.filesByName=(id,name)=>[...files.values()].filter(x=>x.meta.parents.incl
  props.set("P03L_HTTP_ENABLE","LIVE_PRIVATE");
  assert.equal(optimize(d).code,"HTTP_MUST_BE_DISABLED");assert.equal(props.get("P03L_HEAD"),beforeOptimize);
  props.set("P03L_HTTP_ENABLE","0");
- headFault=true;assert.equal(optimize(d).code,"OUTCOME_UNKNOWN");assert.equal(props.get("P03L_HEAD"),beforeOptimize);
- const optimized=optimize(d);assert.equal(optimized.code,"STORAGE_OPTIMIZED");assert.equal(optimized.data.generation,JSON.parse(beforeOptimize).generation+1);
- const optimizedHead=props.get("P03L_HEAD");assert.equal(optimize(d).code,"ALREADY_OPTIMIZED");assert.equal(props.get("P03L_HEAD"),optimizedHead);
- console.log("Explicit storage optimization: disabled guard, ambiguous failed HEAD, successful conversion, idempotence passed.");
+ let progress=optimize(d);assert.equal(progress.code,"OPTIMIZATION_PROGRESS");assert.ok(props.has("P03L_OPTIMIZE_CHECKPOINT"));assert.equal(props.get("P03L_HEAD"),beforeOptimize);
+ const checkpoint=props.get("P03L_OPTIMIZE_CHECKPOINT");progress=optimize(d);assert.equal(progress.code,"OPTIMIZATION_PROGRESS");assert.notEqual(props.get("P03L_OPTIMIZE_CHECKPOINT"),checkpoint);assert.equal(props.get("P03L_HEAD"),beforeOptimize);
+ headFault=true;let optimized=progress;
+ for(let i=0;i<100&&optimized.code==="OPTIMIZATION_PROGRESS";i++){optimized=optimize(d);assert.equal(props.get("P03L_HEAD"),beforeOptimize)}
+ assert.equal(optimized.code,"OUTCOME_UNKNOWN");assert.ok(props.has("P03L_OPTIMIZE_CHECKPOINT"));assert.equal(props.get("P03L_HEAD"),beforeOptimize);
+ optimized=optimize(d);assert.equal(optimized.code,"STORAGE_OPTIMIZED");assert.equal(optimized.data.generation,JSON.parse(beforeOptimize).generation+1);
+ assert.equal(props.has("P03L_OPTIMIZE_CHECKPOINT"),false);const optimizedHead=props.get("P03L_HEAD");assert.equal(optimize(d).code,"ALREADY_OPTIMIZED");assert.equal(props.get("P03L_HEAD"),optimizedHead);
+ console.log("Resumable storage optimization: disabled guard, bounded progress, failed HEAD recovery, successful conversion, idempotence passed.");
 
 props.set("P03L_HTTP_ENABLE","LIVE_PRIVATE");
 const call=(action,payload={},auth)=>JSON.parse(request(d,{postData:{type:"text/plain",contents:JSON.stringify({apiVersion:1,requestId:randomUUID(),action,payload,...(auth?{auth}:{})})}}));

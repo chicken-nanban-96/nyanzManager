@@ -20,3 +20,6 @@
 
 ### 運用中の保存形式最適化（schema7）
 既存LIVEでは `disableNyanzLive` → 同じプロジェクトのコード.gsを全置換 → 同じデプロイの新バージョンへ更新 → `optimizeNyanzLiveStorage` をエディタから実行 → `STORAGE_OPTIMIZED` または `ALREADY_OPTIMIZED` を確認 → `enableNyanzLive`。初期化・移行元再読込・プロパティ編集は不要。旧記録・原本・履歴は削除しない。BUSYなら再実行、その他エラー時はHTTPを停止したまま結果確認。schema7確定後は旧GASへ直接戻さないこと。
+
+### 大規模データの最適化再開
+一括 optimize がタイムアウトした場合、最新コードに更新し同じデプロイを更新してから `startNyanzLiveStorageOptimization` を1回実行。HTTP停止状態を維持。1分間隔の専用トリガーが最大3断片ずつ処理し、非公開チェックポイントから再開する。最後に新HEADを確定、HTTPを再有効化してトリガー停止。古いHEADのまま途中で失敗しても原本・記録を保持する。最終確認前に手動でHTTP再開しない。`optimizeNyanzLiveStorage` は1回分の手動ステップ。タイムアウトした以前の実行が終了したことを実行一覧で確認してから開始。
