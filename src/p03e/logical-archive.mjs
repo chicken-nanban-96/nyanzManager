@@ -5,9 +5,9 @@ const plain=x=>!!x&&typeof x==="object"&&!Array.isArray(x),id=x=>typeof x==="str
 const fail=code=>{throw Error(code)},assert=(x,code="INTEGRITY_ERROR")=>{if(!x)fail(code)},ok=data=>({ok:true,data}),no=code=>({ok:false,code});
 const metaKeys=["id","name","mime","ext","size","sha256"],clean=m=>Object.fromEntries(metaKeys.map(k=>[k,m[k]]));
 const groups=["domain","medical","notes","notifications","drafts"],safeMax=16*1024*1024;
-function createLogicalArchive({archive,sourceId,archiveId,hash,hashBytes,byteSize,now=()=>new Date().toISOString(),withRunLock=fn=>fn()}){
+function createLogicalArchive({archive,sourceId,archiveId,hash,hashBytes,byteSize,now=()=>new Date().toISOString(),withRunLock=fn=>fn(),onError=()=>{}}){
  assert(id(sourceId)&&id(archiveId)&&sourceId!==archiveId&&archive&&[archive.readText,archive.putText,archive.readBinary,archive.putBinary,hash,hashBytes,byteSize,withRunLock,now].every(f=>typeof f==="function"),"INVALID_CONFIG");
- const guard=fn=>{try{return withRunLock(fn)}catch(e){return no(/^[A-Z_]{3,50}$/.test(e.message||"")?e.message:"MAINTENANCE")}};
+ const guard=fn=>{try{return withRunLock(fn)}catch(e){onError(e);return no(/^[A-Z_]{3,50}$/.test(e.message||"")?e.message:"MAINTENANCE")}};
  const name=(run,part)=>{assert(id(run));return "nyanz-"+run+"-"+part+".json"};
  const bin=m=>"original-"+m.sha256+"."+m.ext;
  function verifyMeta(m){assert(plain(m)&&Object.keys(m).length===6&&metaKeys.every(k=>Object.hasOwn(m,k))&&id(m.id)&&m.id.startsWith("local-")&&typeof m.name==="string"&&m.name.length>0&&m.name.length<=180&&!/[\x00-\x1f\x7f\\/:*?"<>|]/.test(m.name)&&typeof m.mime==="string"&&/^[a-z0-9]{1,8}$/.test(m.ext)&&int(m.size)&&m.size>0&&m.size<=24*1024*1024&&digest(m.sha256))}
