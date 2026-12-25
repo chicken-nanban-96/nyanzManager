@@ -971,6 +971,7 @@ function attachmentInventory(records=data.allRecords(),lookup=id=>activeMedia.ge
  return [...files.values()].map(f=>({...f,kind:f.mime?.startsWith("image/")?"image":f.mime==="application/pdf"?"pdf":f.mime?.startsWith("video/")?"video":f.mime?"other":"unknown",trashOnly:f.refs.every(r=>r.deleted)}));
 }
 function thumbnailWarmupPanel(){
+ if(!connected)return "";
  const s=backupSummary?.actor===data.actor?backupSummary.value?.thumbnailWarmup:null;
  return section("サムネイル",btn("生成・確認状況を取得","thumbnailStatus")+(s?'<p>対象 '+E(s.total)+' 件 · 確認 '+E(s.checked)+' 件</p><p>プレビューあり '+E(s.cached+s.native)+' 件 ／ 未生成・取得不可 '+E(s.unavailable)+' 件</p>'+(s.total>0?'<progress aria-label="サムネイル確認件数" value="'+E(s.checked)+'" max="'+E(s.total)+'"></progress>':"")+'<p class="muted">確認日時 '+E(recordedAt(s.at))+(s.current?"":"（確認時の世代）")+'。原本の変更・削除は行いません。</p>':'<p class="muted">所有者の一括確認結果があれば表示します。</p>')+'<p class="muted">未生成の資料も原本は保持されています。画像・PDF・動画のうちDriveがプレビューを提供するものを確認します。</p>');
 }
