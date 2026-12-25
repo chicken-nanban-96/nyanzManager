@@ -230,3 +230,10 @@ button[aria-pressed=true]>.selection-indicator::after,.regular-options input:che
 .tag-wrap .tag-check span{min-width:0;overflow-wrap:anywhere}
 .tag-wrap button{flex:0 1 auto;max-width:100%;white-space:normal;overflow-wrap:anywhere}
 .record-tag-links button[data-action=searchTag]{min-height:30px;padding:4px 8px;font-size:.82em;line-height:1.3;border-radius:7px}
+
+
+/* Exclusive selections: circular ring with a centered dot.
+   Independent toggles retain the square/check mark; both fit the compact chips. */
+.selection-indicator.selection-radio{border-radius:50%;border-color:var(--accent);background:var(--card);color:var(--accent)}
+.selection-indicator.selection-radio::after{width:.42em;height:.42em;border:0;border-radius:50%;background:currentColor;transform:none}
+button[aria-pressed=true]>.selection-indicator.selection-radio,.regular-options input:checked+span>.selection-indicator.selection-radio{background:var(--card);color:var(--accent)}

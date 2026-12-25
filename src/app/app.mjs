@@ -25,7 +25,11 @@ let state={route:"home",filter:[],q:"",month:today().slice(0,7),day:"",folder:"a
 // A non-interactive, screen-reader-hidden indicator distinguishes selection
 // controls from action buttons even when the selection is off.
 const selectionIndicator='<i class="selection-indicator" aria-hidden="true"></i>';
-const btn=(label,action,value="",cls="",pressed=null)=>'<button type="button" class="'+E(cls)+'" data-action="'+E(action)+'" data-value="'+E(value)+'"'+(pressed===null?"":' aria-pressed="'+pressed+'"')+'>'+(pressed===null?"":selectionIndicator)+E(label)+'</button>';
+// These choices are mutually exclusive. Other pressed buttons are independent
+// toggles/multi-select filters. Keep the existing interaction and ARIA states.
+const radioIndicator='<i class="selection-indicator selection-radio" aria-hidden="true"></i>';
+const radioActions=new Set(["noteSort","medicineSort","listSort","appointmentMode","concernMode","tagMode","format","medicineFormat","mediaSize","calendarMode","calendarRange","calendarSpan","unread","attachmentKind","attachmentSort","backupSchedule"]);
+const btn=(label,action,value="",cls="",pressed=null)=>'<button type="button" class="'+E(cls)+'" data-action="'+E(action)+'" data-value="'+E(value)+'"'+(pressed===null?"":' aria-pressed="'+pressed+'"')+'>'+(pressed===null?"":radioActions.has(action)?radioIndicator:selectionIndicator)+E(label)+'</button>';
 const goBtn=(route,label=names[route])=>btn(label,"go",route);
 const section=(title,body,right="")=>'<section class="section'+(title==="記録の管理"?' record-management':'')+'"><div class="section-head"><h2>'+E(title)+'</h2>'+right+'</div>'+body+'</section>';
 const empty=(s="該当する記録はありません")=>'<p class="empty">'+E(s)+'</p>';
@@ -510,7 +514,7 @@ const field=(l,n,v="",type="text",req=false)=>'<label>'+E(l)+'<input name="'+E(n
 const area=(l,n,v="")=>'<label>'+E(l)+'<textarea name="'+E(n)+'" rows="4">'+E(v)+'</textarea></label>';
 const select=(l,n,opts,v="")=>'<label>'+E(l)+'<select name="'+E(n)+'">'+opts.map(([k,t])=>'<option value="'+E(k)+'"'+(k===v?" selected":"")+'>'+E(t)+'</option>').join("")+'</select></label>';
 const regularChoices=["爪切り","肛門腺絞り","耳掃除","歯磨き"];
-const regularControls=(id,value)=>'<div class="regular-check"><span class="muted">レギュラーチェック（任意）</span><div class="regular-options" role="group" aria-label="レギュラーチェック">'+regularChoices.map(v=>'<label><input type="checkbox" name="regular-'+E(id)+'" value="'+E(v)+'" data-regular'+(v===value?' checked':'')+'><span>'+selectionIndicator+E(v)+'</span></label>').join("")+'</div></div>';
+const regularControls=(id,value)=>'<div class="regular-check"><span class="muted">レギュラーチェック（任意）</span><div class="regular-options" role="group" aria-label="レギュラーチェック">'+regularChoices.map(v=>'<label><input type="checkbox" name="regular-'+E(id)+'" value="'+E(v)+'" data-regular'+(v===value?' checked':'')+'><span>'+radioIndicator+E(v)+'</span></label>').join("")+'</div></div>';
 // Persist the explicit per-cat injection flag as a dedicated rich memo paragraph.
  // This uses the existing authenticated save schema, without a GAS migration.
 const solensiaMarker="【ソレンシア実施】";
