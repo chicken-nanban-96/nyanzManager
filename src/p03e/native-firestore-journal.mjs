@@ -116,6 +116,71 @@ function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSiz
  }
  function commit(s,expected,lookup=()=>null){return locked(()=>{let x=full();if(!x.records){memo=null;x=full()}if(x.generation!==expected)return no("STALE_GENERATION");if(x.snapshot.drafts&&!s.drafts)s={...s,drafts:x.snapshot.drafts};if(same(s,x.snapshot))return ok({generation:expected});for(const k of [...groups,"notifications"])assert(s[k].generation>=x.snapshot[k].generation,"STALE_GENERATION");if(s.drafts)assert(s.drafts.generation>=(x.snapshot.drafts?.generation??0),"STALE_GENERATION");return write(s,collect(s,x.media,lookup),x,expected+1)})}
  function initialize(s,lookup=()=>null){return locked(()=>{if(head()||store.get("restore"))return no("ALREADY_INITIALIZED");return write(s,collect(s,[],lookup),null,0)})}
+ // Bounded ordinary saves: no historical or unrelated record query. The
+ // same business model validates a mini snapshot of just the required rows.
+ // All cases not proven independent fall back BEFORE any write.
+ function tryRecordWrite({actor,req,deltaBase=null,prepare}){
+  return locked(()=>{
+   if(!actors.includes(actor)||!plain(req)||!["visit","examination","note"].includes(req.type)||typeof prepare!=="function"||!id(req.operationId)||!plain(req.payload)||Object.hasOwn(req.payload,"importSource")||Object.hasOwn(req.payload,"importPeriod"))return no("NOT_IMPLEMENTED");
+   const t=req.type,p=req.payload,create=req.id===null,g=t==="visit"?"domain":t==="examination"?"medical":"notes",other=actors.find(a=>a!==actor);
+   if(!create&&!id(req.id))return no("NOT_IMPLEMENTED");
+   const deps=[],add=(type,key)=>{if(key!==null&&id(key))deps.push(recordId(type,key));else if(key!==null)throw Error("INVALID_REFERENCE")};
+   if(t==="visit"){if(!Array.isArray(p.cats)||!p.cats.length||p.cats.length>20)return no("NOT_IMPLEMENTED");for(const c of p.cats)add("cat",c?.catId);add("hospital",p.hospitalId)}
+   if(t==="examination"){add("cat",p.catId);add("hospital",p.hospitalId);add("examinationType",p.examinationTypeId)}
+   if(t==="note"){if(!Array.isArray(p.scope?.catIds)||!Array.isArray(p.tagIds)||p.tagIds.length>70)return no("NOT_IMPLEMENTED");for(const k of p.scope.catIds)add("cat",k);for(const k of p.tagIds)add("tag",k);add("hospital",p.hospitalId);add("folder",p.folderId)}
+   const rKey=create?null:recordId(t,req.id),opKeys=groups.map(k=>opId(k,req.operationId)),payloadMedia=[...mediaRefs(p)];
+   if(create&&payloadMedia.length)return no("NOT_IMPLEMENTED");
+   const keys=[...new Set(["head",...opKeys,...(rKey?[rKey]:[]),...deps,...actors.flatMap(a=>["s-"+a,"ns-"+a]),...payloadMedia.map(mediaId)])];if(keys.length>100)return no("NOT_IMPLEMENTED");
+   const found=store.getMany(keys),map=new Map(keys.map((key,i)=>[key,found[i]])),h=map.get("head");
+   assert(validHead(h));if(h.value.format!=="native-v2"||deltaBase!==null&&deltaBase!==h.value.generation)return no("NOT_IMPLEMENTED");
+   const shape=h.value.shape,signature=JSON.stringify(g==="domain"?{actor,req}:{actor,request:req}),prior=opKeys.map(k=>map.get(k)).filter(Boolean);
+   assert(prior.length<=1);
+   if(prior.length){const d=prior[0],entry=d.value.value;if(d.id!==opId(g,req.operationId)||entry.signature!==signature)return no("OPERATION_MISMATCH");if(!entry.result?.ok)return no("NOT_IMPLEMENTED");return ok({entry:copy(entry),delta:{baseGeneration:h.value.generation,generation:h.value.generation,actor,shared:{}}})}
+   const current=rKey?map.get(rKey):null,old=current?.value.value??null;
+   if(!create&&!old)return no("NOT_FOUND");
+   if(old&&(current.value.kind!=="record"||current.value.type!==t||old.id!==req.id||old.type!==t))throw Error("INTEGRITY_ERROR");
+   if(old?.deletedAt)return no("NOT_FOUND");if(old&&old.revision!==req.revision)return no("NOT_IMPLEMENTED");
+   const oldRefs=[...mediaRefs(old)].sort();if(payloadMedia.some(k=>!oldRefs.includes(k)))return no("NOT_IMPLEMENTED");
+   const missing=oldRefs.map(mediaId).filter(k=>!map.has(k));if(missing.length>100)return no("NOT_IMPLEMENTED");if(missing.length){const docs=store.getMany(missing);missing.forEach((k,i)=>map.set(k,docs[i]))}
+   const media=new Map();for(const k of oldRefs){const d=map.get(mediaId(k));assert(d?.value.kind==="media"&&d.value.value.id===k&&d.value.access.includes(actor));checkRaw(d.value.value);media.set(k,clean(d.value.value))}
+   const lookups=["notify:"+other+":other_update:"+req.operationId];if(old&&t!=="note")lookups.push("rel:"+old.id);
+   const indexed=store.query({lookups}),dedup=indexed.filter(d=>d.value.kind==="notification");assert(dedup.length<=1&&dedup.every(d=>d.value.actor===other&&d.value.value.dedupeKey==="other_update:"+req.operationId));
+   if(indexed.some(d=>d.value.kind==="record"&&d.value.type==="relation"&&!d.value.value.deletedAt))return no("NOT_IMPLEMENTED");
+   if(indexed.some(d=>d.value.kind!=="notification"&&!(d.value.kind==="record"&&d.value.type==="relation")))throw Error("INTEGRITY_ERROR");
+   const records=[...(current?[current]:[]),...new Set(deps)].map(x=>typeof x==="string"?map.get(x):x).filter(Boolean),uniqueRecords=[...new Map(records.map(d=>[d.id,d])).values()];
+   for(const d of uniqueRecords)assert(d.value.kind==="record"&&d.id===recordId(d.value.type,d.value.value.id)&&d.value.value.type===d.value.type&&groups.includes(d.value.group));
+   const select=(ks,v)=>Object.fromEntries(ks.map(k=>{assert(Object.hasOwn(v,k));return [k,v[k]]}));
+   const settings={},notificationSettings={};for(const a of actors){const d=map.get("s-"+a),n=map.get("ns-"+a);assert(d?.value.kind==="setting"&&d.value.actor===a&&n?.value.kind==="aux"&&n.value.slot==="notification-setting"&&n.value.actor===a);settings[a]=d.value.value;notificationSettings[a]=n.value.value}
+   const mini={schemaVersion:shape.schemaVersion,mode:shape.mode};
+   for(const k of groups){const sh=shape.groups[k],rows=Object.fromEntries(sh.types.map(type=>[type,uniqueRecords.filter(d=>d.value.group===k&&d.value.type===type).map(d=>copy(d.value.value))]));const v={generation:sh.generation,[rowKey(k)]:rows,history:[],conflicts:[],[opKey(k)]:{},...(k==="notes"?{settings:copy(settings)}:{})};mini[k]=select(sh.keys,v)}
+   const ns=shape.notification;mini.notifications=select(ns.keys,{generation:ns.generation,sequence:ns.sequence,settings:copy(notificationSettings),inbox:Object.fromEntries(ns.inbox.map(a=>[a,a===other?dedup.map(d=>copy(d.value.value)):[]]))});
+   const prepared=prepare(copy(mini),key=>media.get(key)??null,h.value.recordCounts);if(!prepared?.ok)return no("NOT_IMPLEMENTED");
+   const next=prepared.snapshot,entry=prepared.entry,item=entry?.result?.item??entry?.result?.data;
+   if(!entry?.result?.ok||entry.signature!==signature||!item||!id(item.id)||item.type!==t||item.id!==(old?.id??item.id)||item.revision!==(old?.revision??0)+1||!same([...mediaRefs(item)].sort(),oldRefs))return no("NOT_IMPLEMENTED");
+   if(create){const allTypes=groups.flatMap(k=>shape.groups[k].types);if(store.getMany(allTypes.map(type=>recordId(type,item.id))).some(Boolean))return no("NOT_IMPLEMENTED")}
+   for(const k of groups){const a=mini[k],b=next[k];if(k!==g){if(!same(a,b))return no("NOT_IMPLEMENTED");continue}
+    if(b.generation!==a.generation+1||!same(b.conflicts,a.conflicts)||!same(b[opKey(k)],{[req.operationId]:entry})||!same(b[rowKey(k)][t],[item]))return no("NOT_IMPLEMENTED");
+    for(const type of shape.groups[k].types)if(type!==t&&!same(a[rowKey(k)][type],b[rowKey(k)][type]))return no("NOT_IMPLEMENTED");if(k==="notes"&&!same(a.settings,b.settings))return no("NOT_IMPLEMENTED");
+   }
+   const history=next[g].history;if(history.length!==(create&&t==="visit"?0:1))return no("NOT_IMPLEMENTED");
+   if(history.length){const event=history[0];if(event.type!==t||event.recordId!==item.id||event.actor!==actor||!same(event.before,old)||!same(event.after,item))return no("NOT_IMPLEMENTED")}
+   const beforeN=mini.notifications,afterN=next.notifications,oldInbox=beforeN.inbox[other],newInbox=afterN.inbox[other],added=newInbox.slice(oldInbox.length);
+   if(!same(beforeN.settings,afterN.settings)||!same(beforeN.inbox[actor],afterN.inbox[actor])||!same(oldInbox,newInbox.slice(0,oldInbox.length))||added.length>1||afterN.generation!==beforeN.generation+added.length||afterN.sequence!==beforeN.sequence+added.length||added.some(n=>n.userId!==other||n.dedupeKey!=="other_update:"+req.operationId))return no("NOT_IMPLEMENTED");
+   if([...mediaRefs({entry,history,added})].some(k=>!oldRefs.includes(k)))return no("NOT_IMPLEMENTED");
+   let cursor=h.value.maxOrder;const order=()=>{cursor+=1024;assert(gen(cursor));return cursor},changes=[];
+   const key=recordId(t,item.id);changes.push({id:key,version:current?.version??null,value:{kind:"record",group:g,type:t,value:item,order:order()}});
+   if(history.length)changes.push({id:"h-"+g+"-"+item.id+"-"+item.revision+"-0",version:null,value:{kind:"history",group:g,target:item.id,value:history[0],order:order()}});
+   changes.push({id:opId(g,req.operationId),version:null,value:{kind:"operation",group:g,key:req.operationId,value:entry,order:order()}});
+   for(const n of added)changes.push({id:"n-"+other+"-"+n.id,version:null,value:{kind:"notification",actor:other,value:n,order:order()}});
+   const nextShape=copy(shape);nextShape.groups[g].generation=next[g].generation;nextShape.notification.generation=afterN.generation;nextShape.notification.sequence=afterN.sequence;
+   const generation=h.value.generation+1,headNext={...h.value,generation,shape:nextShape,...changedStats(h.value,changes,new Map(current?[[key,current]]:[]))};
+   // After an attempted atomic commit never switch to the full mutation path.
+   try{store.commit([...changes,{id:"head",version:h.version,value:headNext}])}catch(e){const actual=store.get("head");if(!actual||!same(actual.value,headNext)){if(actual&&same(actual.value,h.value))return no(e.message==="CONFLICT"?"STALE_GENERATION":e.message==="WRITE_FAILED"?"WRITE_FAILED":"OUTCOME_UNKNOWN");return no("OUTCOME_UNKNOWN")}}
+   memo=null;headMemo=null;mediaMemo=null;
+   const delta={baseGeneration:h.value.generation,generation,actor,shared:{[g]:{generation:next[g].generation,rows:{[t]:{upsert:[item],remove:[],append:true}},history:{unchanged:true}}},...(added.length?{notificationMeta:{generation:afterN.generation,sequence:afterN.sequence}}:{})};
+   return ok({entry,delta});
+  })
+ }
  // Rehearsal/migration uses bounded atomic batches in an unused namespace.
  // The application cannot read this namespace until the final head exists.
  function initializeStep(s,expected,original=null,{emptyDestination}={}){
@@ -135,6 +200,6 @@ function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSiz
  }
  function portableInventory(){return locked(()=>{const x=full(),snapshotHash=hash(JSON.stringify(x.snapshot));return ok({head:{generation:x.generation,manifest:{key:"native-head",sha256:snapshotHash,bytes:byteSize(JSON.stringify(x.head.value))}},snapshotHash,mediaHash:x.head.value.mediaHash,entries:x.media.map(m=>({kind:"original",meta:clean(m),ref:copy(m.raw)}))})})}
  function empty(){return locked(()=>ok(!store.get("head")&&!store.get("restore")))}
- return {initialize,initializeStep,readCurrent,readViewCurrent,prefetchForDelta,readGeneration,readRecordCurrent,readHistoryCurrent,readOperationCurrent,readMediaCurrent,readMediaItemCurrent,readOriginal,readOriginalRange,readOriginalThumbnail,commit,portableInventory,clearRequestCache,empty,mediaLimits:{maxFile,maxCommittedBytes,maxCommittedCount,fullReadLimit:24*1024*1024,nativeOriginals:native}}
+ return {initialize,initializeStep,readCurrent,readViewCurrent,prefetchForDelta,readGeneration,readRecordCurrent,readHistoryCurrent,readOperationCurrent,readMediaCurrent,readMediaItemCurrent,readOriginal,readOriginalRange,readOriginalThumbnail,commit,tryRecordWrite,portableInventory,clearRequestCache,empty,mediaLimits:{maxFile,maxCommittedBytes,maxCommittedCount,fullReadLimit:24*1024*1024,nativeOriginals:native}}
 }
 export {createNativeFirestoreJournal};
