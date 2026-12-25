@@ -4,6 +4,8 @@ import {createNativeFirestoreTransport} from "../src/p03e/native-firestore-trans
 import {createNativeFirestoreJournal} from "../src/p03e/native-firestore-journal.mjs";
 import {createNativeFirestoreCandidate} from "../src/p03e/native-firestore-candidate.mjs";
 import {createDemoData} from "../src/app/data.mjs";
+import {createCommandClient} from "../src/app/command-client.mjs";
+import {createConnectedData} from "../src/app/connected-data.mjs";
 import {detectMedia} from "../src/app/media.mjs";
 import {fakeNativeFirestore} from "./fake-native-firestore.mjs";
 const hash=v=>createHash("sha256").update(v).digest("hex"),byteSize=Buffer.byteLength;let seq=0;const uuid=()=>"fixture-"+ ++seq,now=()=>1798160400000,token="a".repeat(43);
@@ -24,6 +26,15 @@ for(const count of [100,1000]){
  const note=run("record.create",{type:"note",operationId:"note-add",fields:{title:"架空",scope:{mode:"none",catIds:[]},hospitalId:null,folderId:null,tagIds:[],body:"本文"}},{includeView:true,historyMode:"paged",deltaBase:u.viewDelta.generation,compactDelta:true});
  const n=run("record.update",{operationId:"note-edit",target:{type:"note",id:note.data.id},expectedRevision:note.data.revision,fields:{title:"架空更新",scope:{mode:"none",catIds:[]},hospitalId:null,folderId:null,tagIds:[],body:"更新"}},{includeView:true,historyMode:"paged",deltaBase:note.viewDelta.generation,compactDelta:true});
  assert.ok(note.metrics.reads<=40,JSON.stringify(note.metrics));assert.ok(n.metrics.reads<=20,JSON.stringify(n.metrics));assert.ok(n.viewDelta?.shared.notes.rows.note.append);assert.equal(n.metrics.commit,1);assert.ok(n.metrics.writes<=10,JSON.stringify(n.metrics));assert.ok(j().readCurrent({metadataOnly:true}).ok);assert.ok([...f.docs.keys()].every(k=>!k.includes("/fs-")));
- console.log(JSON.stringify({count,view:view.metrics,detail:detail.metrics,visit:u.metrics,noteCreate:note.metrics,noteUpdate:n.metrics}));
+ const exam=snap.medical.records.examination[0],examFields={catId:exam.catId,date:exam.date.value,hospitalId:exam.hospitalId,examinationTypeId:exam.examinationTypeId,title:"検査更新",body:"検査本文"};
+ const ex=run("record.update",{operationId:"exam-edit",target:{type:"examination",id:exam.id},expectedRevision:exam.revision,fields:examFields},{includeView:true,historyMode:"paged",deltaBase:n.viewDelta.generation,compactDelta:true});
+ assert.ok(ex.viewDelta?.shared.medical.rows.examination.append);assert.ok(ex.metrics.reads<=20,JSON.stringify(ex.metrics));assert.equal(ex.metrics.commit,1);
+ const exNew=run("record.create",{operationId:"exam-add",type:"examination",fields:{...examFields,title:"検査新規"}},{includeView:true,historyMode:"paged",deltaBase:ex.viewDelta.generation,compactDelta:true});assert.ok(exNew.viewDelta?.shared.medical.rows.examination.append);assert.ok(exNew.metrics.reads<=45);assert.equal(exNew.metrics.commit,1);
+ const client=createCommandClient({send:async body=>server().handle(body),getToken:()=>token,requestId:uuid,byteSize}),connected=createConnectedData({client,uuid,preferPagedHistory:true,busyDelay:async()=>{}});assert.ok((await connected.refresh()).ok);assert.equal(connected.state().historyMode,"paged");
+ const before=connected.state().generation,oldNote=connected.get("note",note.data.id);f.reset();const edited=await connected.write("record.update",{operationId:"note-client",target:{type:"note",id:oldNote.id},expectedRevision:oldNote.revision,fields:{title:"クライアント差分",scope:{mode:"none",catIds:[]},hospitalId:null,folderId:null,tagIds:[],body:"本文"}});assert.ok(edited.ok&&!edited.refreshRequired,JSON.stringify(edited));assert.equal(connected.state().generation,before+1);assert.equal(connected.get("note",oldNote.id).title,"クライアント差分");assert.ok(f.stats.reads<=20,JSON.stringify(f.stats));assert.equal(f.stats.commit,1);const clientMetrics=structuredClone(f.stats);
+ const actual=j().readCurrent({metadataOnly:true});assert.ok(actual.ok,actual.code);assert.equal(actual.data.snapshot.notes.records.note.find(r=>r.id===oldNote.id).title,"クライアント差分");
+ const replay=run("record.update",{operationId:"note-client",target:{type:"note",id:oldNote.id},expectedRevision:oldNote.revision,fields:{title:"クライアント差分",scope:{mode:"none",catIds:[]},hospitalId:null,folderId:null,tagIds:[],body:"本文"}},{includeView:true,historyMode:"paged",deltaBase:connected.state().generation,compactDelta:true});assert.equal(replay.metrics.commit,0);assert.equal(replay.viewDelta.generation,connected.state().generation);
+ const latest=run("view.load",{includeDrafts:true,historyMode:"paged"}),listed=run("record.list",{type:"visit"});assert.equal(listed.data.items.length,count);assert.equal(listed.metrics.reads,latest.metrics.reads);
+ console.log(JSON.stringify({count,view:view.metrics,detail:detail.metrics,visit:u.metrics,noteCreate:note.metrics,noteUpdate:n.metrics,examUpdate:ex.metrics,examCreate:exNew.metrics,clientUpdate:clientMetrics,replay:replay.metrics}));
 }
 console.log("Native direct 100/1000 records: no legacy calls, one atomic changed-row commit, exact business snapshot passed.");
