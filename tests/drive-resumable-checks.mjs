@@ -22,3 +22,9 @@ const raw={key:m.fileId,bytes:m.size,sha256:m.sha256};responses.push(reply(206,{
 responses.push(reply(200,{},"",new Uint8Array(9)));assert.throws(()=>t.range(raw,last,unit),/TRANSFER_OUTCOME_UNKNOWN/);
 const huge={...m,size:3*1024**3+1};responses.push(reply(308,{Range:"bytes=0-"+(2*1024**3-1)}));assert.equal(t.status(huge,u).offset,2*1024**3);
 console.log("Resumable transfer: 100 MiB logical offsets, >2 GiB offsets, interrupted upload, final SHA256, private-root match, range reads and invalid session rejection passed.");
+
+const dest={...m,fileId:"backup-fixture",rootId:"backup-root"};
+const destMeta={...meta,id:dest.fileId,parents:[dest.rootId]};
+responses.push(reply(200,{},JSON.stringify(destMeta)));assert.equal(t.copyVerified(raw,dest).key,dest.fileId);assert.match(req.at(-1).url,/\/copy\?/);assert.equal(req.at(-1).bytes,undefined);
+responses.push(reply(409),reply(200,{},JSON.stringify(destMeta)));assert.equal(t.copyVerified(raw,dest).key,dest.fileId);
+responses.push(reply(200,{},JSON.stringify({...destMeta,sha256Checksum:"b".repeat(64)})));assert.throws(()=>t.copyVerified(raw,dest),/ORIGINAL_INTEGRITY/);

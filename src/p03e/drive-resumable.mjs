@@ -24,6 +24,15 @@ function createDriveResumable({request}){
  // The authenticated adapter must verify actor visibility and original metadata
  // before invoking range. Never read the whole file simply to return one chunk.
  function range(raw,offset,length){assert(raw&&id(raw.key)&&size(raw.bytes)&&sha(raw.sha256)&&Number.isSafeInteger(offset)&&offset>=0&&offset<raw.bytes&&Number.isSafeInteger(length)&&length>0&&length<=maxChunk);const end=Math.min(raw.bytes,offset+length)-1;const r=call({method:"get",url:"https://www.googleapis.com/drive/v3/files/"+raw.key+"?alt=media",headers:{Range:"bytes="+offset+"-"+end}});assert(r.status===206&&header(r,"content-range")==="bytes "+offset+"-"+end+"/"+raw.bytes&&r.bytes instanceof Uint8Array&&r.bytes.length===end-offset+1,"TRANSFER_OUTCOME_UNKNOWN");return {bytes:r.bytes,eof:end===raw.bytes-1}}
- return {reserve,start,status,chunk,completed,range}
+ // Copy on Google's servers, not through GAS binary memory. Caller must
+ // validate source and destination privacy before copying; on ambiguous
+ // outcomes inspect the reserved destination ID rather than making a new one.
+ function copyVerified(raw,destination){
+  spec(destination);assert(raw&&id(raw.key)&&raw.key!==destination.fileId&&raw.bytes===destination.size&&raw.sha256===destination.sha256);
+  const r=call({method:"post",url:"https://www.googleapis.com/drive/v3/files/"+raw.key+"/copy?fields="+encodeURIComponent(fields),headers:{"Content-Type":"application/json"},text:JSON.stringify({id:destination.fileId,name:destination.name,parents:[destination.rootId]})});
+  if(r.status===409){const existing=completed(destination);assert(existing,"TRANSFER_OUTCOME_UNKNOWN");return existing}
+  if(r.status===429||r.status>=500)fail("TRANSFER_OUTCOME_UNKNOWN");assert(r.status===200||r.status===201,"DRIVE_TRANSFER_FAILED");return check(r,destination)
+ }
+ return {reserve,start,status,chunk,completed,range,copyVerified}
 }
 export {createDriveResumable};
