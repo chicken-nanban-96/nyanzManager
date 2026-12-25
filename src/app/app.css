@@ -269,3 +269,5 @@ button[data-action]:not([aria-pressed]):not([aria-current]):not(.primary):not(.i
  input[type=radio],input[type=checkbox]:not([data-regular]):not([name^="solensia-"]){appearance:auto;-webkit-appearance:auto}
  input[type=checkbox]:checked::after{content:none}
 }
+
+.login-panel .login-version{margin:14px 0 0;font-size:.72rem;color:var(--muted);line-height:1.4;font-weight:400;overflow-wrap:anywhere}
