@@ -10,9 +10,9 @@ function nfLock_(lock,fn){if(!lock.tryLock(3000))throw Error("BUSY");try{return 
 function nfSave_(d,s){return nfLock_(d.lock,()=>{const raw=JSON.stringify(s);nfAssert_(d.byteSize(raw)<8000,"SIZE_LIMIT");d.properties.set(NYANZ_FS_LIVE_STATE_,raw)})}
 function nfUid_(d){const v=d.uuid().replace(/-/g,"").toLowerCase();nfAssert_(/^[a-z0-9]{12,32}$/.test(v),"INVALID_CONFIG");return v}
 function nfStore_(d,s,namespace=s.namespace){return nyanzLiveTransport_.createNativeFirestoreTransport({project:s.project,namespace,byteSize:d.byteSize,request:({method,url,body})=>{const opts={method,headers:{Authorization:"Bearer "+ScriptApp.getOAuthToken()},muteHttpExceptions:true};if(body!==undefined){opts.contentType="application/json";opts.payload=JSON.stringify(body)}const res=d.fetch(url,opts);return {status:res.getResponseCode(),text:res.getContentText()}}})}
-function nfDrive_(d,{restoreId=null,lazy=false}={}){
+function nfDrive_(d,{restoreId=null,lazy=false,recovery=false}={}){
  const drive={...d.drive,checksum:key=>{let r;try{r=d.fetch("https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(key)+"?fields=id,sha256Checksum",{method:"get",headers:{Authorization:"Bearer "+ScriptApp.getOAuthToken()},muteHttpExceptions:true})}catch{return null}if(r.getResponseCode()!==200)return null;const z=JSON.parse(r.getContentText());nfAssert_(z.id===key);if(z.sha256Checksum==null)return null;nfAssert_(/^[a-f0-9]{64}$/.test(z.sha256Checksum));return z.sha256Checksum}};
- return createDrivePort({...d,drive,nativeOriginals:true,fastGuard:true,reuseCreatedMeta:true,reuseVerifiedOriginalMeta:lazy,lazyDriveRoot:lazy,...(restoreId?{rootId:restoreId,keyPrefix:"P03L_FS_RESTORE_",expectedRootName:"NyanzManager-FirestoreRestore-LIVE",filePrefix:"p03l-fsr-"}:{})})
+ return createDrivePort({...d,drive,nativeOriginals:true,fastGuard:true,reuseCreatedMeta:true,reuseVerifiedOriginalMeta:lazy,lazyDriveRoot:lazy,...(restoreId?{rootId:restoreId,keyPrefix:recovery?"P03L_FS_RECOVERY_":"P03L_FS_RESTORE_",expectedRootName:recovery?"NyanzManager-FirestoreRecovery-LIVE":"NyanzManager-FirestoreRestore-LIVE",filePrefix:recovery?"p03l-fsc-":"p03l-fsr-"}:{})})
 }
 function nfJournal_(d,s,port,store=nfStore_(d,s)){return nyanzLiveJournal_.createNativeFirestoreJournal({mode:"LIVE_PRIVATE",backend:port,store,hash:d.hash,hashBytes:d.hashBytes,byteSize:d.byteSize,detectMedia:p03gDetectMedia_,leanHead:true,...p03gCapacityProfile_(d.properties)})}
 function nfArchiveAdapter_(d,root){
@@ -27,7 +27,7 @@ function nfArchive_(d,s,create=false){
  return nyanzLiveArchive_.createLogicalArchive({archive:nfArchiveAdapter_(d,archiveId),archiveId,sourceId:s.sourceId,hash:d.hash,hashBytes:d.hashBytes,byteSize:d.byteSize,now:()=>new Date(d.nowMs()).toISOString()})
 }
 function nfPrepare_(d){
- const p=d.properties;return nfLock_(d.lock,()=>{nfAssert_(d.mode==="LIVE_PRIVATE"&&p.get("P03L_INIT")==="COMPLETE"&&nfLegacyAllowed_(d),"NOT_READY");const project=p.get("P03L_FS_PROJECT");nfAssert_(/^nyanz-fs-[a-z0-9][a-z0-9-]{2,17}$/.test(project||"")&&!project.endsWith("-"),"INVALID_CONFIG");const previousHttp=p.get("P03L_HTTP_ENABLE");nfAssert_(["0","LIVE_PRIVATE"].includes(previousHttp),"NOT_READY");p03gConfig_(p);const s={phase:"capture",project,namespace:"native_"+nfUid_(d),restoreNamespace:"native_"+nfUid_(d),sourceId:d.rootId,run:nfUid_(d),previousHttp,offset:0,plan:null,proof:null};p.set("P03L_HTTP_ENABLE","0");p.set("P03L_FS_BACKEND","DRIVE");p.remove("P03L_FS_RESTORE_ROOT_ID");p.remove("P03L_FS_RESTORE_ENABLE");p.set(NYANZ_FS_LIVE_STATE_,JSON.stringify(s));return nfOk_({phase:s.phase})})
+ const p=d.properties;return nfLock_(d.lock,()=>{nfAssert_(d.mode==="LIVE_PRIVATE"&&p.get("P03L_INIT")==="COMPLETE"&&nfLegacyAllowed_(d),"NOT_READY");const project=p.get("P03L_FS_PROJECT");nfAssert_(/^nyanz-fs-[a-z0-9][a-z0-9-]{2,17}$/.test(project||"")&&!project.endsWith("-"),"INVALID_CONFIG");const previousHttp=p.get("P03L_HTTP_ENABLE");nfAssert_(["0","LIVE_PRIVATE"].includes(previousHttp),"NOT_READY");p03gConfig_(p);const s={phase:"capture",project,namespace:"native_"+nfUid_(d),restoreNamespace:"native_"+nfUid_(d),sourceId:d.rootId,run:nfUid_(d),previousHttp,offset:0,plan:null,proof:null};nfAssert_(nfStore_(d,s).query().length===0,"UNSAFE_ROOT");p.set("P03L_HTTP_ENABLE","0");p.set("P03L_FS_BACKEND","DRIVE");p.remove("P03L_FS_RESTORE_ROOT_ID");p.remove("P03L_FS_RESTORE_ENABLE");p.set(NYANZ_FS_LIVE_STATE_,JSON.stringify(s));return nfOk_({phase:s.phase})})
 }
 function nfStep_(d){
  let s=nfState_(d);nfAssert_(s&&["capture","verify","migrate","restore","ready"].includes(s.phase)&&d.properties.get("P03L_HTTP_ENABLE")==="0"&&d.properties.get(NYANZ_FS_LIVE_BACKEND_)==="DRIVE","HTTP_MUST_BE_DISABLED");if(s.phase==="ready")return nfOk_({phase:"ready",complete:true});
@@ -47,7 +47,7 @@ function nfActivate_(d){
 function nfCancel_(d){return nfLock_(d.lock,()=>{const s=nfState_(d),p=d.properties;nfAssert_(s&&s.phase!=="active"&&s.phase!=="cancelled"&&p.get(NYANZ_FS_LIVE_BACKEND_)==="DRIVE"&&p.get("P03L_HTTP_ENABLE")==="0","NOT_READY");s.phase="cancelled";p.set(NYANZ_FS_LIVE_STATE_,JSON.stringify(s));p.set("P03L_HTTP_ENABLE",s.previousHttp);return nfOk_({phase:s.phase})})}
 function nfBackup_(d,s){
  const p=d.properties,port=nfDrive_(d),archive=nfArchive_(d,s);
- return nyanzLiveBackup_.createLogicalBackupController({archive,sourceJournal:nfJournal_(d,s,port),sourcePort:port,readState:()=>JSON.parse(p.get("P03L_FS_BACKUP_STATE")||"null"),writeState:v=>{const raw=JSON.stringify(v);nfAssert_(d.byteSize(raw)<8000,"SIZE_LIMIT");p.set("P03L_FS_BACKUP_STATE",raw)},withStateLock:fn=>nfLock_(d.lock,fn),withWorkerLock:fn=>nfLock_(LockService.getUserLock(),fn),uuid:d.uuid,now:d.nowMs})
+ return nyanzLiveBackup_.createLogicalBackupController({archive,sourceJournal:nfJournal_(d,s,port),sourcePort:port,readState:()=>{const raw=p.get("P03L_FS_BACKUP_STATE");if(raw!==null)return JSON.parse(raw);const setting=p.get("P03L_BACKUP_SCHEDULE"),schedule=["off","daily","weekly","monthly"].includes(setting)?setting:"weekly";return {schedule,requestedAt:null,lastStep:null,lastCompleteAt:null,lastCompleteGeneration:null,lastCheckedAt:null,history:[],active:null,next:0,restorePlan:null}},writeState:v=>{const raw=JSON.stringify(v);nfAssert_(d.byteSize(raw)<8000,"SIZE_LIMIT");p.set("P03L_FS_BACKUP_STATE",raw)},withStateLock:fn=>nfLock_(d.lock,fn),withWorkerLock:fn=>nfLock_(LockService.getUserLock(),fn),uuid:d.uuid,now:d.nowMs})
 }
 function nfServer_(d,{http=false}={}){
  const s=nfState_(d),p=d.properties;nfAssert_(nfRoute_(d),"NOT_READY");const config=p03gConfig_(p),store=nfStore_(d,s),raw=nfDrive_(d,{lazy:true}),port={...raw,withLock:fn=>raw.withLock(()=>{nfAssert_(nfRoute_(d)&&nfSame_(nfState_(d),s)&&p.get("P03L_INIT")==="COMPLETE"&&(!http||p03gHttpEnabled_(p)),"DISABLED");return fn()})};
@@ -57,6 +57,42 @@ function nfBackupTick_(d){try{nfAssert_(nfRoute_(d)&&p03gHttpEnabled_(d.properti
 function nfOwner_(fn){let r;try{r=nfLock_(LockService.getUserLock(),()=>fn(p03gLiveDeps_()))}catch(e){r=nfError_(e)}console.log(JSON.stringify(r));return r}
 function prepareNyanzFirestoreMigration(){return nfOwner_(nfPrepare_)}
 function stepNyanzFirestoreMigration(){return nfOwner_(nfStep_)}
-function activateNyanzFirestoreMigration(){return nfOwner_(nfActivate_)}
-function cancelNyanzFirestoreMigration(){return nfOwner_(nfCancel_)}
+function activateNyanzFirestoreMigration(){const r=nfOwner_(nfActivate_);if(!r.ok)return r;stopNyanzFirestoreMigration();const maintenance=installNyanzLiveMaintenance();const out={...r,maintenance};console.log(JSON.stringify(out));return out}
+function cancelNyanzFirestoreMigration(){const r=nfOwner_(nfCancel_);if(r.ok)stopNyanzFirestoreMigration();return r}
 function showNyanzFirestoreMigration(){return nfOwner_(d=>{const s=nfState_(d);return nfOk_({phase:s?.phase??"not_started",backend:d.properties.get(NYANZ_FS_LIVE_BACKEND_)??"DRIVE",complete:s?.phase==="ready"||s?.phase==="active"})})}
+
+// One owner start, automatic bounded continuation, no automatic activation.
+function stopNyanzFirestoreMigration(){liveReconcileMaintenanceTrigger_("tickNyanzFirestoreMigration",false,1);return nfOk_({stopped:true})}
+function tickNyanzFirestoreMigration(){
+ const r=nfOwner_(d=>{const start=d.nowMs();let z;do{z=nfStep_(d);if(!z.ok||z.data.complete)return z}while(d.nowMs()-start<45000);return z});
+ if(r.data?.complete||!r.ok&&r.code!=="BUSY")stopNyanzFirestoreMigration();return r
+}
+function startNyanzFirestoreMigration(){
+ const r=nfOwner_(d=>{const s=nfState_(d);if(!s||s.phase==="cancelled")return nfPrepare_(d);nfAssert_(s.phase!=="active","NOT_READY");return nfOk_({phase:s.phase,complete:s.phase==="ready"})});
+ if(!r.ok||r.data.complete)return r;liveReconcileMaintenanceTrigger_("tickNyanzFirestoreMigration",true,1);return tickNyanzFirestoreMigration()
+}
+// Backup recovery stays isolated. It never switches the HTTP route or erases a live record.
+function nfRecoveryState_(d){const raw=d.properties.get("P03L_FS_RECOVERY_STATE");return raw===null?null:JSON.parse(raw)}
+function nfPrepareRecovery_(d,selected=false){
+ return nfLock_(d.lock,()=>{const p=d.properties,s=nfState_(d),old=nfRecoveryState_(d);nfAssert_(nfRoute_(d)&&(!old||old.phase==="complete"||old.phase==="cancelled"),"NOT_READY");
+ const backup=JSON.parse(p.get("P03L_FS_BACKUP_STATE")||"null");nfAssert_(backup&&Array.isArray(backup.history)&&backup.history.length,"BACKUP_REQUIRED");
+ const plan=selected?backup.restorePlan:null,last=selected?backup.history.find(h=>h.run===plan?.run&&h.backupGeneration===plan.backupGeneration):backup.history.at(-1);
+ nfAssert_(last&&(!selected||Array.isArray(plan.selection)&&plan.selection.length>0),"BACKUP_REQUIRED");
+ const state={phase:"restore",namespace:"native_"+nfUid_(d),project:s.project,run:last.run,backupGeneration:last.backupGeneration,selection:selected?plan.selection:null,root:null,proof:null};
+ nfAssert_(state.namespace!==s.namespace&&state.namespace!==s.restoreNamespace,"UNSAFE_ROOT");
+ p.remove("P03L_FS_RECOVERY_ROOT_ID");p.remove("P03L_FS_RECOVERY_ENABLE");p.set("P03L_FS_RECOVERY_STATE",JSON.stringify(state));return nfOk_({phase:state.phase,backupGeneration:state.backupGeneration})})
+}
+function nfRecoveryStep_(d){
+ const p=d.properties,s=nfState_(d),r=nfRecoveryState_(d);nfAssert_(nfRoute_(d)&&r?.phase==="restore"&&r.project===s.project&&r.namespace!==s.namespace&&r.namespace!==s.restoreNamespace,"NOT_READY");
+ const archive=nfArchive_(d,s),check=archive.verifyReady(r.run);if(!check.ok)return check;
+ const root=livePortableFolder_(d,"P03L_FS_RECOVERY_ROOT_ID",true,"NyanzManager-FirestoreRecovery-LIVE");
+ nfAssert_(![s.archiveId,s.restoreId,s.sourceId].includes(root)&&(!r.root||r.root===root),"UNSAFE_ROOT");r.root=root;
+ nfLock_(d.lock,()=>{p.set("P03L_FS_RECOVERY_ENABLE","LIVE_PRIVATE");p.set("P03L_FS_RECOVERY_STATE",JSON.stringify(r))});
+ const port=nfDrive_(d,{restoreId:root,recovery:true}),store=nfStore_(d,s,r.namespace),journal=nfJournal_(d,s,port,store),z=archive.restoreStep({run:r.run,destinationId:root,destinationJournal:journal,emptyDestination:()=>store.query().length===0&&d.drive.empty(root),selection:r.selection});
+ if(!z.ok)return z;if(z.data.complete){const actual=journal.readPortableCurrent();nfAssert_(actual.ok&&actual.data.inventory.snapshotHash===z.data.snapshotHash,"RESTORE_MISMATCH");r.phase="complete";r.proof={snapshotHash:actual.data.inventory.snapshotHash,mediaHash:actual.data.inventory.mediaHash};nfLock_(d.lock,()=>p.set("P03L_FS_RECOVERY_STATE",JSON.stringify(r)))}
+ return nfOk_({phase:r.phase,complete:r.phase==="complete",progress:z.data.progress??null,total:z.data.total??null,recordsDone:z.data.recordsDone??null,recordsTotal:z.data.recordsTotal??null})
+}
+function prepareNyanzFirestoreFullRecovery(){return nfOwner_(d=>nfPrepareRecovery_(d,false))}
+function prepareNyanzFirestoreSelectedRecovery(){return nfOwner_(d=>nfPrepareRecovery_(d,true))}
+function stepNyanzFirestoreRecovery(){return nfOwner_(nfRecoveryStep_)}
+function showNyanzFirestoreRecovery(){return nfOwner_(d=>{const r=nfRecoveryState_(d);return nfOk_({phase:r?.phase??"not_started",backupGeneration:r?.backupGeneration??null,complete:r?.phase==="complete"})})}
