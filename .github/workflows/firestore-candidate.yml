@@ -21,6 +21,8 @@ jobs:
       - run: node tests/native-firestore-checks.mjs
       - run: node tests/native-firestore-command-checks.mjs
       - run: node tests/native-firestore-archive-checks.mjs
+      - run: node tests/native-firestore-owner-checks.mjs
+      - run: node scripts/build-firestore-native.mjs --check
       - run: node tests/firestore-port-checks.mjs
       - run: node tests/firestore-integration-checks.mjs
       - run: node tests/firestore-command-checks.mjs

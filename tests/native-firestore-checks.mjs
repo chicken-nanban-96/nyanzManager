@@ -20,7 +20,7 @@ for(const count of [100,1000]){
  const detail=run("record.get",{target:{type:"visit",id:v.id}});assert.equal(detail.metrics.batchGet,1);assert.equal(detail.metrics.query,0);
  const fields={date:v.date.value,hospitalId:v.hospitalId,doctorKind:v.doctor.kind,doctorName:v.doctor.nameSnapshot??"",cats:v.cats.map(c=>({catId:c.catId,weightGrams:c.weightGrams,body:{value:c.body,attachments:c.attachments},regularCheck:c.regularCheck??null})),commonBody:"変更後"};
  const u=run("record.update",{operationId:"visit-edit",target:{type:"visit",id:v.id},expectedRevision:v.revision,fields},{includeView:true,historyMode:"paged",deltaBase:view.data.generation});
- assert.equal(u.metrics.commit,1);assert.ok(u.metrics.writes<=10,JSON.stringify(u.metrics));assert.ok(u.metrics.writeIds.includes("r-visit-"+v.id));assert.ok(u.view||u.viewDelta);
+ assert.equal(u.metrics.query,1);assert.equal(u.metrics.commit,1);assert.ok(u.metrics.writes<=10,JSON.stringify(u.metrics));assert.ok(u.metrics.writeIds.includes("r-visit-"+v.id));assert.ok(u.view||u.viewDelta);
  const note=run("record.create",{type:"note",operationId:"note-add",fields:{title:"架空",scope:{mode:"none",catIds:[]},hospitalId:null,folderId:null,tagIds:[],body:"本文"}},{includeView:true,historyMode:"paged"});
  const n=run("record.update",{operationId:"note-edit",target:{type:"note",id:note.data.id},expectedRevision:note.data.revision,fields:{title:"架空更新",scope:{mode:"none",catIds:[]},hospitalId:null,folderId:null,tagIds:[],body:"更新"}},{includeView:true,historyMode:"paged"});
  assert.equal(n.metrics.commit,1);assert.ok(n.metrics.writes<=10,JSON.stringify(n.metrics));assert.ok(j().readCurrent({metadataOnly:true}).ok);assert.ok([...f.docs.keys()].every(k=>!k.includes("/fs-")));
