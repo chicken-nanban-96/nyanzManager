@@ -40,6 +40,11 @@ jobs:
       - name: Run connected Chrome DOM checks
         run: node tests/connected-browser-checks.mjs
 
+      - name: Run connected Chrome DOM checks against legacy storage
+        env:
+          NYANZ_BROWSER_LEGACY: '1'
+        run: node tests/connected-browser-checks.mjs
+
       - name: Build verified synthetic release package
         run: |
           mkdir -p "$RUNNER_TEMP/nyanz-release/gas"
