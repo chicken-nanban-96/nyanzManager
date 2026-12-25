@@ -1076,6 +1076,16 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
      if(fast.code==="NOT_IMPLEMENTED")return no("FAST_PATH_UNAVAILABLE");if(!fast.ok)return fast;
      return {...resultOf(fast.data.entry),...(options.deltaBase!==null&&options.deltaBase!==undefined?{viewDelta:fast.data.delta}:{})};
     }
+    if(["trash.delete","trash.restore"].includes(r.action)&&typeof journal.tryTrashWrite==="function"){
+     if(!exact(p,["operationId","target","expectedRevision"])||!target(p.target)||!id(p.operationId)||!revision(p.expectedRevision))return no("VALIDATION_ERROR");
+     const {type,id:key}=p.target,restore=r.action==="trash.restore",op=p.operationId,t=now();
+     const fast=journal.tryTrashWrite({actor,type,key,revision:p.expectedRevision,operationId:op,restore,prepare:snapshot=>{
+      const api=makeData(snapshot,actor,()=>null),row=restore?api.trash().find(x=>x.type===type&&x.id===key):api.get(type,key);if(!row)return no("NOT_FOUND");const result=api.trashChange({...row,revision:p.expectedRevision},restore,op);if(!result.ok)return result;
+      const targetType=type==="benefitUse"?"membership":type,targetId=type==="benefitUse"?row.membershipId:key;
+      if(api.visible.includes(targetType)&&id(targetId)){const n=api.notifications.generate([{kind:"other_update",occurrenceId:op,at:t,recipients:["fixture-admin","fixture-member"],actor,target:api.get(targetType,targetId)?{type:targetType,id:targetId}:null}]);if(!n.ok)throw Error("INTEGRITY_ERROR")}
+      const next=api.snapshot(),entry=locate(next,op);return entry?{ok:true,snapshot:next,entry:entry.entry}:no("INTEGRITY_ERROR")
+     }});if(fast.ok)return resultOf(fast.data);if(fast.code!=="NOT_IMPLEMENTED")return fast;
+    }
     if(options.nativeFastOnly){
      const entryCommand=["concern.append","concern.editEntry"].includes(r.action),create=r.action==="record.create",type=entryCommand?"concern":create?p.type:p.target?.type;
      if(!["visit","examination","note","concern","appointment","examinationPlan","calendarEvent","medicine","examinationType","appointmentPurpose","cat","hospital","chartNumber","membership","folder","tag","template"].includes(type)||!entryCommand&&!create&&r.action!=="record.update"||typeof journal.tryRecordWrite!=="function"||create&&own(p,"initialTagIds"))return no("FAST_PATH_UNAVAILABLE");
