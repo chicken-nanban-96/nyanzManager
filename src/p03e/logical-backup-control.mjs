@@ -1,0 +1,64 @@
+// Backup controller for the existing authorized API. No HTTP entry point.
+// control() is called by the gateway under the state lock; tick() owns a
+// separate worker lock and acquires the state lock only for state transitions.
+const ok=data=>({ok:true,code:"OK",data}),no=code=>({ok:false,code}),int=x=>Number.isSafeInteger(x)&&x>=0,copy=x=>JSON.parse(JSON.stringify(x)),same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+const schedules={off:0,daily:1,weekly:7,monthly:30};
+function createLogicalBackupController({archive,sourceJournal,sourcePort,readState,writeState,withStateLock,withWorkerLock,uuid,now=()=>Date.now()}){
+ const initial=()=>({schedule:"weekly",requestedAt:null,lastStep:null,lastCompleteAt:null,lastCompleteGeneration:null,lastCheckedAt:null,history:[],active:null,next:0,restorePlan:null});
+ const state=()=>{const s=readState()??initial();if(!Object.hasOwn(schedules,s.schedule)||!int(s.next)||!Array.isArray(s.history)||s.history.length>12)throw Error("INTEGRITY_ERROR");return copy(s)};
+ const save=s=>writeState(copy(s)),status=s=>({configured:true,schedule:s.schedule,requestedAt:s.requestedAt,lastStep:s.lastStep,lastCompleteAt:s.lastCompleteAt,lastCompleteGeneration:s.lastCompleteGeneration,lastCheckedAt:s.lastCheckedAt,history:s.history.map(({run,...v})=>v)});
+ const current=s=>s.history.at(-1)??null;
+ const report=(r,extra={})=>r.ok?ok({...r.data,...extra}):r;
+ function control(action,p={}){
+  try{const s=state(),last=current(s);
+   if(action==="status")return ok(status(s));
+   if(action==="request"){if(s.requestedAt===null)s.requestedAt=now();if(s.active)s.active.paused=false;save(s);return ok(status(s))}
+   if(action==="schedule"){if(!Object.hasOwn(schedules,p.schedule))return no("VALIDATION_ERROR");s.schedule=p.schedule;save(s);return ok(status(s))}
+   if(action==="purgeGuard"){if(s.active||s.requestedAt!==null)return no("BACKUP_IN_PROGRESS");if(!last)return no("BACKUP_REQUIRED");const v=archive.verifyReady(last.run);return v.ok?ok({}):no("BACKUP_REQUIRED")}
+   if(action==="auditStatus")return ok(null);
+   if(!last)return no("BACKUP_REQUIRED");
+   if(p.generation!==undefined&&p.generation!==null&&p.generation!==last.backupGeneration)return no("STALE_GENERATION");
+   const g=last.backupGeneration,run=last.run;
+   if(action==="exportManifest")return report(archive.exportManifest(run),{backupGeneration:g});
+   if(action==="exportSnapshot")return report(archive.exportSnapshot(run,p.offset),{generation:g});
+   if(action==="exportOriginal")return report(archive.exportOriginal(run,p.id,p.offset),{generation:g});
+   if(action==="restoreList")return report(archive.catalogue(run,p.offset,p.limit),{backupGeneration:g});
+   if(action==="restorePreview"||action==="restorePlan"){
+    const preview=archive.restorePreview(run,p.selection);if(!preview.ok)return preview;
+    if(action==="restorePreview")return report(preview,{backupGeneration:g});
+    if(s.restorePlan){if(s.restorePlan.backupGeneration!==g||!same(s.restorePlan.selection,p.selection))return no("RESTORE_PLAN_EXISTS");return report(preview,{backupGeneration:g,requestedAt:s.restorePlan.requestedAt})}
+    s.restorePlan={backupGeneration:g,run,selection:copy(p.selection),requestedAt:now()};save(s);return report(preview,{backupGeneration:g,requestedAt:s.restorePlan.requestedAt})
+   }
+   return no("VALIDATION_ERROR")
+  }catch{return no("MAINTENANCE")}
+ }
+ function tick(){
+  try{return withWorkerLock(()=>{
+   const plan=withStateLock(()=>{
+    const s=state(),days=schedules[s.schedule],due=s.requestedAt!==null||days&&(s.lastCheckedAt===null||now()-s.lastCheckedAt>=days*86400000);
+    if(!s.active&&!due)return null;
+    if(!s.active){const run=uuid();if(typeof run!=="string"||!/^[A-Za-z0-9_-]{1,100}$/.test(run))throw Error("INVALID_CONFIG");s.active={run,generation:s.next++,phase:"capture",offset:0,paused:false};save(s)}
+    if(s.active.paused)return null;return copy(s.active)
+   });if(!plan)return {ok:true,code:"NOT_DUE"};
+   const at=now();let r;
+   try{r=plan.phase==="capture"?archive.captureStep({run:plan.run,sourceJournal,sourcePort,maxFiles:2}):archive.verifyStep(plan.run,plan.offset,2)}catch{r=no("MAINTENANCE")}
+   return withStateLock(()=>{
+    const s=state();if(!s.active||s.active.run!==plan.run)return no("STALE_GENERATION");
+    const x=r.data??{},complete=r.ok&&x.complete&&plan.phase==="verify";
+    s.lastStep={at,code:r.ok?"OK":r.code,complete:!!complete,progress:x.progress??null,total:x.total??null,sourceGeneration:x.sourceGeneration??null,backupGeneration:plan.generation};
+    if(!r.ok){if(r.code!=="BUSY")s.active.paused=true;save(s);return r}
+    if(plan.phase==="capture"&&x.complete){s.active.phase="verify";s.active.offset=0}
+    else if(plan.phase==="verify"){s.active.offset=x.progress;if(complete){
+     const v=archive.verifyReady(plan.run);if(!v.ok){s.active.paused=true;save(s);return v}
+     s.history.push({at:now(),backupGeneration:plan.generation,sourceGeneration:x.sourceGeneration,originals:x.total,run:plan.run});s.history=s.history.slice(-12);s.lastCompleteAt=now();s.lastCheckedAt=now();s.lastCompleteGeneration=plan.generation;s.active=null;if(s.requestedAt!==null&&s.requestedAt<=at)s.requestedAt=null;
+    }}
+    save(s);return ok({...x,complete:!!complete})
+   })
+  })}catch(e){return no(e?.message==="BUSY"?"BUSY":"MAINTENANCE")}
+ }
+ // Owner may abandon a failed attempt without deleting files. A subsequent
+ // run gets a new ID; prior verified history and original dedup are retained.
+ function abandon(){return withWorkerLock(()=>withStateLock(()=>{const s=state();if(!s.active?.paused)return no("NOT_PAUSED");s.active=null;s.requestedAt=null;s.lastCheckedAt=now();save(s);return ok(status(s))}))}
+ return {control,tick,abandon}
+}
+export {createLogicalBackupController};
