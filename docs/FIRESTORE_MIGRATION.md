@@ -91,3 +91,26 @@ Owner GAS screenshot, source 4b42e36103adc0b807d5801958d9949f744408ed. All 9 che
 | visitAttach | 5421 | 1084 | 6 | 2139 |
 
 Functional success, performance not accepted. 1MiB upload+new note 13789ms; 5MiB upload+replacement 30014ms. Most elapsed time is outside Firestore HTTP; investigate Drive I/O, repeated byte materialization/hash/base64. Existing committed attachment reused on visit triggers full path (1084 reads); investigate separately. Preserve access, integrity and history guarantees. Actual HTTP web app, images/video, repeated trials and live migration remain unverified.
+
+## 2026-12-25 21:55 JST Native attachment V2 (1000 visits, everyday workflow)
+Owner GAS screenshot, source e8de41197b5ab06753c68697a5e142f574858f5f. complete=true, error=null, all checks true; both thumbnails AVAILABLE. Single samples; client network/rendering and file preparation excluded. Reuses V3 synthetic namespace with prior trial files, so inventory and operation shapes differ from V1.
+
+| Phase | ms | Firestore reads | writes | HTTP ms |
+|---|---:|---:|---:|---:|
+| upload1 | 8935 | 3 | 0 | 241 |
+| noteCreate | 5250 | 32 | 6 | 1116 |
+| read1 | 2846 | 2 | 0 | 209 |
+| thumb1 | 1515 | 2 | 0 | 225 |
+| noteBody | 1591 | 11 | 5 | 795 |
+| uploadAdd | 7957 | 4 | 0 | 195 |
+| noteAdd | 4878 | 15 | 6 | 838 |
+| upload5 | 22395 | 5 | 0 | 200 |
+| noteReplace | 11344 | 17 | 6 | 1247 |
+| read5 | 13360 | 2 | 0 | 232 |
+| thumb5 | 2866 | 2 | 0 | 1024 |
+| historyOriginal | 3645 | 2 | 0 | 199 |
+| noteRemove | 1638 | 12 | 5 | 899 |
+| uploadVisit | 9732 | 6 | 0 | 209 |
+| visitAttach | 12836 | 19 | 6 | 1012 |
+
+Functionality passes; ordinary text update/removal with existing attachment fast, new upload+save remains slow (1MiB note 14185ms, addition 12835ms, 5MiB replacement 33739ms, 1MiB visit 22568ms). Distinct newly uploaded attachment on visit takes bounded 19 reads, not the previous cross-record reuse case. Cross-record reuse optimization excluded per owner. Next: instrument Drive operations, SHA, base64, JSON serialization and naming individually before choosing further changes. Keep original integrity/access checks. Single-run variance and differing attachment inventories prevent causal timing claims. No production deployment.
