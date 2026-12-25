@@ -164,7 +164,7 @@ function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,n
     if(typeof journal.tryNotificationCommand==="function"&&["notification.settings.update","notification.settings.reset","notification.mark","notification.markAll"].includes(r.action)&&(!inline||compactReply&&paged&&delta)){
      const fast=gateway.dispatch(r,{nativeNotificationOnly:true,deltaBase:delta?deltaBase:null});if(fast.code!=="FAST_PATH_UNAVAILABLE")return fast;
     }
-    if(typeof journal.tryRecordWrite==="function"&&["record.create","record.update"].includes(r.action)&&(!inline||compactReply&&paged&&delta)){
+    if(typeof journal.tryRecordWrite==="function"&&["record.create","record.update","concern.append","concern.editEntry"].includes(r.action)&&(!inline||compactReply&&paged&&delta)){
      const fast=gateway.dispatch(r,{nativeFastOnly:true,deltaBase:delta?deltaBase:null});if(fast.code!=="FAST_PATH_UNAVAILABLE")return fast;
     }
     if(recordOriented&&(r.action==="record.update"&&r.payload?.target?.type==="visit"||r.action==="record.create"&&r.payload?.type==="visit")&&(!inline||paged&&delta)){

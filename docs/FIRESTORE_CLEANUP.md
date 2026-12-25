@@ -61,3 +61,6 @@ The owner notification tick now loads only indexed notification-source record ty
 
 ### Personal settings writes
 Ordinary display/preferences, favorite/pin, favorite ordering and search history changes now use the existing notes model with only personal settings, replay receipts and referenced master/target records. Native commit updates the settings row, operation receipt and head; compact delta updates the personal settings and notes generation. Profile photo changes retain the full validated media path. Regression exercises the current connected client at 100/1000 records.
+
+### Concern progress entries
+Append/edit progress entries now reuse the native single-record mutation path and preserve their original replay signatures. They load the concern and relevant original metadata, append history, notify the other member and commit atomically. Entry edits do not need related-record validation because they do not change the concern's cat scope or relationships. Attachments use the same staged-media and before-image safeguards; conflicts retain full validation. Regression exercises append and edit with the current client at 100/1000 visits.

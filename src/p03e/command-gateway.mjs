@@ -111,15 +111,16 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
      return {...resultOf(fast.data.entry),...(options.deltaBase!==null&&options.deltaBase!==undefined?{viewDelta:fast.data.delta}:{})};
     }
     if(options.nativeFastOnly){
-     const create=r.action==="record.create",type=create?p.type:p.target?.type;
-     if(!["visit","examination","note","concern","appointment","examinationPlan","calendarEvent","medicine","examinationType","appointmentPurpose"].includes(type)||!create&&r.action!=="record.update"||typeof journal.tryRecordWrite!=="function"||create&&own(p,"initialTagIds"))return no("FAST_PATH_UNAVAILABLE");
-     if((create?!exact(p,["operationId","type","fields"]):!exact(p,["operationId","target","expectedRevision","fields"])||!target(p.target)||!revision(p.expectedRevision)||p.expectedRevision<1)||!id(p.operationId)||!plain(p.fields)||own(p.fields,"primaryDoctorSnapshot"))return no("VALIDATION_ERROR");
-     const req={type,id:create?null:p.target.id,revision:create?0:p.expectedRevision,operationId:p.operationId,payload:p.fields},t=now();
+     const entryCommand=["concern.append","concern.editEntry"].includes(r.action),create=r.action==="record.create",type=entryCommand?"concern":create?p.type:p.target?.type;
+     if(!["visit","examination","note","concern","appointment","examinationPlan","calendarEvent","medicine","examinationType","appointmentPurpose"].includes(type)||!entryCommand&&!create&&r.action!=="record.update"||typeof journal.tryRecordWrite!=="function"||create&&own(p,"initialTagIds"))return no("FAST_PATH_UNAVAILABLE");
+     if(entryCommand){const edit=r.action==="concern.editEntry";if(!exact(p,["operationId","id","expectedRevision","body","occurredAt",...(edit?["entryId"]:[])])||!id(p.operationId)||!id(p.id)||!revision(p.expectedRevision)||p.expectedRevision<1||edit&&!id(p.entryId)||!(typeof p.body==="string"||plain(p.body))||!(p.occurredAt===null||typeof p.occurredAt==="string"))return no("VALIDATION_ERROR")}
+     else if((create?!exact(p,["operationId","type","fields"]):!exact(p,["operationId","target","expectedRevision","fields"])||!target(p.target)||!revision(p.expectedRevision)||p.expectedRevision<1)||!id(p.operationId)||!plain(p.fields)||own(p.fields,"primaryDoctorSnapshot"))return no("VALIDATION_ERROR");
+     const req={type,id:entryCommand?p.id:create?null:p.target.id,revision:create?0:p.expectedRevision,operationId:p.operationId,payload:entryCommand?{body:p.body,occurredAt:p.occurredAt,...(r.action==="concern.editEntry"?{entryId:p.entryId}:{})}:p.fields},t=now();
      let fastPending=null;const resolveStaged=key=>{if(!key.startsWith("local-"+actor+"-"))return null;if(fastPending===null)fastPending=staging?.open().pending??volatilePending;const m=fastPending.get(key);return m?.id===key&&m.actor===actor&&m.ready&&Number.isFinite(m.touched)&&t-m.touched<=3600000?m:null};
-     const fast=journal.tryRecordWrite({actor,req,deltaBase:options.deltaBase??null,resolveStaged,prepare:(snapshot,lookup,recordCounts)=>{
+     const fast=journal.tryRecordWrite({actor,req,command:entryCommand?r.action:null,deltaBase:options.deltaBase??null,resolveStaged,prepare:(snapshot,lookup,recordCounts)=>{
       const api=makeData(snapshot,actor,lookup,recordCounts),old=req.id===null?null:api.get(req.type,req.id);
       if(req.id!==null&&!old)return no("NOT_FOUND");
-      const result=api.save(req.type,req.payload,old?{...old,revision:req.revision}:null,req.operationId);
+      const result=entryCommand?(r.action==="concern.append"?api.appendConcern({...old,revision:req.revision},req.payload.body,req.payload.occurredAt,req.operationId):api.editConcernEntry({...old,revision:req.revision},req.payload.entryId,req.payload.body,req.payload.occurredAt,req.operationId)):api.save(req.type,req.payload,old?{...old,revision:req.revision}:null,req.operationId);
       if(!result.ok)return result;
       const record=result.item??result.data;if(api.visible.includes(record.type)){const notice=api.notifications.generate([{kind:"other_update",occurrenceId:req.operationId,at:t,recipients:["fixture-admin","fixture-member"],actor,target:{type:record.type,id:record.id}}]);if(!notice.ok)throw Error("INTEGRITY_ERROR")}
       const next=api.snapshot(),entry=locate(next,req.operationId);return entry?{ok:true,snapshot:next,entry:entry.entry}:no("INTEGRITY_ERROR");

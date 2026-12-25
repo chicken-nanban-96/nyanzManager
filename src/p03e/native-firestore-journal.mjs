@@ -222,15 +222,16 @@ function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSiz
  // Bounded ordinary saves: no historical or unrelated record query. The
  // same business model validates a mini snapshot of just the required rows.
  // All cases not proven independent fall back BEFORE any write.
- function tryRecordWrite({actor,req,deltaBase=null,prepare,resolveStaged=()=>null}){
+ function tryRecordWrite({actor,req,command=null,deltaBase=null,prepare,resolveStaged=()=>null}){
   return locked(()=>{
    if(!actors.includes(actor)||!plain(req)||!["visit","examination","note","concern","appointment","examinationPlan","calendarEvent","medicine","examinationType","appointmentPurpose"].includes(req.type)||typeof prepare!=="function"||!id(req.operationId)||!plain(req.payload)||Object.hasOwn(req.payload,"importSource")||Object.hasOwn(req.payload,"importPeriod"))return no("NOT_IMPLEMENTED");
    const t=req.type,p=req.payload,create=req.id===null,g=t==="visit"?"domain":t==="note"?"notes":"medical",other=actors.find(a=>a!==actor);
+   const entryCommand=command==="concern.append"||command==="concern.editEntry";if(command!==null&&(!entryCommand||t!=="concern"||create))return no("NOT_IMPLEMENTED");
    if(!create&&!id(req.id))return no("NOT_IMPLEMENTED");
    const deps=[],add=(type,key)=>{if(key!==null&&id(key))deps.push(recordId(type,key));else if(key!==null)throw Error("INVALID_REFERENCE")};
    if(t==="visit"){if(!Array.isArray(p.cats)||!p.cats.length||p.cats.length>20)return no("NOT_IMPLEMENTED");for(const c of p.cats)add("cat",c?.catId);add("hospital",p.hospitalId)}
    if(t==="examination"){add("cat",p.catId);add("hospital",p.hospitalId);add("examinationType",p.examinationTypeId)}
-   if(["concern","appointment","calendarEvent"].includes(t)){if(!Array.isArray(p.scope?.catIds)||p.scope.catIds.length>60)return no("NOT_IMPLEMENTED");for(const k of p.scope.catIds)add("cat",k)}
+   if(!entryCommand&&["concern","appointment","calendarEvent"].includes(t)){if(!Array.isArray(p.scope?.catIds)||p.scope.catIds.length>60)return no("NOT_IMPLEMENTED");for(const k of p.scope.catIds)add("cat",k)}
    if(t==="appointment"){if(!Array.isArray(p.purposeIds)||p.purposeIds.length>30)return no("NOT_IMPLEMENTED");add("hospital",p.hospitalId);for(const k of p.purposeIds)add("appointmentPurpose",k)}
    if(t==="examinationPlan"){add("cat",p.catId);add("hospital",p.hospitalId);add("examinationType",p.examinationTypeId)}
    if(t==="note"){if(!Array.isArray(p.scope?.catIds)||!Array.isArray(p.tagIds)||p.tagIds.length>70)return no("NOT_IMPLEMENTED");for(const k of p.scope.catIds)add("cat",k);for(const k of p.tagIds)add("tag",k);add("hospital",p.hospitalId);add("folder",p.folderId)}
@@ -238,7 +239,7 @@ function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSiz
    const keys=[...new Set(["head",...opKeys,...(rKey?[rKey]:[]),...deps,...actors.flatMap(a=>["s-"+a,"ns-"+a]),...payloadMedia.map(mediaId)])];if(keys.length>100)return no("NOT_IMPLEMENTED");
    const found=store.getMany(keys),map=new Map(keys.map((key,i)=>[key,found[i]])),h=map.get("head");
    assert(validHead(h));if(h.value.format!=="native-v2"||deltaBase!==null&&deltaBase!==h.value.generation)return no("NOT_IMPLEMENTED");
-   const shape=h.value.shape,signature=JSON.stringify(g==="domain"?{actor,req}:{actor,request:req}),prior=opKeys.map(k=>map.get(k)).filter(Boolean);
+   const shape=h.value.shape,signature=JSON.stringify(entryCommand?{actor,request:command==="concern.append"?{id:req.id,revision:req.revision,body:p.body,occurredAt:p.occurredAt}:{editConcernEntry:{id:req.id,revision:req.revision,entryId:p.entryId,body:p.body,occurredAt:p.occurredAt,operationId:req.operationId}}}:g==="domain"?{actor,req}:{actor,request:req}),prior=opKeys.map(k=>map.get(k)).filter(Boolean);
    assert(prior.length<=1);
    if(prior.length){const d=prior[0],entry=d.value.value;if(d.id!==opId(g,req.operationId)||entry.signature!==signature)return no("OPERATION_MISMATCH");if(!entry.result?.ok)return no("NOT_IMPLEMENTED");return ok({entry:copy(entry),delta:{baseGeneration:h.value.generation,generation:h.value.generation,actor,shared:{}}})}
    const current=rKey?map.get(rKey):null,old=current?.value.value??null;
@@ -249,7 +250,7 @@ function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSiz
    const missing=oldRefs.map(mediaId).filter(k=>!map.has(k));if(missing.length>100)return no("NOT_IMPLEMENTED");if(missing.length){const docs=store.getMany(missing);missing.forEach((k,i)=>map.set(k,docs[i]))}
    const media=new Map();for(const k of oldRefs){const d=map.get(mediaId(k));assert(d?.value.kind==="media"&&d.value.value.id===k&&d.value.access.includes(actor));checkRaw(d.value.value);media.set(k,clean(d.value.value))}
    const freshMedia=new Map();for(const k of newPayload){if(map.get(mediaId(k))||!k.startsWith("local-"+actor+"-"))return no("NOT_IMPLEMENTED");const m=resolveStaged(k);if(!m||m.id!==k||m.actor!==actor||!m.ready||m.received!==m.size)return no("NOT_IMPLEMENTED");const source={id:m.id,name:m.name,mime:m.mime,ext:m.ext,bytes:m.bytes,...(m.raw?{raw:m.raw}:{})},meta=inspect(source);assert(meta.size===m.size);freshMedia.set(k,{source,meta});media.set(k,meta)}
-   const lookups=["notify:"+other+":other_update:"+req.operationId];if(old&&t!=="note")lookups.push("rel:"+old.id);
+   const lookups=["notify:"+other+":other_update:"+req.operationId];if(old&&t!=="note"&&!entryCommand)lookups.push("rel:"+old.id);
    const indexed=store.query({lookups}),dedup=indexed.filter(d=>d.value.kind==="notification");assert(dedup.length<=1&&dedup.every(d=>d.value.actor===other&&d.value.value.dedupeKey==="other_update:"+req.operationId));
    if(indexed.some(d=>d.value.kind!=="notification"&&!(d.value.kind==="record"&&d.value.type==="relation")))throw Error("INTEGRITY_ERROR");
    // Fetch actual linked counterparts instead of falling back for every linked
@@ -272,10 +273,10 @@ function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSiz
    if(!fetchDeps(membershipKeys))return no("NOT_IMPLEMENTED");
    const membershipRows=[...new Set(membershipKeys)].map(k=>map.get(k));assert(membershipRows.every(Boolean));
    const relatedRows=[...partnerRows,...membershipRows];
-   const catKeys=relatedRows.flatMap(d=>{const r=d.value.value;return r.cats?r.cats.map(c=>c.catId):r.catId?[r.catId]:r.scope?.catIds??[]}).filter(id).map(k=>recordId("cat",k));
+   const catKeys=[...(entryCommand&&newPayload.length?(old.scope?.catIds??[]):[]),...relatedRows.flatMap(d=>{const r=d.value.value;return r.cats?r.cats.map(c=>c.catId):r.catId?[r.catId]:r.scope?.catIds??[]})].filter(id).map(k=>recordId("cat",k));
    if(!fetchDeps(catKeys))return no("NOT_IMPLEMENTED");
    // All-cat scopes need the complete cat master only, never all medical records. Older namespaces without the index use the existing safe fallback.
-   let allCats=[];if((newPayload.length&&p.scope?.mode==="all")||(linked.length&&(p.scope?.mode==="all"||relatedRows.some(d=>d.value.value.scope?.mode==="all")))){
+   let allCats=[];if((newPayload.length&&(entryCommand?old.scope:p.scope)?.mode==="all")||(linked.length&&(p.scope?.mode==="all"||relatedRows.some(d=>d.value.value.scope?.mode==="all")))){
     allCats=store.query({lookups:["cat:all"]});if(allCats.length!==(h.value.recordCounts.cat??0))return no("NOT_IMPLEMENTED");assert(allCats.every(d=>d.value.kind==="record"&&d.value.group==="domain"&&d.value.type==="cat"&&d.id===recordId("cat",d.value.value.id)));allCats.sort((a,b)=>a.value.order-b.value.order);for(const d of allCats)map.set(d.id,d)
    }
    const records=[...allCats,...(current?[current]:[]),...new Set([...deps,...partners,...membershipKeys,...catKeys]),...linked].map(x=>typeof x==="string"?map.get(x):x).filter(Boolean),uniqueRecords=[...new Map(records.map(d=>[d.id,d])).values()];
