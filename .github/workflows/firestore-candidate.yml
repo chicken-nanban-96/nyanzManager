@@ -22,7 +22,14 @@ jobs:
       - run: node tests/native-firestore-command-checks.mjs
       - run: node tests/native-firestore-archive-checks.mjs
       - run: node tests/native-firestore-owner-checks.mjs
-      - run: node scripts/build-firestore-native.mjs --check
+      - run: node scripts/build-firestore-native.mjs --check --out "$RUNNER_TEMP/firestore-native-quick"
+      - run: cp gas/firestore-native/README.md "$RUNNER_TEMP/firestore-native-quick/"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firestore-native-quick-${{ github.sha }}
+          path: ${{ runner.temp }}/firestore-native-quick/
+          if-no-files-found: error
+          retention-days: 14
       - run: node tests/firestore-port-checks.mjs
       - run: node tests/firestore-integration-checks.mjs
       - run: node tests/firestore-command-checks.mjs

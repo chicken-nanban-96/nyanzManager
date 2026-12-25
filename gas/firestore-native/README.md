@@ -1,0 +1,9 @@
+# Firestore native quick rehearsal (synthetic only)
+
+This package is **not the live Web App** and has no doGet/doPost. Never paste it into the live GAS project. Use the existing isolated Firestore rehearsal project only. Code.gs is the entire replacement, including OwnerQuick.gs; do not add OwnerQuick.gs separately. The appsscript.json file supplies the required scopes. The previous quick run's data and root are preserved. The V2 checkpoint is independent of V1.
+
+- `startNyanzNativeQuick`: start or resume; existing complete V2 result is returned without rewriting data.
+- `statusNyanzNativeQuick`: check the saved measurements; does not rerun the trial.
+- `stopNyanzNativeQuick`: stop only this test trigger.
+
+The test uses 100 synthetic visits, verifies the initial view and selected record, then saves a visit and creates/updates a note. It records actual Firestore API times, document counts and status. On a clean run it does not reread the just-returned record or check operation receipts before every save. A durable in-flight checkpoint ensures an interrupted write is reconciled before a retry. No production data, live deployment, or unrelated trigger is changed.
