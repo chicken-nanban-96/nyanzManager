@@ -1075,7 +1075,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
     }
     if(deferMedia&&["media.thumbnail.get","media.thumbnail.put","media.info","media.read","media.readNative"].includes(r.action)&&typeof journal.readMediaCurrent==="function"){
      if(typeof detectMedia!=="function")return no("NOT_IMPLEMENTED");if(!id(p.id)||!p.id.startsWith("local-"))return no("VALIDATION_ERROR");
-     const z=journal.readMediaCurrent(actor);if(z.ok)return readCommittedMedia(r.action,p,z.data.generation,z.data.media.find(x=>x.id===p.id)??null);if(z.code!=="NOT_IMPLEMENTED")return z;
+     const z=typeof journal.readMediaItemCurrent==="function"?journal.readMediaItemCurrent(actor,p.id):journal.readMediaCurrent(actor);if(z.ok)return readCommittedMedia(r.action,p,z.data.generation,z.data.media.find(x=>x.id===p.id)??null);if(z.code!=="NOT_IMPLEMENTED")return z;
     }
     if(r.action==="record.get"&&typeof journal.readRecordCurrent==="function"){
      if(!exact(p,["target"])||!target(p.target))return no("VALIDATION_ERROR");

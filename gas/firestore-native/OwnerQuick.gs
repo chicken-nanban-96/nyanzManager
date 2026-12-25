@@ -59,7 +59,7 @@ function nqOne_(s,e){
 function tickNyanzNativeQuick(){
  nqGuard_();const lock=LockService.getUserLock();if(!lock.tryLock(1000))return {ok:false,code:"BUSY"};let s;
  try{s=nqRead_();nqAssert_(s&&s.project===nqGuard_(),"NOT_READY");if(s.phase==="done"){nqStop_(["tickNyanzNativeQuick"]);return nqReport_(s)}if(s.error)return nqReport_(s);
- const started=Date.now();while(s.phase!=="done"&&Date.now()-started<75000){nqOne_(s,nqEnv_(s));nqSave_(s)}
+ const started=Date.now(),env=nqEnv_(s);while(s.phase!=="done"&&Date.now()-started<75000){nqOne_(s,env);nqSave_(s)}
  if(s.phase==="done")nqStop_(["tickNyanzNativeQuick"]);return nqReport_(s)
  }catch(e){if(!s)return {ok:false,code:"NOT_READY"};s.error=/^[A-Z0-9_]{1,80}$/.test(e?.message||"")?e.message:"QUICK_RUNTIME_ERROR";nqSave_(s);nqStop_(["tickNyanzNativeQuick"]);return nqReport_(s)}finally{lock.releaseLock()}
 }
