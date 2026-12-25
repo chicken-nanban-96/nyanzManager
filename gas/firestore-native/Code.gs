@@ -242,6 +242,31 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
      }
      if(options.nativeNotificationOnly)return no("FAST_PATH_UNAVAILABLE");
     }
+    if(options.nativeSettingsOnly){
+     if(typeof journal.trySettingsWrite!=="function")return no("FAST_PATH_UNAVAILABLE");
+     const op=p.operationId,rev=p.expectedRevision,action=r.action,dependencies=[];
+     if(!id(op)||!revision(rev))return no("VALIDATION_ERROR");
+     let req;
+     if(action==="settings.update"){
+      if(!exact(p,["operationId","expectedRevision","patch"])||!plain(p.patch))return no("VALIDATION_ERROR");
+      if(own(p.patch,"userProfile"))return no("FAST_PATH_UNAVAILABLE");
+      if(own(p.patch,"savedSearches")){if(!Array.isArray(p.patch.savedSearches)||p.patch.savedSearches.length>30)return no("VALIDATION_ERROR");for(const q of p.patch.savedSearches){if(!Array.isArray(q?.catIds)||!Array.isArray(q?.filters?.tagIds))return no("VALIDATION_ERROR");for(const key of q.catIds){if(!id(key))return no("VALIDATION_ERROR");dependencies.push({type:"cat",id:key})}for(const key of q.filters.tagIds){if(!id(key))return no("VALIDATION_ERROR");dependencies.push({type:"tag",id:key})}if(q.filters.hospitalId){if(!id(q.filters.hospitalId))return no("VALIDATION_ERROR");dependencies.push({type:"hospital",id:q.filters.hospitalId})}}}
+      req={operationId:op,revision:rev,patch:p.patch};
+     }else if(action==="settings.rememberSearch"){
+      if(!exact(p,["operationId","expectedRevision","keywords"])||rev<1||typeof p.keywords!=="string"||!p.keywords.trim()||p.keywords.length>1000)return no("VALIDATION_ERROR");req={operationId:op,revision:rev,keywords:p.keywords};
+     }else if(action==="settings.mark"){
+      if(!exact(p,["operationId","expectedRevision","kind","target","enabled"])||!["favorite","pin"].includes(p.kind)||!target(p.target)||typeof p.enabled!=="boolean")return no("VALIDATION_ERROR");req={operationId:op,revision:rev,kind:p.kind,target:{type:p.target.type,id:p.target.id},enabled:p.enabled};dependencies.push(req.target);
+     }else if(action==="settings.moveFavorite"){
+      if(!exact(p,["operationId","target","expectedRevision","direction"])||rev<1||!target(p.target)||![-1,1].includes(p.direction))return no("VALIDATION_ERROR");req={operationId:op,revision:rev,target:{type:p.target.type,id:p.target.id},direction:p.direction};dependencies.push(req.target);
+     }else return no("FAST_PATH_UNAVAILABLE");
+     const fast=journal.trySettingsWrite({actor,req,dependencies,deltaBase:options.deltaBase??null,prepare:snapshot=>{
+      const api=makeData(snapshot,actor,()=>null),r=req.target?api.get(req.target.type,req.target.id):null;
+      const result=action==="settings.update"?api.updateSettings(req.patch,rev,op):action==="settings.rememberSearch"?api.rememberSearch(req.keywords,op,rev):!r?no("NOT_FOUND"):action==="settings.mark"?api.setMark(r,req.kind,req.enabled,rev,op):api.moveFavorite(r,req.direction,op,rev);
+      if(!result.ok)return result;const next=api.snapshot(),entry=locate(next,op);return entry?{ok:true,snapshot:next,entry:entry.entry}:no("INTEGRITY_ERROR");
+     }});
+     if(fast.code==="NOT_IMPLEMENTED")return no("FAST_PATH_UNAVAILABLE");if(!fast.ok)return fast;
+     return {...resultOf(fast.data.entry),...(options.deltaBase!==null&&options.deltaBase!==undefined?{viewDelta:fast.data.delta}:{})};
+    }
     if(options.nativeFastOnly){
      const create=r.action==="record.create",type=create?p.type:p.target?.type;
      if(!["visit","examination","note","concern","appointment","examinationPlan","calendarEvent","medicine","examinationType","appointmentPurpose"].includes(type)||!create&&r.action!=="record.update"||typeof journal.tryRecordWrite!=="function"||create&&own(p,"initialTagIds"))return no("FAST_PATH_UNAVAILABLE");
@@ -1858,6 +1883,9 @@ function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,n
    if(!unauth&&(typeof r.auth!=="string"||!/^[A-Za-z0-9_-]{43}$/.test(r.auth)))return reply(no("UNAUTHENTICATED"));
    const result=withRequest(()=>{
     let z,base=null;
+    if(typeof journal.trySettingsWrite==="function"&&["settings.update","settings.mark","settings.moveFavorite","settings.rememberSearch"].includes(r.action)&&(!inline||compactReply&&paged&&delta)){
+     const fast=gateway.dispatch(r,{nativeSettingsOnly:true,deltaBase:delta?deltaBase:null});if(fast.code!=="FAST_PATH_UNAVAILABLE")return fast;
+    }
     if(typeof journal.tryNotificationCommand==="function"&&["notification.settings.update","notification.settings.reset","notification.mark","notification.markAll"].includes(r.action)&&(!inline||compactReply&&paged&&delta)){
      const fast=gateway.dispatch(r,{nativeNotificationOnly:true,deltaBase:delta?deltaBase:null});if(fast.code!=="FAST_PATH_UNAVAILABLE")return fast;
     }
@@ -2218,6 +2246,33 @@ function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSiz
    return ok({result:prepared.result,generation,notificationGeneration:next.generation,delta:{baseGeneration:h.value.generation,generation,actor,shared:{},notification:{generation:next.generation,sequence:next.sequence,settings:next.settings[actor],inbox:next.inbox[actor]}}})
   })
  }
+ // Personal preferences are independent of medical history. The same
+ // notes model validates the patch against only required master/target rows.
+ function trySettingsWrite({actor,req,dependencies,deltaBase=null,prepare}){
+  return locked(()=>{
+   assert(actors.includes(actor)&&id(req.operationId)&&Array.isArray(dependencies)&&typeof prepare==="function","INVALID_REFERENCE");
+   if(Object.hasOwn(req.patch??{},"userProfile"))return no("NOT_IMPLEMENTED");
+   const ops=groups.map(g=>opId(g,req.operationId)),keys=[...new Set(["head",...ops,...actors.flatMap(a=>["s-"+a,"ns-"+a]),...dependencies.map(d=>recordId(d.type,d.id))])];
+   if(keys.length>100)return no("NOT_IMPLEMENTED");
+   const values=store.getMany(keys),map=new Map(keys.map((k,i)=>[k,values[i]])),h=map.get("head");assert(validHead(h));
+   if(h.value.format!=="native-v2"||deltaBase!==null&&deltaBase!==h.value.generation)return no("NOT_IMPLEMENTED");
+   const signature=JSON.stringify({actor,request:req}),prior=ops.map(k=>map.get(k)).filter(Boolean);assert(prior.length<=1);
+   if(prior.length){const d=prior[0],entry=d.value.value;if(d.id!==opId("notes",req.operationId)||entry.signature!==signature)return no("OPERATION_MISMATCH");if(!entry.result?.ok)return no("NOT_IMPLEMENTED");return ok({entry:copy(entry),delta:{baseGeneration:h.value.generation,generation:h.value.generation,actor,shared:{}}})}
+   const docs=values.filter(d=>d&&["record","setting","aux"].includes(d.value.kind)),before=reconstruct(h.value.shape,docs,{paged:true}).snapshot,prepared=prepare(copy(before));
+   if(!prepared?.ok)return prepared??no("INTEGRITY_ERROR");
+   const next=prepared.snapshot,entry=prepared.entry,old=before.notes.settings[actor],updated=next.notes.settings[actor],other=actors.find(a=>a!==actor);
+   if(!entry?.result?.ok||entry.signature!==signature||!same(entry.result.data,updated)||updated.revision!==old.revision+1||!same(updated.userProfile??null,old.userProfile??null))return no("NOT_IMPLEMENTED");
+   if(!same(before.domain,next.domain)||!same(before.medical,next.medical)||!same(before.notifications,next.notifications)||next.notes.generation!==before.notes.generation+1||!same(before.notes.records,next.notes.records)||!same(before.notes.history,next.notes.history)||!same(before.notes.conflicts,next.notes.conflicts)||!same(before.notes.settings[other],next.notes.settings[other])||!same(next.notes.ops,{[req.operationId]:entry}))return no("NOT_IMPLEMENTED");
+   const pref=map.get("s-"+actor);assert(pref?.value.kind==="setting"&&pref.value.actor===actor);
+   const order=h.value.maxOrder+1024;assert(gen(order));
+   const changes=[{id:pref.id,version:pref.version,value:{...pref.value,value:updated}},{id:opId("notes",req.operationId),version:null,value:{kind:"operation",group:"notes",key:req.operationId,value:entry,order}}];
+   const generation=h.value.generation+1,shape=copy(h.value.shape);shape.groups.notes.generation=next.notes.generation;
+   const headNext={...h.value,generation,shape,...changedStats(h.value,changes,new Map([[pref.id,pref]]))};
+   try{store.commit([...changes,{id:"head",version:h.version,value:headNext}])}catch(e){const actual=store.get("head");if(!actual||!same(actual.value,headNext)){if(actual&&same(actual.value,h.value))return no(e.message==="CONFLICT"?"STALE_GENERATION":e.message==="WRITE_FAILED"?"WRITE_FAILED":"OUTCOME_UNKNOWN");return no("OUTCOME_UNKNOWN")}}
+   memo=null;headMemo=null;mediaMemo=null;
+   return ok({entry,delta:{baseGeneration:h.value.generation,generation,actor,shared:{notes:{generation:next.notes.generation,rows:{},history:{unchanged:true}}},settings:updated}})
+  })
+ }
  // Bounded ordinary saves: no historical or unrelated record query. The
  // same business model validates a mini snapshot of just the required rows.
  // All cases not proven independent fall back BEFORE any write.
@@ -2339,7 +2394,7 @@ function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSiz
  function portableInventory(){return locked(()=>ok(portableOf(full())))}
  function readPortableCurrent(){return locked(()=>{const x=full();return ok({inventory:portableOf(x),generation:x.generation,snapshot:copy(x.snapshot),media:x.media.map(clean)})})}
  function empty(){return locked(()=>ok(!store.get("head")&&!store.get("restore")))}
- return {initialize,initializeStep,readCurrent,readViewCurrent,prefetchForDelta,readGeneration,readSettingsCurrent,readDraftsCurrent,readTypeCurrent,readRelationsCurrent,readRecordCurrent,readHistoryCurrent,readOperationCurrent,readMediaInventoryCurrent,readMediaCurrent,readMediaItemCurrent,readOriginal,readOriginalRange,readOriginalThumbnail,commit,tryRecordWrite,tryNotificationCommand,readScheduledCurrent,commitScheduledNotifications,portableInventory,readPortableCurrent,clearRequestCache,empty,mediaLimits:{maxFile,maxCommittedBytes,maxCommittedCount,fullReadLimit:24*1024*1024,nativeOriginals:native}}
+ return {initialize,initializeStep,readCurrent,readViewCurrent,prefetchForDelta,readGeneration,readSettingsCurrent,readDraftsCurrent,readTypeCurrent,readRelationsCurrent,readRecordCurrent,readHistoryCurrent,readOperationCurrent,readMediaInventoryCurrent,readMediaCurrent,readMediaItemCurrent,readOriginal,readOriginalRange,readOriginalThumbnail,commit,tryRecordWrite,trySettingsWrite,tryNotificationCommand,readScheduledCurrent,commitScheduledNotifications,portableInventory,readPortableCurrent,clearRequestCache,empty,mediaLimits:{maxFile,maxCommittedBytes,maxCommittedCount,fullReadLimit:24*1024*1024,nativeOriginals:native}}
 }
 return {createNativeFirestoreJournal};
 

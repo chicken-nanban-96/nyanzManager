@@ -58,3 +58,6 @@ Record list/page now reads only the requested record type via a type lookup; old
 
 ### Scheduled notifications without historical reads
 The owner notification tick now loads only indexed notification-source record types, preferences/inbox and media metadata for quota alerts. Missing type indexes fall back safely. New notifications append atomically with the integrity head, while unchanged ticks perform no writes; the request-scoped schedule read is reused for the write. Existing notification deduplication, configured preferences and quota alerts remain unchanged. Regression compares a forced quota alert and repeated no-op at 100/1000 visits.
+
+### Personal settings writes
+Ordinary display/preferences, favorite/pin, favorite ordering and search history changes now use the existing notes model with only personal settings, replay receipts and referenced master/target records. Native commit updates the settings row, operation receipt and head; compact delta updates the personal settings and notes generation. Profile photo changes retain the full validated media path. Regression exercises the current connected client at 100/1000 records.
