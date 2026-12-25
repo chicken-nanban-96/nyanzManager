@@ -1,0 +1,12 @@
+# Firestore移行 ①〜④ 開発候補（2026-12-25）
+対象ブランチ: firestore-migration-20261225。main、既存GAS、既存Drive、公開URL、実データは変更しない。
+## ① 方針
+- Firestore Standard / Native、独立プロジェクト・名前空間。無料枠内、課金なし、サービスアカウント鍵なし。GASの実行者OAuthとIAMのみ、クライアントに直接Firestore権限を与えない。試験済み nyanz-lab-* は本体保存先に使わない。実プロジェクト作成と権限設定は所有者操作時にまとめる。
+- 現行API v1・認証・業務モデル・ID・revision・設定・通知・操作台帳を保持。既存schema8 journalの独立不変JSONをFirestoreに載せ替える第一候補。内容SHAの文書ID、64Ki UTF16単位の分割、最大2MiB論理オブジェクト、Firestoreの1MiB文書制限に余裕を持つ。小さいオブジェクトは1文書。HEADをupdateTime前提条件で原子的に更新、初期化マーカーを同一commit。中途半端な文書はHEADに公開しない。既存recordGraph索引・履歴索引・view packは継承する。現時点ではレコードIDをFirestore document IDに直結する最適化は未実装。実測で評価し必要なら直接record storeに移行する。
+- Firestore string field valueはインデックス除外が必要（設定候補、未適用）。既存Drive原本のID/サイズ/SHA/認可は保持。認証、staging、サムネイル、原本の処理はDrive側の既存portに残す。Firestoreには原本バイトを入れない。別ユーザーの下書き・操作台帳は既存認可を通す。
+- 本番切替は独立バックアップ・全項目一致・API実機・復元・性能ゲートが揃うまで禁止。FirestoreとDriveのHEADを暗黙にフォールバックさせない。切り戻しは新規更新も退避して照合し旧世代へ明示的に戻す。Firestoreへ書込み後の単純な旧GAS復帰は禁止。
+## ②③④ 第一実装
+- REST transport、専用journal port、server-runtimeの任意journalPort注入、synthetic candidate factoryを追加。既存のDrive portをデフォルトに維持。
+- 既存APIの認証・参照・診察/自由メモ/検査のCRUD・履歴・二重登録・競合・原本参照を実既存モデルで合成確認する候補。
+- 既存本番用GASに接続するスイッチ、実GAS実行、添付の新規stagingから確定までの追加回帰、全機能のFirestore経由回帰、直接ID検索の最適化は未完。⑤⑥のバックアップ・移行は別段階。ここでは本番切替をしない。
+- 原本をDriveから取得しているため、実機の添付速度は別途測定。今回の合成試験を実性能として扱わない。
