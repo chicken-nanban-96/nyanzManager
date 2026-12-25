@@ -22,8 +22,8 @@ function nqEnv_(s){
  d.hashBytes=b=>Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,Array.from(b,v=>v>127?v-256:v)).map(x=>(x&255).toString(16).padStart(2,"0")).join("");
  if(!s.root){s.root=DriveApp.createFolder(name).getId();nqSave_(s)}
  const root=d.drive.folder(s.root);nqAssert_(root.id===s.root&&root.name===name&&root.owner===d.ownerEmail&&root.private===true&&!root.trashed&&!root.editors.length&&!root.viewers.length,"UNSAFE_ROOT");
- for(const [k,v] of [["NQ_ENABLE","SYNTHETIC_ONLY"],["NQ_ROOT_ID",s.root]]){const old=p.get(k);nqAssert_(old===null||old===v,"UNSAFE_ROOT");if(old===null)p.set(k,v)}
- const port=createDrivePort({...d,rootId:s.root,mode:"SYNTHETIC_ONLY",keyPrefix:"NQ_",expectedRootName:name,filePrefix:"pnq-",nativeOriginals:true,fastGuard:true,reuseCreatedMeta:true});
+ for(const [k,v] of [["NQU_ENABLE","SYNTHETIC_ONLY"],["NQU_ROOT_ID",s.root]]){const old=p.get(k);nqAssert_(old===null||old===v,"UNSAFE_ROOT");if(old===null)p.set(k,v)}
+ const port=createDrivePort({...d,rootId:s.root,mode:"SYNTHETIC_ONLY",keyPrefix:"NQU_",expectedRootName:name,filePrefix:"pnq-",nativeOriginals:true,fastGuard:true,reuseCreatedMeta:true});
  const metrics={get:0,batchGet:0,query:0,commit:0,readDocuments:0,writeDocuments:0,httpMs:0};
  const request=({method,url,body})=>{
   let kind=method==="get"?"get":url.endsWith(":batchGet")?"batchGet":url.endsWith(":runQuery")?"query":"commit";
