@@ -30,3 +30,8 @@
 
 ## ⑦ 実環境試験準備: 通信まとめ処理
 Firestore側のみ、既存journalのpublishIndex内で未確定の不変JSONをバッファし、HEAD確定前に実RESTのbatchGet/commit/readbackで全件照合。ロック内の一時キャッシュのみ、失敗時にHEADを切り替えない。full graph読取も文書参照をまとめて取得する。Drive既定経路は変更しない。実測で性能ゲート判定が必要。
+
+## ⑦ 所有者実環境リハーサル（候補）
+- 新規スタンドアロンGASのみ。既存の検証用GCP nyanz-lab-* も明示指定で利用可能だが独立namespaceに限定し、既存ラボのGAS/データを使わない。Firestore本番用プロジェクトは別。スクリプトプロパティ NYANZ_FS_REHEARSAL_PROJECT に検証プロジェクトIDを指定。startNyanzFirestoreRehearsal で専用フォルダ・独立namespaceを作成し1分トリガーを設定。statusNyanzFirestoreRehearsal で結果。エラー時停止、再実行は同じstateから。実GASで未実施。
+- 100/1000件の架空診察記録＋既存モデルの架空マスタを使う。Drive退避、検証、Firestore移行、view.load、詳細、診察更新、メモ新規/更新。100件ケースのみ約1MiB PDFを実際のAPIでアップロード・添付保存・別ユーザー取得・SHA検証、Firestoreから汎用JSON退避、全件/選択復元。通常ユーザー認証には架空セッションを使用。OAuth本人ログイン・iPhone UI性能は別途。合成テストの時間は実性能ではない。
+- quotaは実API要求単位で保守的に日次30,000読取/12,000書込を予約。既存ラボ等の消費量は把握不可、超過時に再開を促す。課金・既存の設定を変更しない。プロパティへの予約書込も試験時間に含む。完了はphase=done。元データを消さない。定期バックアップ画面接続、本番切替のゲートは未実装。

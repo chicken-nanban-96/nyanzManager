@@ -22,7 +22,7 @@ jobs:
       - run: node tests/firestore-integration-checks.mjs
       - run: node tests/firestore-command-checks.mjs
       - run: node tests/firestore-logical-archive-checks.mjs
-      - run: node scripts/build-firestore-candidate.mjs --out "$RUNNER_TEMP/firestore-owner-smoke"
+      - run: node scripts/build-firestore-candidate.mjs --check --out "$RUNNER_TEMP/firestore-owner-smoke"
       - uses: actions/upload-artifact@v4
         with:
           name: firestore-owner-smoke-${{ github.sha }}
