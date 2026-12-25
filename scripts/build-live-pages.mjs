@@ -40,6 +40,17 @@ try{
  html=html.replace(/<link\b[^>]*\brel=["'](?:apple-touch-icon(?:-precomposed)?|(?:shortcut )?icon)["'][^>]*>/gi,"").replace("</head>",'<link rel="apple-touch-icon" sizes="192x192" href="./apple-touch-icon.png"><link rel="icon" type="image/png" sizes="192x192" href="./favicon.png"><link rel="shortcut icon" href="./favicon.ico"></head>');
  const release=sha(JSON.stringify([...modules,...stable,["index.html",html]].map(([p,b])=>[p,sha(b)]).sort(([a],[b])=>a.localeCompare(b))));
  html=html.replaceAll("./releases/"+old+"/","./releases/"+release+"/");
+ // Derive the displayed build identity from the same content hash used by
+ // the release path; source date is the commit date in Japan, not login time.
+ let sourceDate="";
+ try{
+  const stamp=execFileSync("git",["-C",root,"show","-s","--format=%cI","HEAD"],{encoding:"utf8"}).trim();
+  if(Number.isFinite(Date.parse(stamp)))sourceDate=new Date(Date.parse(stamp)+9*60*60*1000).toISOString().slice(0,10);
+ }catch{}
+ const releaseLabel="UI "+release.slice(0,10)+(sourceDate?" · "+sourceDate:"");
+ assert.ok(html.includes('<p class="login-version" data-release-version hidden></p>'));
+ html=html.replace('<p class="login-version" data-release-version hidden></p>','<p class="login-version" data-release-version>'+releaseLabel+'</p>').replace('<body data-live-ui="true">','<body data-live-ui="true" data-release-label="'+releaseLabel+'">');
+
  const files=new Map([["connected/live/index.html",html],...[...stable].map(([p,b])=>["connected/live/"+p,b]),...[...modules].map(([p,b])=>["connected/live/releases/"+release+"/"+p,b])]);
  const manifest={schema:1,mode:"DISABLED_LIVE_PRIVATE",release,files:[...files].map(([path,body])=>({path,sha256:sha(body),bytes:Buffer.byteLength(body)}))};
  files.set("connected/live/release.json",JSON.stringify(manifest,null,2)+"\n");
