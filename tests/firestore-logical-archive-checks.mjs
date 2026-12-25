@@ -30,7 +30,7 @@ assert.ok(model.save("note",{...fields(photo.id),title:"更新済み"},n.item,"l
 const snapshot=model.snapshot();assert.ok(source.initialize(snapshot,id=>originals.find(m=>m.id===id)).ok);const initial=source.readCurrent({metadataOnly:true}).data;
 const files=new Map();let binaryWrites=0;
 const archive={readText:k=>files.has(k)?files.get(k):null,putText(k,v){assert.ok(!files.has(k));files.set(k,v)},readBinary:k=>files.has(k)?new Uint8Array(files.get(k)):null,putBinary(k,v){assert.ok(!files.has(k));binaryWrites++;files.set(k,new Uint8Array(v))}};
-const service=()=>createLogicalArchive({archive,sourceId:"source",archiveId:"archive",hash,hashBytes:hash,byteSize,now});
+const service=()=>createLogicalArchive({archive,sourceId:"source",archiveId:"archive",hash,hashBytes:hash,byteSize,now,onError:e=>{console.error(e.stack)}});
 let a=service(),z=a.captureStep({run:"first",sourceJournal:source,sourcePort:drive.port,maxFiles:1});assert.ok(z.ok,z.code);assert.equal(z.data.complete,false);assert.equal(a.exportJson("first").code,"NOT_READY");
 a=service();z=a.captureStep({run:"first",sourceJournal:source,sourcePort:drive.port,maxFiles:1});assert.ok(z.ok,z.code);assert.equal(z.data.complete,true);assert.equal(binaryWrites,2);
 assert.deepEqual(a.exportJson("first").data.snapshot,initial.snapshot);assert.equal(a.verifyStep("first",0,1).data.complete,false);assert.equal(a.verifyStep("first",1,1).data.complete,true);
