@@ -53,7 +53,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
      }
   return no("NOT_IMPLEMENTED");
  }
- function dispatch(r){
+ function dispatch(r,options={}){
   try{
    const direct=r?.action==="media.upload"&&binaryTransfer&&staging?.native;
    if(!exact(r,["apiVersion","requestId","action","auth","payload"])||r.apiVersion!==1||!id(r.requestId)||!plain(r.payload)||!safe(direct?{...r,payload:{...r.payload,base64:""}}:r)||(!direct&&byteSize(JSON.stringify(r))>512*1024))return no("VALIDATION_ERROR");
@@ -65,6 +65,20 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
     // No arbitrary user-ID substitution, no role supplied by caller.
     if(!((actor==="fixture-admin"&&u.role==="admin")||(actor==="fixture-member"&&u.role==="member")))return no("FORBIDDEN");
     let p=r.payload,submitted=null;
+    if(options.fastOnly){
+     if(r.action!=="record.update"||p.target?.type!=="visit"||typeof journal.tryVisitUpdate!=="function")return no("FAST_PATH_UNAVAILABLE");
+     if(!exact(p,["operationId","target","expectedRevision","fields"])||!target(p.target)||!revision(p.expectedRevision)||p.expectedRevision<1||!id(p.operationId)||!plain(p.fields)||own(p.fields,"primaryDoctorSnapshot"))return no("VALIDATION_ERROR");
+     const req={type:"visit",id:p.target.id,revision:p.expectedRevision,operationId:p.operationId,payload:p.fields},t=now();
+     const fast=journal.tryVisitUpdate({actor,req,deltaBase:options.deltaBase??null,prepare:(snapshot,lookup)=>{
+      const api=makeData(snapshot,actor,lookup),old=api.get("visit",req.id);if(!old)return no("NOT_FOUND");
+      const result=api.save("visit",req.payload,{...old,revision:req.revision},req.operationId);if(!result.ok)return result;
+      const n=api.notifications.generate([{kind:"other_update",occurrenceId:req.operationId,at:t,recipients:["fixture-admin","fixture-member"],actor,target:{type:"visit",id:req.id}}]);if(!n.ok)return n;
+      const next=api.snapshot(),entry=locate(next,req.operationId);
+      return entry?.kind==="domain"?{ok:true,snapshot:next,entry:entry.entry}:no("INTEGRITY_ERROR");
+     }});
+     if(fast.code==="NOT_IMPLEMENTED")return no("FAST_PATH_UNAVAILABLE");if(!fast.ok)return fast;
+     return {...resultOf(fast.data.entry),...(options.deltaBase!==null&&options.deltaBase!==undefined?{viewDelta:fast.data.delta}:{})};
+    }
     if(["backup.exportManifest","backup.exportSnapshot","backup.exportOriginal"].includes(r.action)){
      if(u.role!=="admin")return no("FORBIDDEN");
      if(typeof backupControl!=="function")return no("NOT_IMPLEMENTED");
@@ -103,6 +117,12 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
     if(deferMedia&&["media.thumbnail.get","media.thumbnail.put","media.info","media.read","media.readNative"].includes(r.action)&&typeof journal.readMediaCurrent==="function"){
      if(typeof detectMedia!=="function")return no("NOT_IMPLEMENTED");if(!id(p.id)||!p.id.startsWith("local-"))return no("VALIDATION_ERROR");
      const z=journal.readMediaCurrent(actor);if(z.ok)return readCommittedMedia(r.action,p,z.data.generation,z.data.media.find(x=>x.id===p.id)??null);if(z.code!=="NOT_IMPLEMENTED")return z;
+    }
+    if(r.action==="record.get"&&typeof journal.readRecordCurrent==="function"){
+     if(!exact(p,["target"])||!target(p.target))return no("VALIDATION_ERROR");
+     const z=journal.readRecordCurrent(p.target.type,p.target.id);
+     if(z.ok)return z.data.item.deletedAt?no("NOT_FOUND"):ok(z.data);
+     if(z.code!=="NOT_IMPLEMENTED"&&z.code!=="VALIDATION_ERROR")return z;
     }
     const read=r.action==="view.load"&&p.historyMode==="paged"&&p.includeDrafts===true&&typeof journal.readViewCurrent==="function"&&deferMedia?journal.readViewCurrent():journal.readCurrent(deferMedia?{metadataOnly:true}:undefined);if(!read.ok)return read;
     const {snapshot:s,generation,media=[]}=read.data,committed=new Map(media.map(m=>[m.id,m])),t=now();

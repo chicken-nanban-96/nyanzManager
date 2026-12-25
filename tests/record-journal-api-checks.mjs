@@ -40,7 +40,17 @@ const fields={date:first.date.value,hospitalId:first.hospitalId,doctorKind:first
 const req={operationId:"visit-edit",target:{type:"visit",id:first.id},expectedRevision:first.revision,fields};
 const get=(t,i)=>send("record.get",{target:{type:t,id:i}});
 const oldSecond=j().readRecordCurrent("visit",second.id).data.item,oldManifest=JSON.parse(src.files.get(src.head().manifest.key));
-const v=send("record.update",req);assert.ok(v.ok,v.code);assert.equal(v.data.revision,first.revision+1);
+const beforeFast=j().readCurrent({metadataOnly:true}).data;
+const expected=createDemoData({initialState:beforeFast.snapshot,actor:"fixture-admin",uuid,now,mediaLookup:id=>beforeFast.media.find(m=>m.id===id)});
+const e=expected.save("visit",fields,first,"visit-edit");assert.ok(e.ok,e.code);
+assert.ok(expected.notifications.generate([{kind:"other_update",occurrenceId:"visit-edit",at:time,recipients:["fixture-admin","fixture-member"],actor:"fixture-admin",target:{type:"visit",id:first.id}}]).ok);
+const expectedSnapshot=expected.snapshot();expectedSnapshot.drafts=beforeFast.snapshot.drafts;
+src.reset();
+const v=send("record.update",req,admin,{includeView:true,historyMode:"paged",deltaBase:beforeFast.generation});assert.ok(v.ok,v.code);assert.equal(v.data.revision,first.revision+1);
+assert.ok(v.viewDelta&&!v.view,"must return direct delta, not full projection");
+assert.equal(v.viewDelta.baseGeneration,beforeFast.generation);assert.equal(v.viewDelta.shared.domain.rows.visit.upsert[0].id,first.id);
+const measured=src.metrics();assert.ok(measured.reads<40,JSON.stringify(measured));assert.deepEqual(j().readCurrent({metadataOnly:true}).data.snapshot,expectedSnapshot);console.log("Selective authenticated visit update IO:",JSON.stringify(measured));
+
 server=make();assert.deepEqual(get("visit",second.id).data.item,oldSecond);assert.equal(get("visit",first.id).data.item.revision,first.revision+1);
 assert.equal(send("record.update",req).data.id,first.id);
 assert.equal(send("record.update",{...req,operationId:"stale-visit"}).code,"CONFLICT");
