@@ -49,3 +49,6 @@ The isolated native build excludes legacy visit fast-path routing and legacy sna
 
 ### All-cat attachment and relation dependencies
 An indexed cat-master lookup now supplies the full cat scope only when needed for canonical attachment naming or linked-record validation. A count check against the native head makes older unindexed test namespaces fall back safely rather than validate against incomplete cat data. A new regression exercises an all-cat note with an original at both 100 and 1000 visits.
+
+### Notification isolation
+Notification list/preferences and ordinary notification mutations use only notification inbox/preferences and the head. The existing notification business rules are shared by both execution paths. Changes are atomically committed with the native integrity head; compact responses carry only the actor's notification projection. Before fallback delta prefetch, authenticate the session to avoid expensive reads for invalid sessions. No live deployment in this change.

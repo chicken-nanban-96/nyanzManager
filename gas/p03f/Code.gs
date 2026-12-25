@@ -973,12 +973,21 @@ const core=["cat","hospital","visit","chartNumber"],medical=["medicine","examina
 const ok=data=>({ok:true,code:"OK",data}),no=code=>({ok:false,code});
 const clone=x=>JSON.parse(JSON.stringify(x));
 function safe(x,depth=0){if(depth>40)return false;if(x===null||typeof x==="boolean")return true;if(typeof x==="number")return Number.isFinite(x);if(typeof x==="string")return x.length<=262144;if(Array.isArray(x))return x.length<=10000&&x.every(v=>safe(v,depth+1));return plain(x)&&Object.keys(x).length<=1000&&Object.keys(x).every(k=>!["__proto__","prototype","constructor"].includes(k)&&safe(x[k],depth+1))}
-function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSize,detectMedia,staging=null,now=()=>Date.now(),deferMedia=false,storageQuota=null,deltaViews=false,backupControl=null,thumbnailStore=null,hashBytes=null,binaryTransfer=null,prepareVisit=null}){
+function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSize,detectMedia,staging=null,now=()=>Date.now(),deferMedia=false,storageQuota=null,deltaViews=false,backupControl=null,thumbnailStore=null,hashBytes=null,binaryTransfer=null,prepareVisit=null,makeNotifications=null}){
  if(mode!=="SYNTHETIC_ONLY"||typeof withRequestLock!=="function")throw Error("DISABLED");
  // Private staging is deliberately volatile until a record commits the original.
  const volatilePending=new Map(),chunkLimit=65536,uploadChunkLimit=131072,fileLimit=journal.mediaLimits?.maxFile??12*1024*1024,stageLimit=24*1024*1024,totalLimit=journal.mediaLimits?.maxCommittedBytes??stageLimit,countLimit=journal.mediaLimits?.maxCommittedCount??100;
  const hex=b=>Array.from(b,x=>x.toString(16).padStart(2,"0")).join("");
  const meta=m=>({id:m.id,name:m.name,mime:m.mime,ext:m.ext,size:m.size??m.bytes.length});
+ function notificationCommand(n,actor,action,p,version){
+  if(action==="notification.list"){if(!exact(p,["unreadOnly"])||typeof p.unreadOnly!=="boolean")return no("VALIDATION_ERROR");return n.list(actor,p.unreadOnly)}
+  if(action==="notification.settings.get"){if(!exact(p,[]))return no("VALIDATION_ERROR");return n.getSettings(actor)}
+  if(action==="notification.mark"){if(!exact(p,["id"])||!id(p.id))return no("VALIDATION_ERROR");return n.mark(actor,p.id)}
+  const update=action==="notification.settings.update";
+  if(!exact(p,update?["expectedGeneration","patches"]:["expectedGeneration"])||!revision(p.expectedGeneration)||update&&(!plain(p.patches)||!Object.keys(p.patches).length||Object.values(p.patches).some(x=>!plain(x)||!Object.keys(x).length)))return no("VALIDATION_ERROR");
+  if(p.expectedGeneration!==version)return no("STALE_NOTIFICATION_GENERATION");
+  return update?n.setMany(actor,p.patches):action==="notification.settings.reset"?n.reset(actor):n.markAll(actor)
+ }
  function locate(s,op){const a=[["domain",s.domain.operations],["medical",s.medical.ops],["notes",s.notes.ops]].filter(([k,m])=>own(m,op));if(a.length>1)throw Error("INTEGRITY_ERROR");if(!a.length)return null;const [kind,m]=a[0],entry=m[op],sig=JSON.parse(entry.signature);return {kind,entry,sig}}
  function resultOf(entry){const r=entry.result;return r.ok?ok(clone(r.item??r.data??null)):no(r.code==="CONFLICT"?"CONFLICT":r.code||"VALIDATION_ERROR")}
  function target(x){return exact(x,["type","id"])&&[...types,"benefitUse"].includes(x.type)&&id(x.id)}
@@ -1031,6 +1040,17 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
     // No arbitrary user-ID substitution, no role supplied by caller.
     if(!((actor==="fixture-admin"&&u.role==="admin")||(actor==="fixture-member"&&u.role==="member")))return no("FORBIDDEN");
     let p=r.payload,submitted=null;
+    if(options.nativeNotificationOnly||r.action.startsWith("notification.")&&["notification.list","notification.settings.get"].includes(r.action)){
+     if(typeof journal.tryNotificationCommand==="function"&&typeof makeNotifications==="function"){
+      const read=r.action==="notification.list"||r.action==="notification.settings.get";
+      const fast=journal.tryNotificationCommand({actor,action:r.action,deltaBase:options.deltaBase??null,prepare:state=>{
+       const n=makeNotifications(state),result=notificationCommand(n,actor,r.action,p,state.generation);if(!result.ok)return result;return {ok:true,result:result.data,...(read?{}:{snapshot:n.snapshot()})}
+      }});
+      if(fast.ok){const x=fast.data,data={generation:x.generation,notificationGeneration:x.notificationGeneration,...(read?(r.action==="notification.list"?x.result:{settings:x.result}):{result:x.result})};return {...ok(data),...(options.deltaBase!==null&&options.deltaBase!==undefined&&x.delta?{viewDelta:x.delta}:{})}}
+      if(fast.code!=="NOT_IMPLEMENTED")return fast;
+     }
+     if(options.nativeNotificationOnly)return no("FAST_PATH_UNAVAILABLE");
+    }
     if(options.nativeFastOnly){
      const create=r.action==="record.create",type=create?p.type:p.target?.type;
      if(!["visit","examination","note","concern","appointment","examinationPlan","calendarEvent","medicine","examinationType","appointmentPurpose"].includes(type)||!create&&r.action!=="record.update"||typeof journal.tryRecordWrite!=="function"||create&&own(p,"initialTagIds"))return no("FAST_PATH_UNAVAILABLE");
@@ -1324,26 +1344,10 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
     // Notification mutations use explicit desired state or a generation check.
     // Never accept a recipient, event candidate, delivery result or arbitrary inbox from a client.
     if(r.action.startsWith("notification.")){
-     const n=api.notifications,version=s.notifications.generation;
-     if(r.action==="notification.list"){
-      if(!exact(p,["unreadOnly"])||typeof p.unreadOnly!=="boolean")return no("VALIDATION_ERROR");
-      const result=n.list(actor,p.unreadOnly);return result.ok?ok({generation,notificationGeneration:version,...result.data}):no(result.code);
-     }
-     if(r.action==="notification.settings.get"){
-      if(!exact(p,[]))return no("VALIDATION_ERROR");const result=n.getSettings(actor);
-      return result.ok?ok({generation,notificationGeneration:version,settings:result.data}):no(result.code);
-     }
-     let result;
-     if(r.action==="notification.mark"){
-      if(!exact(p,["id"])||!id(p.id))return no("VALIDATION_ERROR");
-      result=n.mark(actor,p.id); // explicit read state, idempotent without an operation ID
-     }else{
-      const update=r.action==="notification.settings.update";
-      if(!exact(p,update?["expectedGeneration","patches"]:["expectedGeneration"])||!revision(p.expectedGeneration)||update&&(!plain(p.patches)||!Object.keys(p.patches).length||Object.values(p.patches).some(x=>!plain(x)||!Object.keys(x).length)))return no("VALIDATION_ERROR");
-      if(p.expectedGeneration!==version)return no("STALE_NOTIFICATION_GENERATION");
-      result=update?n.setMany(actor,p.patches):r.action==="notification.settings.reset"?n.reset(actor):n.markAll(actor);
-     }
+     const n=api.notifications,version=s.notifications.generation,result=notificationCommand(n,actor,r.action,p,version);
      if(!result.ok)return no(result.code||"VALIDATION_ERROR");
+     if(r.action==="notification.list")return ok({generation,notificationGeneration:version,...result.data});
+     if(r.action==="notification.settings.get")return ok({generation,notificationGeneration:version,settings:result.data});
      const next=api.snapshot(),write=journal.commit(next,generation,lookup);
      if(!write.ok)return no(write.code||"MAINTENANCE");
      return ok({generation:write.data.generation,notificationGeneration:next.notifications.generation,result:result.data});
@@ -2615,7 +2619,7 @@ function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,n
   const next={domain:domain.snapshot(),notifications:notifications.snapshot()},entry=next.domain.operations[req.operationId];
   return entry?{ok:true,snapshot:next,entry}:no("INTEGRITY_ERROR");
  }
- const gateway=createCommandGateway({auth,journal,prepareVisit,mode,byteSize,detectMedia,staging,now,hashBytes,binaryTransfer,deferMedia,storageQuota,deltaViews,backupControl,thumbnailStore:deferMedia&&typeof port.readDerived==="function"&&typeof port.writeDerived==="function"?{hash,read:port.readDerived,write:port.writeDerived}:null,withRequestLock(fn){requireRequest();return fn()},makeData:(initialState,actor,mediaLookup,recordCounts)=>createDemoData({initialState,actor,mediaLookup,recordCounts,uuid,now:()=>new Date(now()).toISOString()})});
+ const gateway=createCommandGateway({auth,journal,prepareVisit,makeNotifications:initialState=>createNotifications({initialState,now}),mode,byteSize,detectMedia,staging,now,hashBytes,binaryTransfer,deferMedia,storageQuota,deltaViews,backupControl,thumbnailStore:deferMedia&&typeof port.readDerived==="function"&&typeof port.writeDerived==="function"?{hash,read:port.readDerived,write:port.writeDerived}:null,withRequestLock(fn){requireRequest();return fn()},makeData:(initialState,actor,mediaLookup,recordCounts)=>createDemoData({initialState,actor,mediaLookup,recordCounts,uuid,now:()=>new Date(now()).toISOString()})});
  // Owner-only method. Never exposed through the request router.
  function initializeFixtures(){try{return withRequest(()=>{checkAuth(port.readAuth());const data=createDemoData({uuid,now:()=>new Date(now()).toISOString()});return journal.initialize(data.snapshot())})}catch(e){return no(e.message==="BUSY"?"BUSY":"MAINTENANCE")}}
  // Owner-only tick, suitable for a time-driven GAS trigger. No HTTP route.
@@ -2689,6 +2693,9 @@ function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,n
    if(!unauth&&(typeof r.auth!=="string"||!/^[A-Za-z0-9_-]{43}$/.test(r.auth)))return reply(no("UNAUTHENTICATED"));
    const result=withRequest(()=>{
     let z,base=null;
+    if(typeof journal.tryNotificationCommand==="function"&&["notification.settings.update","notification.settings.reset","notification.mark","notification.markAll"].includes(r.action)&&(!inline||compactReply&&paged&&delta)){
+     const fast=gateway.dispatch(r,{nativeNotificationOnly:true,deltaBase:delta?deltaBase:null});if(fast.code!=="FAST_PATH_UNAVAILABLE")return fast;
+    }
     if(typeof journal.tryRecordWrite==="function"&&["record.create","record.update"].includes(r.action)&&(!inline||compactReply&&paged&&delta)){
      const fast=gateway.dispatch(r,{nativeFastOnly:true,deltaBase:delta?deltaBase:null});if(fast.code!=="FAST_PATH_UNAVAILABLE")return fast;
     }
@@ -2696,7 +2703,7 @@ function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,n
      const fast=gateway.dispatch(r,{fastOnly:true,deltaBase:delta?deltaBase:null});
      if(fast.code!=="FAST_PATH_UNAVAILABLE")return fast;
     }
-    if(delta){try{if(typeof journal.prefetchForDelta==="function")journal.prefetchForDelta();const a=gateway.dispatch({apiVersion:1,requestId:r.requestId,action:"view.load",auth:r.auth,payload:{includeDrafts:true,...(paged?{historyMode:"paged"}:{})}});if(a.ok&&a.data.generation===deltaBase)base=a.data}catch{}}
+    if(delta){try{const authorized=auth.dispatch({apiVersion:1,action:"session.me",auth:r.auth,payload:{}});if(!authorized.ok)return no(authorized.code||"UNAUTHENTICATED");if(typeof journal.prefetchForDelta==="function")journal.prefetchForDelta();const a=gateway.dispatch({apiVersion:1,requestId:r.requestId,action:"view.load",auth:r.auth,payload:{includeDrafts:true,...(paged?{historyMode:"paged"}:{})}});if(a.ok&&a.data.generation===deltaBase)base=a.data}catch{}}
     if(authActions.includes(r.action))z=auth.dispatch(r);
     else if(!staging&&!allowVolatileMedia&&volatileMedia.includes(r.action)){const a=auth.dispatch({apiVersion:1,action:"session.me",auth:r.auth,payload:{}});return a.ok?no("STAGING_NOT_CONNECTED"):a}
     else z=gateway.dispatch(r);

@@ -4,11 +4,11 @@ function resolve(path,relative){const out=[];for(const p of (path.slice(0,path.l
 const once=(s,a,b)=>{if(s.split(a).length!==2)throw Error("unexpected "+a.slice(0,100));return s.replace(a,b)};
 const cut=(s,a,b)=>{const x=s.indexOf(a),y=s.indexOf(b,x+a.length);if(x<0||y<0)throw Error("native strip boundary "+a);return s.slice(0,x)+s.slice(y)};
 function stripNativeGateway(s){
- s=once(s,",prepareVisit=null})","})");
+ s=once(s,",prepareVisit=null,makeNotifications=null})",",makeNotifications=null})");
  return cut(s,"    if(options.fastOnly){",'    if(["backup.exportManifest"');
 }
 function stripNativeRuntime(s){
- for(const name of ["validateSnapshot","createP03","createNotifications","createRichCodec"]){const pattern=new RegExp("^const \\{"+name+"\\}=M\\d+;\\n\\n","m");if(!pattern.test(s))throw Error("native import "+name);s=s.replace(pattern,"")}
+ for(const name of ["validateSnapshot","createP03","createRichCodec"]){const pattern=new RegExp("^const \\{"+name+"\\}=M\\d+;\\n\\n","m");if(!pattern.test(s))throw Error("native import "+name);s=s.replace(pattern,"")}
  s=once(s,"reuseParts=false,compact=false,","");s=once(s,"cacheHead=false,","");s=once(s,"recordOriented=false,journalPort=null,","");
  s=once(s,' const dataPort=journalPort??port;\n if(journalPort&&[dataPort.withLock,dataPort.readHead,dataPort.writeHead,dataPort.putBlob,dataPort.getBlob].some(f=>typeof f!=="function"))throw Error("DISABLED");',' const dataPort=port;');
  s=once(s,"requestCache=null,cachedUnits=0,requestAuth=null,requestHead=undefined,requestToken=null","requestAuth=null,requestToken=null");
@@ -17,7 +17,7 @@ function stripNativeRuntime(s){
  s=cut(s,'  ...(typeof dataPort.beginBatch===',' };');
  s=once(s,"reuseParts,compact,deferMedia,recordOriented,requestScope:","deferMedia,requestScope:");
  s=cut(s," function prepareVisit("," const gateway=createCommandGateway(");
- s=once(s,"{auth,journal,prepareVisit,mode,","{auth,journal,mode,");
+ s=once(s,"{auth,journal,prepareVisit,makeNotifications:","{auth,journal,makeNotifications:");
  s=cut(s,"    if(recordOriented&&","    if(delta){");
  return s;
 }
