@@ -237,3 +237,35 @@ button[aria-pressed=true]>.selection-indicator::after,.regular-options input:che
 .selection-indicator.selection-radio{border-radius:50%;border-color:var(--accent);background:var(--card);color:var(--accent)}
 .selection-indicator.selection-radio::after{width:.42em;height:.42em;border:0;border-radius:50%;background:currentColor;transform:none}
 button[aria-pressed=true]>.selection-indicator.selection-radio,.regular-options input:checked+span>.selection-indicator.selection-radio{background:var(--card);color:var(--accent)}
+
+/* Consistent form choices: native controls remain real inputs and retain
+   their labels, keyboard interaction, FormData and existing save behaviour. */
+input[type=radio],input[type=checkbox]:not([data-regular]):not([name^="solensia-"]){
+ -webkit-appearance:none;appearance:none;display:inline-grid;place-content:center;
+ flex:0 0 auto;width:20px;height:20px;min-width:20px;min-height:20px;
+ padding:0;margin:0;vertical-align:middle;border:1.5px solid var(--accent);
+ background:var(--card);color:var(--accent);cursor:pointer
+}
+input[type=checkbox]:not([data-regular]):not([name^="solensia-"]){border-radius:3px}
+input[type=checkbox]:not([data-regular]):not([name^="solensia-"]):checked{background:var(--accent);color:var(--card)}
+input[type=checkbox]:not([data-regular]):not([name^="solensia-"]):checked::after{
+ content:"";width:5px;height:9px;border:solid currentColor;border-width:0 2px 2px 0;transform:translateY(-1px) rotate(45deg)
+}
+input[type=radio]{border-radius:50%}
+input[type=radio]:checked{background:radial-gradient(circle,currentColor 0 34%,transparent 38%),var(--card)}
+input[type=radio]:disabled,input[type=checkbox]:disabled{opacity:.55;cursor:default}
+.tag-wrap .tag-check input[type=checkbox]{width:16px;height:16px;min-width:16px;min-height:16px}
+.tag-wrap .tag-check input[type=checkbox]:checked::after{width:4px;height:7px}
+.check,.palette-option{gap:8px}
+.cat-checks .check{gap:6px}
+.check input[type=radio],.palette-option input[type=radio]{margin:0;flex-shrink:0}
+.chips.tag-wrap{flex-wrap:wrap;overflow:visible}
+.chips.tag-wrap button{flex:0 1 auto;white-space:normal;max-width:100%;overflow-wrap:anywhere}
+.heading>.actions,.section-head>.actions{flex-wrap:wrap;justify-content:flex-end;flex:0 1 auto}
+.heading>.actions button,.section-head>.actions button{white-space:nowrap}
+.heading h1,.section-head h2{min-width:0;overflow-wrap:anywhere}
+button[data-action]:not([aria-pressed]):not([aria-current]):not(.primary):not(.item):not(.catcard):not(.shell-button):not(.day):not(.feature-button):not(.plain-remove){border-color:color-mix(in srgb,var(--accent) 45%,var(--line))}
+@media(forced-colors:active){
+ input[type=radio],input[type=checkbox]:not([data-regular]):not([name^="solensia-"]){appearance:auto;-webkit-appearance:auto}
+ input[type=checkbox]:checked::after{content:none}
+}
