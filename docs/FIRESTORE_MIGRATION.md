@@ -39,3 +39,7 @@ Firestore側のみ、既存journalのpublishIndex内で未確定の不変JSONを
 ## ⑦ バックアップAPI互換候補
 - 既存ZIPダウンロード、復元一覧・プレビューに対応する論理アーカイブ読取メソッドを追加。バックアップ世代番号、全体・原本SHA、既存ページ形式を維持。
 - 手動依頼、定期設定、進捗、完了履歴、失敗時停止・再開、失敗した処理の放棄（ファイル削除なし）、復元計画の受付、完全削除ガードを備える独立コントローラを追加。既存APIの認可を前提にし、保存層/アーカイブ処理中に管理状態の物理ロックを保持しない。現時点はモジュール単体候補。実際の本番GAS・管理画面への配線、物理整理、容量表示、実環境性能確認は未完了。
+
+## 2026-12-25 性能リハーサル結果と方針変更
+- 実GAS 100件: view 6.861s、detail 4.147s、visit update 8.427s、note create 19.742s、note update 27.126s。1000件: view 10.183s、detail 4.170s、visit update 12.269s。採用不可。従来graph/immutable blobのFirestore載せ替えを本番候補から除外。既存の試験結果は保持。
+- 新候補 native-firestore-*: stable doc IDによる記録単位の保存、履歴/操作結果/通知/設定/原本参照も別文書。既存業務検証を維持し、変更文書のみFirestore atomic commit。通常保存で旧HEAD graph、分割blob、SHA bucketを作らない。順序は疎なorderで保持。詳細は直接batchGet、全体はnative query。現時点は第一実装、実測前。本番・旧試験領域には触れない。
