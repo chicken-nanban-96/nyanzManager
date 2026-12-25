@@ -54,7 +54,7 @@ const measured=src.metrics();assert.ok(measured.reads<=12&&measured.writes===2,J
 server=make();assert.deepEqual(get("visit",second.id).data.item,oldSecond);assert.equal(get("visit",first.id).data.item.revision,first.revision+1);
 assert.equal(send("record.update",req).data.id,first.id);
 assert.equal(send("record.update",{...req,operationId:"stale-visit"}).code,"CONFLICT");
-const page=send("record.historyPage",{target:{type:"visit",id:first.id},offset:0,limit:30,generation:null});assert.ok(page.ok,page.code);assert.ok(page.data.items.length>=1);
+const page=send("record.historyPage",{target:{type:"visit",id:first.id},offset:0,limit:30,generation:null});assert.ok(page.ok,page.code);assert.equal(page.code,"OK");assert.ok(page.data.items.length>=1);
 const hist=send("record.historyPage",{target:{type:"visit",id:first.id},offset:0,limit:1,generation:null});assert.ok(hist.ok,hist.code);assert.deepEqual(hist.data.items,page.data.items.slice(0,1));assert.equal(hist.data.total,page.data.total);
 const staleHist=send("record.historyPage",{target:{type:"visit",id:first.id},offset:0,limit:1,generation:0});assert.equal(staleHist.code,"STALE_GENERATION");
 src.reset();assert.ok(send("record.historyPage",{target:{type:"visit",id:first.id},offset:0,limit:1,generation:null}).ok);assert.ok(src.metrics().reads<=7,JSON.stringify(src.metrics()));
