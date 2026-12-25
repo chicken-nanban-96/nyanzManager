@@ -44,6 +44,7 @@ const marker="【ソレンシア実施】";
 function solensiaDone(c){const v=c?.body;return typeof v==="string"?v.split("\n").includes(marker):!!v?.doc?.content?.some(b=>b?.type==="paragraph"&&b.content?.length===1&&b.content[0].type==="text"&&b.content[0].text===marker&&!b.content[0].marks?.length)}
 function projectRecord(r){
  if(r.type==="legacyArchive")return {sort:"",fields:{}};
+ if(r.type==="relation")return {sort:String(r.createdAt??"").slice(0,100),fields:{from:r.from??null,to:r.to??null,kind:r.kind??null,deleted:!!r.deletedAt}};
  if(r.type==="visit")return {sort:String(day(r)),fields:{date:day(r),hospitalId:r.hospitalId??null,doctor:r.doctor??null,catIds:(r.cats??[]).map(c=>c.catId),solensiaCatIds:(r.cats??[]).filter(solensiaDone).map(c=>c.catId),deleted:!!r.deletedAt}};
  return {sort:String(day(r)),fields:{title:String(r.title??r.name??"").slice(0,200),date:day(r),deleted:!!r.deletedAt}};
 }

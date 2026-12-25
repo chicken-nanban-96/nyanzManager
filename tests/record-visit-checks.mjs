@@ -15,7 +15,10 @@ const fields={date:"2026-12-01",hospitalId:h.id,doctorKind:"other",doctorName:""
 const first=add("visit",fields),named=add("visit",{...fields,doctorName:"別の先生"}),wrong=add("visit",{...fields,hospitalId:other.id}),none=add("visit",{...fields,doctorKind:"none"});
 let head=null,held=false,serial=0,reads=[];const files=new Map();
 const port={withLock(fn){assert.ok(!held);held=true;try{return fn()}finally{held=false}},readHead:()=>structuredClone(head),writeHead:v=>{head=structuredClone(v)},getBlob:k=>{const s=files.get(k);reads.push(JSON.parse(s));return s},putBlob(s){const k="file-"+ ++serial;files.set(k,s);return k}};
-const store=createRecordStore({port,hash,byteSize,project:projectRecord});const records=Object.values(model.snapshot().shards).flat();assert.ok(store.initialize(records).ok);
+const store=createRecordStore({port,hash,byteSize,project:projectRecord});const records=Object.values(model.snapshot().shards).flat();
+const concern={id:"linked-concern",type:"concern",revision:1,scope:{mode:"selected",catIds:[c.id]},hospitalId:h.id,deletedAt:null};
+const relation={id:"linked-relation",type:"relation",revision:1,kind:"visit_concern",from:{type:"visit",id:first.id},to:{type:"concern",id:concern.id},deletedAt:null};
+assert.ok(store.initialize([...records,concern,relation]).ok);
 const service=createVisitCommands({store,actor:"fixture-admin",uuid,now,mediaLookup});const member=createVisitCommands({store,actor:"fixture-member",uuid,now,mediaLookup});
 assert.ok(isDoctorTarget(first,h));for(const r of [named,wrong,none])assert.ok(!isDoctorTarget(r,h));
 const cmd={id:first.id,revision:1,operationId:"correct-doctor",change:{kind:"doctor"}};
@@ -29,4 +32,15 @@ const changed=service.update(set);assert.equal(changed.ok,true,changed.code);con
 assert.deepEqual(v.cats[0].attachments,first.cats[0].attachments);assert.deepEqual(v.cats[1],first.cats[1]);assert.deepEqual(v.cats[0].body.doc.content.slice(0,-1),first.cats[0].body.doc.content);
 assert.deepEqual(projectRecord(v).fields.solensiaCatIds,[c.id]);const off=service.update({...set,revision:3,operationId:"solensia-off",change:{...set.change,on:false}});assert.ok(off.ok);assert.deepEqual(off.data.record.cats,first.cats);
 assert.equal(store.history("visit",first.id).data.items.length,4);
+const edit={id:first.id,revision:4,operationId:"ordinary-edit",change:{kind:"edit",fields:{...fields,doctorKind:"primary",date:"2026-12-02"}}};
+reads=[];const normal=service.update(edit);assert.equal(normal.ok,true,normal.code);assert.equal(normal.data.record.date.value,"2026-12-02");assert.deepEqual(normal.data.record.cats,first.cats);
+assert.ok(reads.filter(x=>x.record?.type==="visit").every(x=>x.record.id===first.id));
+assert.ok(!reads.some(x=>x.record?.id===concern.id));
+const invalidCat={...edit,revision:5,operationId:"linked-cat-mismatch",change:{kind:"edit",fields:{...fields,cats:[fields.cats[1]]}}};
+assert.equal(service.update(invalidCat).code,"LINKED_CAT_MISMATCH");
+const invalidHospital={...edit,revision:5,operationId:"linked-hospital-mismatch",change:{kind:"edit",fields:{...fields,hospitalId:other.id}}};
+assert.equal(service.update(invalidHospital).code,"LINKED_HOSPITAL_MISMATCH");
+assert.equal(store.get("visit",first.id).data.record.revision,5);
+const validCat={...edit,revision:5,operationId:"linked-cat-ok",change:{kind:"edit",fields:{...fields,cats:[fields.cats[0]]}}};
+assert.equal(service.update(validCat).ok,true);
 console.log("Selective visit commands: actual P03 validation, Gyotoku doctor eligibility, Solensia per cat, attachment/body preservation, revision and actor-bound replay passed.");

@@ -138,7 +138,11 @@ function createRecordStore({port,hash,byteSize,project,maxBytes=2*1024*1024,page
   const original=payload(old).record;if(original.deletedAt)return no("NOT_FOUND");
   const cache=new Map([[type+"/"+key,original]]);
   function lookup(t,i){if(!id(t)||!id(i))return null;const k=t+"/"+i;if(cache.has(k))return clone(cache.get(k));const e=mapAt(m.lookup,bucket(t,i))[i];if(!e)return null;checkEntry(e,t,i);const value=payload(e).record;cache.set(k,value);return clone(value)}
-  const z=prepare(clone(original),lookup);if(!z?.ok)return no(z?.code??"VALIDATION_ERROR");
+  const findRows=(type,match)=>{
+   if(!id(type)||typeof match!=="function")fail("VALIDATION_ERROR");
+   const result=[];for(const p of listDir(m,type))for(const r of readPage(p))if(match(r.fields,r.id))result.push(clone(r));return result;
+  };
+  const z=prepare(clone(original),lookup,findRows);if(!z?.ok)return no(z?.code??"VALIDATION_ERROR");
   const record=z.item;if(record?.type!==type||record?.id!==key||record?.revision!==expectedRevision+1)return no("VALIDATION_ERROR");
   const row=rowOf(record),ref=put({schema:1,record:clone(record),previous:old.ref});
   index[key]={id:key,type,revision:record.revision,sort:row.key,ref};m.lookup[k]=put(index);

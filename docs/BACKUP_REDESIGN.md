@@ -10,3 +10,5 @@ OwnerSeed.gs の tickNyanzLiveBackup を最大8ステップ、150秒目安、直
 
 ## 所有者用GAS接続候補
 `startNyanzPortableBackup` は専用非公開フォルダを初回のみ作成・設定し、最大16ファイルを時間予算内でDriveサーバー側makeCopy、退避側のSHA照合で確定。既存のバックアップや本番HEADに触れない。`verifyNyanzPortableBackup` は完了マーカーと論理snapshotを照合。`startNyanzPortableRestore` は別の新規非公開rootに復元し、本番root・認証・デプロイ切替を行わない。ZIP再アップロード時には退避ファイル名とmanifestを維持し、専用rootとして設定する。合成アダプタ試験追加。実Driveでの権限・性能・復元検証は所有者のGASで未実施。
+
+2026-12-25: 独立退避・ID復元の合成試験 CI 51703839467 成功、所有者GAS接続・Driveコピーアダプタを含む CI 51704095345 全工程成功。実データの退避は未実行。現行GAS・公開画面は変更していない。
