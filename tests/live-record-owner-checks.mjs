@@ -18,7 +18,7 @@ const d={rootId:root,mode:"LIVE_PRIVATE",nativeOriginals:true,ownerEmail:email,u
 const ctx={DriveApp:{createFolder:name=>({getId:()=>createFolder(name)})},LockService:{getUserLock:()=>userLock},Uint8Array,console};
 properties.set("P03L_RECORD_TRIAL_STATE",JSON.stringify({release:"record-graph-v1",phase:"done",functionalPassed:true,meetsTarget:true}));
 const oldTrial=properties.get("P03L_RECORD_TRIAL_STATE");
-const owner=runInNewContext(body+"\n({step:liveRecordTrialStep_,finish:liveRecordTrialFinish_,resume:liveRecordTrialResume_,migrate:liveRecordMigration_,pause:liveFreshBackupPause_,fresh:liveFreshBackupStep_,freshStatus:liveFreshBackupStatus_,freshRemember:liveFreshBackupRemember_})",ctx);
+const owner=runInNewContext(body+"\n({step:liveRecordTrialStep_,finish:liveRecordTrialFinish_,resume:liveRecordTrialResume_,migrate:liveRecordMigration_,pause:liveFreshBackupPause_,fresh:liveFreshBackupStep_,freshStatus:liveFreshBackupStatus_,freshRemember:liveFreshBackupRemember_,thumb:liveThumbnailBatch_})",ctx);
 assert.equal(owner.migrate(d).code,"HTTP_MUST_BE_DISABLED");
 properties.set("P03L_HTTP_ENABLE","0");assert.equal(owner.migrate(d).code,"TRIAL_NOT_PASSED");properties.set("P03L_HTTP_ENABLE","LIVE_PRIVATE");
 let r=owner.step(d,{create:true});assert.ok(r.ok,r.code);let steps=0;
@@ -64,3 +64,21 @@ assert.equal(owner.freshStatus(d).current,false);
 assert.equal(owner.fresh(d).code,"BACKUP_SOURCE_CHANGED");
 assert.equal(owner.pause(d).code,"BACKUP_SOURCE_CHANGED");
 console.log("Fresh backup switch: freeze exact HEAD, preserve old partial archive and auth, reject changed source.");
+
+{
+ const jpeg=Uint8Array.of(255,216,255,0,255,217),png=Uint8Array.of(137,80,78,71,13,10,26,10);
+ const rows=[["a","image/jpeg"],["b","application/pdf"],["c","video/mp4"],["d","audio/mp4"]].map(([id,mime])=>({id:"local-"+id,mime,sha256:hash(id)}));
+ const derived=new Map(),calls=[],head={generation:101};let busy=false;
+ const port={withLock:fn=>fn(),readHead:()=>head,readDerived:k=>derived.get(k)??null,writeDerived:(k,v)=>{if(!derived.has(k))derived.set(k,v);return derived.get(k)}};
+ const j={readMediaCurrent:actor=>({ok:true,data:{generation:head.generation,media:actor==="fixture-admin"?rows.slice(0,3):rows.slice(1)}}),
+  readOriginalThumbnail:(id,generation)=>{assert.equal(generation,head.generation);calls.push(id);if(busy)return {ok:false,code:"BUSY"};
+   return id==="local-a"?{ok:true,data:{mime:"image/jpeg",bytes:jpeg}}:id==="local-b"?{ok:true,data:{mime:"image/png",bytes:png}}:{ok:false,code:"THUMBNAIL_NOT_FOUND"}}};
+ const before=properties.get("P03L_HEAD"),auth=properties.get("P03L_AUTH");
+ let z=owner.thumb(d,port,j,{reset:true,maxFiles:1});assert.equal(z.data.checked,1);assert.equal(z.data.cached,1);assert.equal(derived.size,1);
+ busy=true;assert.equal(owner.thumb(d,port,j).code,"BUSY");busy=false;
+ z=owner.thumb(d,port,j);assert.equal(z.code,"THUMBNAIL_CHECK_COMPLETE");assert.equal(z.data.total,3);assert.equal(z.data.checked,3);assert.equal(z.data.cached,1);assert.equal(z.data.native,1);assert.equal(z.data.unavailable,1);assert.equal(z.data.excluded,1);
+ const n=calls.length;assert.equal(owner.thumb(d,port,j).data.complete,true);assert.equal(calls.length,n);
+ head.generation++;z=owner.thumb(d,port,j,{maxFiles:1});assert.equal(z.data.generation,102);assert.equal(z.data.cached,1);assert.equal(derived.size,1);
+ assert.equal(properties.get("P03L_HEAD"),before);assert.equal(properties.get("P03L_AUTH"),auth);
+ console.log("Thumbnail warmup: bounded checkpoint, busy resume, native/cached/missing distinction, no original mutation.");
+}
