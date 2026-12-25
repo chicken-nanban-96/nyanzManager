@@ -56,10 +56,10 @@ function snapshotChecks({fresh,restore,makeJournal,hash,hashBytes,byteSize,detec
  test("same-request selective save reuses verified metadata and checks new HEAD; cold reads detect corruption",()=>{
   const {d,port}=setup();let token=null;
   const j=makeJournal({backend:port,mode:"SYNTHETIC_ONLY",hash,hashBytes,byteSize,detectMedia,chunkBytes:16,selectiveReads:true,deferMedia:true,reuseParts:true,requestScope:()=>token});
-  if(!j.commit(d.snapshot(),0).ok)return false;
+  if(!j.repartition().ok||port.manifest().schemaVersion!==7)return false;
   token={};const before=j.readCurrent({metadataOnly:true});if(!before.ok)return false;
   const poisoned=j.readCurrent({metadataOnly:true});poisoned.data.snapshot.domain.shards.cat[0].name="invalid alias";
-  const x=restore(before.data.snapshot);if(!x.updateSettings({recordFormats:{visit:"card",examination:"full"}}).ok)return false;
+  const x=restore(before.data.snapshot),visit=x.settings().recordFormats.visit==="card"?"list":"card";if(!x.updateSettings({recordFormats:{visit,examination:"full"}}).ok)return false;
   const old=port.manifest(),oldKeys=new Set([...Object.values(old.parts).flatMap(v=>v.segments.map(r=>r.key)),...old.mediaIndex.segments.map(r=>r.key),port.readHead().manifest.key]);
   const get=port.getBlob,touched=[];port.getBlob=k=>{touched.push(k);return get(k)};
   const z=j.commit(x.snapshot(),1);if(!z.ok||touched.some(k=>oldKeys.has(k)))return false;
