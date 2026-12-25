@@ -19,3 +19,9 @@
 
 ## 無料枠と保存容量の制約
 公式仕様 (https://firebase.google.com/docs/firestore/quotas?hl=ja) 無料1GiB、5万読取/2万書込/2万削除/日、10GiB送信/月。文書上限1MiB。今回のJSON field valueは検索に使わないため単一フィールド索引から除外する（https://firebase.google.com/docs/firestore/best-practices?hl=ja）。データの増加に伴う旧不変blobの累積は将来の容量警告・回収対象。到達可能性、最新/退避世代、途中の未完了処理の参照を照合し、独立バックアップ確認前は物理削除しない。無料枠の実使用量と実速度は別の受入ゲートであり未確認。
+
+## ⑤⑥ 汎用JSON・移行の第一実装
+- 独立した論理アーカイブを追加。domain/medical/notes/notifications/drafts の通常JSON、manifest（全項目SHA、原本メタ情報）、原本をSHA+拡張子で保持。元Firestoreを使わず復元可能。完了前はインポート拒否、別runで古い完了世代を維持、変更なし原本は再利用。各論理JSONは16MiBまで。超過は停止し、分割形式は要追加。原本は24MiBまで、全原本2GiB/10000件（既存アプリの上限を維持）。
+- captureStepは開始時snapshotと到達可能な原本refを固定、1ステップ最大20原本、既存コピーとSHA照合、完了マーカーを別保存。verifyStepは全原本を分割再照合。通常操作中も元の不変原本を読む。完全削除/物理整理はバックアップ中禁止にする本番ゲートが必要。GASのトリガー・UI管理API・容量表示・CSVは次の接続作業。
+- full/selected restoreは新しい空のnamespace・Drive保存先へ既存initializeStepを使用。既存の選択復元の依存マスタ追跡を継承（選択時の操作台帳/個人下書きなどは対象外）。Firestoreの復元進捗は専用restore-stage文書にCASで保持、通常のDrive添付stageと分離。
+- migrateは元HEADと完成済み論理バックアップのSHAを照合し、同じDrive原本のraw参照を検証し再利用。移行先HEADは新規namespaceにのみ作成し、元HEAD・原本は変更せず、完了時の全項目・原本参照照合を行う。切替操作なし。元HEADが変われば停止。元データは未操作。移行前バックアップの全原本検証を実行する運用ゲートは別途必須。

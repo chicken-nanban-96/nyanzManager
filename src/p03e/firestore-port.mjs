@@ -73,7 +73,11 @@ function createFirestoreJournalPort({store,drivePort,hash,byteSize,enabled}){
   const rows=[{id:"head",value:clone(v),version:old?.version??null}];if(!old)rows.push({id:"initialized",value:{format:1},version:null});
   observed=undefined;store.commit(rows)
  }
- const port={withLock,putBlob,getBlob,readHead,writeHead};
+ // Import checkpoint is isolated from Drive upload staging and from live HEAD.
+ function readStageHead(){requireLock();const d=store.get("restore-stage");if(!d)return null;const v=d.value;validateHead(v);assert(v.generation>=1);return clone(v)}
+ function writeStageHead(v){requireLock();validateHead(v);const old=store.get("restore-stage");if(old)validateHead(old.value);assert(v.generation===(old?old.value.generation+1:1));assert(byteSize(getBlob(v.manifest.key))===v.manifest.bytes);store.commit([{id:"restore-stage",value:clone(v),version:old?.version??null}])}
+ function empty(){requireLock();return store.get("head")===null&&store.get("initialized")===null&&store.get("restore-stage")===null}
+ const port={withLock,putBlob,getBlob,readHead,writeHead,readStageHead,writeStageHead,empty};
  for(const k of ["putOriginal","getOriginal","getOriginalThumbnail","renameOriginal"])if(typeof drivePort[k]==="function")port[k]=(...args)=>{requireLock();return drivePort[k](...args)};
  return port
 }
