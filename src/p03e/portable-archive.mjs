@@ -73,7 +73,7 @@ function createPortableArchive({archive,hash,hashBytes,byteSize,now=()=>Date.now
  function openReadPort(){
   const p=getPlan();if(!p||!done(p))fail("NOT_READY");const byKey=new Map(p.plan.entries.map(e=>[e.ref.key,e]));
   function get(key,kind){const e=byKey.get(key);if(!e||e.kind!==kind)fail("INTEGRITY_ERROR");const v=readEntry(e);if(v===null)fail("INTEGRITY_ERROR");return v}
-  return {withLock:fn=>fn(),readHead:()=>clone(p.plan.head),getBlob:key=>get(key,"json"),getOriginal:(r,m)=>{const e=byKey.get(r.key);if(!e||JSON.stringify(e.ref)!==JSON.stringify(r)||JSON.stringify(e.meta)!==JSON.stringify(m))fail("INTEGRITY_ERROR");return get(r.key,"original")},putBlob:()=>fail("UNSAFE_ROOT"),putOriginal:()=>fail("UNSAFE_ROOT"),writeHead:()=>fail("UNSAFE_ROOT"),plan:clone(p.plan)};
+  return {withLock:fn=>fn(),readHead:()=>clone(p.plan.head),getBlob:key=>get(key,"json"),getOriginal:(r,m)=>{const e=byKey.get(r.key);if(!e||JSON.stringify(e.ref)!==JSON.stringify(r)||JSON.stringify(e.meta)!==JSON.stringify(Object.fromEntries(["id","name","mime","ext","size","sha256"].map(k=>[k,m?.[k]]))))fail("INTEGRITY_ERROR");return get(r.key,"original")},putBlob:()=>fail("UNSAFE_ROOT"),putOriginal:()=>fail("UNSAFE_ROOT"),writeHead:()=>fail("UNSAFE_ROOT"),plan:clone(p.plan)};
  }
  function verify({makeJournal}={}){
   return guard(()=>{
