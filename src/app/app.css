@@ -308,3 +308,17 @@ body:is([data-app-busy=true],[data-auth-busy=true],[data-media-busy=true]) #nyan
 .native-attachment>.muted{margin:6px 0 0}
 .native-edit-file .attachment-edit-kind{display:block;margin:0 0 5px}
 .native-edit-file>.toolbar{margin-top:6px}
+
+/* Fixed chrome: equal tap areas, a slightly larger Home glyph, no overflow
+   from wide count badges or page titles. */
+#header .shell-tools{min-width:0}
+#header .shell-count{max-width:29px;white-space:nowrap}
+#nav .shell-button[data-value=home] .shell-icon{width:29px;height:29px}
+#nav .shell-button{min-width:0}
+.heading>.actions .favorite-action{min-width:44px;padding:6px 8px;font-size:1.2rem;line-height:1}
+.heading>.actions .favorite-action[aria-pressed=true]{color:#a47717;background:var(--card);border-color:var(--line)}
+body[data-theme=dark] .heading>.actions .favorite-action[aria-pressed=true]{color:#f0c66b}
+@media(prefers-color-scheme:dark){body[data-theme=system] .heading>.actions .favorite-action[aria-pressed=true]{color:#f0c66b}}
+#media-dialog .section-head{flex-wrap:wrap;justify-content:flex-start}
+#media-dialog .section-head>strong{flex:1 1 100%;min-width:0;overflow-wrap:anywhere}
+#media-dialog .section-head>button{margin:0}
