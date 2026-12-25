@@ -58,7 +58,29 @@ function createLogicalArchive({archive,sourceId,archiveId,hash,hashBytes,byteSiz
    return ok({complete:progress===m.media.length,progress,total:m.media.length,sourceGeneration:m.sourceGeneration,copied})
   })
  }
- function verifyStep(run,offset=0,limit=4){return guard(()=>{const x=load(run);assert(int(offset)&&offset<=x.media.length&&int(limit)&&limit>=1&&limit<=20,"INVALID_REFERENCE");const end=Math.min(x.media.length,offset+limit);for(const m of x.media.slice(offset,end))assert(original(m),"MEDIA_NOT_CONNECTED");return ok({complete:end===x.media.length,progress:end,total:x.media.length,sourceGeneration:x.manifest.sourceGeneration,snapshotHash:x.manifest.snapshotHash,mediaHash:x.manifest.mediaHash})})}
+ function verifyReceipt(x,m){return {manifestHash:hash(JSON.stringify(x.manifest)),id:m.id,sha256:m.sha256,size:m.size}}
+ function verified(x,run){
+  const receipt=parse(name(run,"integrity"));if(receipt===null)return false;
+  assert(same(receipt,{manifestHash:hash(JSON.stringify(x.manifest)),originals:x.media.length}));
+  for(const m of x.media)assert(same(parse(name(run,"integrity-"+m.id)),verifyReceipt(x,m)));
+  return true
+ }
+ function verifyReady(run){return guard(()=>{const x=load(run);return verified(x,run)?ok({sourceGeneration:x.manifest.sourceGeneration,snapshotHash:x.manifest.snapshotHash,mediaHash:x.manifest.mediaHash}):no("BACKUP_NOT_VERIFIED")})}
+ function verifyStep(run,offset=0,limit=4){return guard(()=>{
+  const x=load(run);assert(int(offset)&&offset<=x.media.length&&int(limit)&&limit>=1&&limit<=20,"INVALID_REFERENCE");const end=Math.min(x.media.length,offset+limit);
+  for(const m of x.media.slice(offset,end)){assert(original(m),"MEDIA_NOT_CONNECTED");write(name(run,"integrity-"+m.id),JSON.stringify(verifyReceipt(x,m)))}
+  let progress=0;for(const m of x.media){const receipt=parse(name(run,"integrity-"+m.id));if(receipt===null)break;assert(same(receipt,verifyReceipt(x,m)));progress++}
+  if(progress===x.media.length)write(name(run,"integrity"),JSON.stringify({manifestHash:hash(JSON.stringify(x.manifest)),originals:progress}));
+  return ok({complete:progress===x.media.length,progress,total:x.media.length,sourceGeneration:x.manifest.sourceGeneration,snapshotHash:x.manifest.snapshotHash,mediaHash:x.manifest.mediaHash})
+ })}
+ // CSV is a convenience export, not a substitute for the full JSON archive.
+ // Prefix spreadsheet formula candidates and quote all fields (RFC 4180).
+ function exportCsv(run){return guard(()=>{
+  const x=load(run),cell=value=>{let s=String(value??"");if(/^[\t\r\n ]*[=+\-@]/.test(s)||/^[\t\r\n]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"'};
+  const lines=[["group","type","id","revision","deletedAt","title","record_json"].map(cell).join(",")];
+  for(const k of ["domain","medical","notes"])for(const records of Object.values(x.snapshot[k][k==="domain"?"shards":"records"]))for(const r of records)lines.push([k,r.type,r.id,r.revision,r.deletedAt,r.title??r.name??r.courseName??"",JSON.stringify(r)].map(cell).join(","));
+  return ok({csv:"\uFEFF"+lines.join("\r\n")+"\r\n",records:lines.length-1,sourceGeneration:x.manifest.sourceGeneration})
+ })}
  function exportJson(run){return guard(()=>{const x=load(run);return ok({snapshot:x.snapshot,media:x.media,manifest:x.manifest})})}
  function restoreStep({run,destinationId,destinationJournal,emptyDestination,selection=null}={}){
   return guard(()=>{
@@ -73,7 +95,7 @@ function createLogicalArchive({archive,sourceId,archiveId,hash,hashBytes,byteSiz
  }
  function previewSelection(run,selection){return guard(()=>{const x=load(run),y=selectSnapshot(x,selection);return ok({selected:y.selected,dependencies:y.dependencies,originals:y.media.length})})}
  function status(run){return guard(()=>{const m=parse(name(run,"manifest"));if(!m)return ok({complete:false,progress:0,total:null});const x=load(run,{complete:false}),progress=x.media.filter(a=>parse(name(run,"verified-"+a.id))!==null).length;const complete=archive.readText(name(run,"complete"))!==null;if(complete)load(run);return ok({complete,progress,total:x.media.length,sourceGeneration:m.sourceGeneration,originalBytes:m.originalBytes,createdAt:m.createdAt})})}
- return {captureStep,verifyStep,exportJson,restoreStep,previewSelection,status}
+ return {captureStep,verifyStep,verifyReady,exportJson,exportCsv,restoreStep,previewSelection,status}
 }
  function selectSnapshot(x,selection){
   if(!Array.isArray(selection)||!selection.length||new Set(selection).size!==selection.length||selection.some(v=>!id(v)))fail("INVALID_REFERENCE");
@@ -113,6 +135,7 @@ function createFirestoreMigration({sourceJournal,sourcePort,destinationJournal,s
    const {snapshot,media,generation}=data.data,expected=media.map(clean);assert(generation===inv.head.generation&&hash(JSON.stringify(snapshot))===inv.snapshotHash&&hash(JSON.stringify(expected))===inv.mediaHash,"STALE_GENERATION");
    const backup=archiveService.exportJson(run);if(!backup.ok)return backup;
    assert(backup.data.manifest.sourceId===sourceId&&backup.data.manifest.sourceHeadHash===hash(JSON.stringify(inv.head))&&same(backup.data.snapshot,snapshot)&&same(backup.data.media,expected),"BACKUP_SOURCE_MISMATCH");
+   const receipt=archiveService.verifyReady(run);if(!receipt.ok)return receipt;assert(receipt.data.snapshotHash===inv.snapshotHash&&receipt.data.mediaHash===inv.mediaHash,"BACKUP_SOURCE_MISMATCH");
    const plan={sourceId,destinationId,run,head:inv.head,snapshotHash:inv.snapshotHash,mediaHash:inv.mediaHash};
    const saved=readPlan();if(saved)assert(same(saved,plan),"STALE_GENERATION");else{writePlan(plan);assert(same(readPlan(),plan),"WRITE_FAILED")}
    let z=destinationJournal.initializeStep(snapshot,expected,null,{emptyDestination});if(!z.ok)return z;
