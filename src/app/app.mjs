@@ -22,7 +22,10 @@ const labels={unconfirmed:"未確認",confirmed:"確認済み",in_progress:"対�
 const closed=r=>["resolved","unneeded"].includes(r.status);
 const today=(date=new Date())=>{const p=Object.fromEntries(new Intl.DateTimeFormat("ja-JP",{timeZone:"Asia/Tokyo",calendar:"gregory",numberingSystem:"latn",year:"numeric",month:"2-digit",day:"2-digit"}).formatToParts(date).map(x=>[x.type,x.value]));return p.year+"-"+p.month+"-"+p.day;};
 let state={route:"home",filter:[],q:"",month:today().slice(0,7),day:"",folder:"all",tags:[],concernMode:"open",unread:false},dirty=false,depth=0,editOp=null;
-const btn=(label,action,value="",cls="",pressed=null)=>'<button type="button" class="'+E(cls)+'" data-action="'+E(action)+'" data-value="'+E(value)+'"'+(pressed===null?"":' aria-pressed="'+pressed+'"')+'>'+E(label)+'</button>';
+// A non-interactive, screen-reader-hidden indicator distinguishes selection
+// controls from action buttons even when the selection is off.
+const selectionIndicator='<i class="selection-indicator" aria-hidden="true"></i>';
+const btn=(label,action,value="",cls="",pressed=null)=>'<button type="button" class="'+E(cls)+'" data-action="'+E(action)+'" data-value="'+E(value)+'"'+(pressed===null?"":' aria-pressed="'+pressed+'"')+'>'+(pressed===null?"":selectionIndicator)+E(label)+'</button>';
 const goBtn=(route,label=names[route])=>btn(label,"go",route);
 const section=(title,body,right="")=>'<section class="section'+(title==="記録の管理"?' record-management':'')+'"><div class="section-head"><h2>'+E(title)+'</h2>'+right+'</div>'+body+'</section>';
 const empty=(s="該当する記録はありません")=>'<p class="empty">'+E(s)+'</p>';
@@ -57,7 +60,7 @@ function head(title,right=""){
  const show=key&&Object.hasOwn(shellPaths,key);
  return '<div class="heading"><h1'+(show?' class="feature-heading" data-feature-icon="'+E(key)+'"':'')+'>'+(show?shellIcon(key):"")+'<span>'+E(title)+'</span></h1>'+right+'</div>'
 }
-function chips(){return '<div class="chips">'+btn("すべて","filter","", "",!state.filter.length)+data.list("cat").map(c=>'<button type="button" class="cat-filter" data-action="filter" data-value="'+E(c.id)+'" aria-pressed="'+state.filter.includes(c.id)+'">'+avatar(c)+'<span>'+E(c.name)+'</span></button>').join("")+'</div>'}
+function chips(){return '<div class="chips">'+btn("すべて","filter","", "",!state.filter.length)+data.list("cat").map(c=>'<button type="button" class="cat-filter" data-action="filter" data-value="'+E(c.id)+'" aria-pressed="'+state.filter.includes(c.id)+'">'+selectionIndicator+avatar(c)+'<span>'+E(c.name)+'</span></button>').join("")+'</div>'}
 function searchBox(){return '<form id="search-form" class="search"><input name="query" type="search" placeholder="キーワード" aria-label="キーワード" value="'+E(state.q)+'"><button type="submit">検索</button></form>'}
 function settings(){return data.settings()}
 const defaultHomeShortcuts=()=>["visits","examinations","notes","membership","medicine","appointments"];
@@ -505,7 +508,7 @@ const field=(l,n,v="",type="text",req=false)=>'<label>'+E(l)+'<input name="'+E(n
 const area=(l,n,v="")=>'<label>'+E(l)+'<textarea name="'+E(n)+'" rows="4">'+E(v)+'</textarea></label>';
 const select=(l,n,opts,v="")=>'<label>'+E(l)+'<select name="'+E(n)+'">'+opts.map(([k,t])=>'<option value="'+E(k)+'"'+(k===v?" selected":"")+'>'+E(t)+'</option>').join("")+'</select></label>';
 const regularChoices=["爪切り","肛門腺絞り","耳掃除","歯磨き"];
-const regularControls=(id,value)=>'<div class="regular-check"><span class="muted">レギュラーチェック（任意）</span><div class="regular-options" role="group" aria-label="レギュラーチェック">'+regularChoices.map(v=>'<label><input type="checkbox" name="regular-'+E(id)+'" value="'+E(v)+'" data-regular'+(v===value?' checked':'')+'><span>'+E(v)+'</span></label>').join("")+'</div></div>';
+const regularControls=(id,value)=>'<div class="regular-check"><span class="muted">レギュラーチェック（任意）</span><div class="regular-options" role="group" aria-label="レギュラーチェック">'+regularChoices.map(v=>'<label><input type="checkbox" name="regular-'+E(id)+'" value="'+E(v)+'" data-regular'+(v===value?' checked':'')+'><span>'+selectionIndicator+E(v)+'</span></label>').join("")+'</div></div>';
 // Persist the explicit per-cat injection flag as a dedicated rich memo paragraph.
  // This uses the existing authenticated save schema, without a GAS migration.
 const solensiaMarker="【ソレンシア実施】";
@@ -522,7 +525,7 @@ function solensiaPacket(packet,on){
  const v=solensiaBody(packet.value),rows=v.doc.content;
  return {...packet,value:{...v,doc:{...v.doc,content:on?[...rows,{type:"paragraph",content:[{type:"text",text:solensiaMarker}]}]:rows.length?rows:[{type:"paragraph",content:[]}]}}}
 }
-const solensiaControls=(id,on)=>'<div class="regular-check solensia-check"><div class="regular-options solensia-options" role="group" aria-label="投薬"><label><input type="checkbox" name="solensia-'+E(id)+'" value="1"'+(on?' checked':'')+'><span>ソレンシア</span></label></div></div>';
+const solensiaControls=(id,on)=>'<div class="regular-check solensia-check"><div class="regular-options solensia-options" role="group" aria-label="投薬"><label><input type="checkbox" name="solensia-'+E(id)+'" value="1"'+(on?' checked':'')+'><span>'+selectionIndicator+'ソレンシア</span></label></div></div>';
 const solensiaNames=(r,selected=[])=>r.type==="visit"?r.cats.filter(c=>solensiaDone(c)&&(!selected.length||selected.includes(c.catId))).map(c=>catName(c.catId)):[];
 const solensiaFilter=(rs,selected,enabled)=>enabled?rs.filter(r=>solensiaNames(r,selected).length):rs;
 const medicalSub=r=>[namesFor(data.ids(r)),r.hospitalNameSnapshot,r.doctor?.nameSnapshot,...(solensiaNames(r).length?["ソレンシア："+solensiaNames(r).join("・")]:[])].filter(Boolean).join(" · ");

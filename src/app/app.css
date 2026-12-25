@@ -196,3 +196,16 @@ body[data-theme=dark] .record-favorite-mark{color:#f0c66b}
 @media(prefers-color-scheme:dark){body[data-theme=system] .record-favorite-mark{color:#f0c66b}}
 
 .solensia-options{grid-template-columns:minmax(0,1fr);max-width:148px;margin-top:6px}.solensia-options span{font-size:.9rem;min-height:40px;padding:4px 10px}.solensia-status{color:var(--accent);font-weight:600;font-size:.85rem;margin:4px 0 8px}
+
+
+/* Selection controls use an explicit state marker as well as color.
+   Ordinary action buttons and the compact calendar dates stay unchanged. */
+.selection-indicator{display:inline-grid;place-items:center;flex:0 0 auto;width:.9em;height:.9em;border:1.4px solid var(--accent);border-radius:3px;background:var(--card);color:var(--card);vertical-align:middle;box-sizing:border-box}
+.selection-indicator::after{content:"";width:.29em;height:.52em;border:solid currentColor;border-width:0 .13em .13em 0;transform:translateY(-.055em) rotate(45deg);visibility:hidden}
+button[aria-pressed=true]>.selection-indicator,.regular-options input:checked+span>.selection-indicator{background:var(--accent);border-color:var(--accent)}
+button[aria-pressed=true]>.selection-indicator::after,.regular-options input:checked+span>.selection-indicator::after{visibility:visible}
+.chips button[aria-pressed],.attachment-sizes button[aria-pressed]{display:inline-flex;align-items:center;justify-content:center;gap:5px}
+.chips button.cat-filter{gap:5px}
+.regular-options label>span{gap:3px;min-width:0;white-space:normal;overflow-wrap:anywhere;text-align:center}
+.solensia-options label>span{gap:6px;white-space:nowrap}
+.attachment-sizes button[aria-pressed]{gap:3px}
