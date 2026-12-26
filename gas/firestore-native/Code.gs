@@ -189,7 +189,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
       const original=originalRow;
       if(!original)return no("NOT_FOUND");
       if(!original.mime.startsWith("image/")&&original.mime!=="application/pdf"&&!original.mime.startsWith("video/"))return no("MEDIA_TYPE");
-      if(put&&!original.mime.startsWith("image/"))return no("MEDIA_TYPE");
+      if(put&&!original.mime.startsWith("image/")&&!original.mime.startsWith("video/"))return no("MEDIA_TYPE");
       if(!thumbnailStore||!original.sha256)return no("NOT_IMPLEMENTED");
       const validHex=v=>typeof v==="string"&&v.length>=12&&v.length<=98304&&v.length%2===0&&/^[a-f0-9]+$/.test(v);
       const jpeg=v=>{if(!validHex(v))return false;const b=new Uint8Array(v.length/2);for(let i=0;i<b.length;i++)b[i]=parseInt(v.slice(i*2,i*2+2),16);return detectMedia(b)?.mime==="image/jpeg"};
