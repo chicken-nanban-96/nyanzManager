@@ -2635,7 +2635,7 @@ function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,n
   ...(typeof dataPort.putOriginal==="function"&&typeof dataPort.getOriginal==="function"?{putOriginal(m,b){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return dataPort.putOriginal(m,b)},getOriginal(r,m){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return dataPort.getOriginal(r,m)}}:{}),
   ...(typeof dataPort.getOriginalRange==="function"?{...(dataPort.rangeReadLimit?{rangeReadLimit:dataPort.rangeReadLimit}:{}),getOriginalRange(r,m,offset,length){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return dataPort.getOriginalRange(r,m,offset,length)}}:{}),
   ...(typeof dataPort.getOriginalForDisplay==="function"?{getOriginalForDisplay(r,m){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return dataPort.getOriginalForDisplay(r,m)}}:{}),
-  ...(typeof dataPort.openOriginal==="function"?{openOriginal(r,m,actor){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return dataPort.openOriginal(r,m,actor)}}:{}),
+  ...(typeof dataPort.openOriginal==="function"?{openOriginal(r,m,actor,readers){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return dataPort.openOriginal(r,m,actor,readers)}}:{}),
   ...(typeof dataPort.getOriginalThumbnail==="function"?{getOriginalThumbnail(r,m){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return dataPort.getOriginalThumbnail(r,m)}}:{}),
   ...(typeof dataPort.renameOriginal==="function"?{renameOriginal(r,m,n){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return dataPort.renameOriginal(r,m,n)}}:{}),
   ...(typeof dataPort.beginBatch==="function"?{beginBatch(){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return dataPort.beginBatch()}}:{}),
@@ -3094,12 +3094,13 @@ function createDrivePort({properties,drive,lock,uuid,byteSize,ownerEmail,rootId,
   verifiedOriginalFile(ref,m);
   const bytes=drive.readBinary(ref.key);if(!(bytes instanceof Uint8Array)||bytes.length!==m.size)throw Error("INTEGRITY_ERROR");return bytes
  }
+ function getOriginalMeta(ref,m){requireDriveRoot();if(!ref||!validId(ref.key)||ref.bytes!==m.size||ref.sha256!==m.sha256)throw Error("INTEGRITY_ERROR");return verifiedOriginalFile(ref,m)}
  function verifyOriginal(ref,m){requireDriveRoot();if(!ref||!validId(ref.key)||ref.bytes!==m.size||ref.sha256!==m.sha256)throw Error("INTEGRITY_ERROR");if(typeof drive.checksum!=="function")return false;verifiedOriginalFile(ref,m);const sum=drive.checksum(ref.key);if(sum===null)return false;if(sum!==m.sha256)throw Error("INTEGRITY_ERROR");return true}
  function getOriginalForDisplay(ref,m){if(!verifyOriginal(ref,m))return null;const bytes=drive.readBinary(ref.key);if(!(bytes instanceof Uint8Array)||bytes.length!==m.size)throw Error("INTEGRITY_ERROR");return bytes}
  function getOriginalThumbnail(ref,m){requireDriveRoot();if(!ref||!validId(ref.key)||ref.bytes!==m.size||ref.sha256!==m.sha256)throw Error("INTEGRITY_ERROR");originalFile(drive.file(ref.key),ref.key,m);if(typeof drive.readThumbnail!=="function")return null;return drive.readThumbnail(ref.key)}
  function renameOriginal(ref,m,name){requireDriveRoot();if(!ref||!validId(ref.key)||ref.bytes!==m.size||ref.sha256!==m.sha256||!validNamedOriginal(name,m.ext))throw Error("INTEGRITY_ERROR");const before=reuseVerifiedOriginalMeta?verifiedOriginalFile(ref,m):originalFile(drive.file(ref.key),ref.key,m);if(before.name===name)return false;if(typeof drive.renameBinary!=="function")throw Error("NOT_IMPLEMENTED");drive.renameBinary(ref.key,name);createdMeta.delete(ref.key);if(!reuseVerifiedOriginalMeta){const after=originalFile(drive.file(ref.key),ref.key,m);if(after.name!==name)throw Error("WRITE_FAILED")}return true}
  if(nativeOriginals&&[drive.createBinary,drive.readBinary].some(f=>typeof f!=="function"))throw Error("INVALID_CONFIG");
- return {withLock,putBlob,getBlob,readHead,writeHead,readAuth,writeAuth,readStageHead,writeStageHead,readDerived,writeDerived,inventory,...(nativeOriginals?{putOriginal,getOriginal,getOriginalThumbnail,...(typeof drive.checksum==="function"?{verifyOriginal,getOriginalForDisplay}:{}),...(typeof drive.renameBinary==="function"?{renameOriginal}:{})}:{})};
+ return {withLock,putBlob,getBlob,readHead,writeHead,readAuth,writeAuth,readStageHead,writeStageHead,readDerived,writeDerived,inventory,...(nativeOriginals?{putOriginal,getOriginal,getOriginalMeta,getOriginalThumbnail,...(typeof drive.checksum==="function"?{verifyOriginal,getOriginalForDisplay}:{}),...(typeof drive.renameBinary==="function"?{renameOriginal}:{})}:{})};
 }
 
 // GAS binding. Run only in a NEW manually configured test project. No doGet/doPost.
