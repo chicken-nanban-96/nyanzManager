@@ -36,6 +36,10 @@ try{
  stable.set("favicon.ico",Buffer.concat([ico,icon]));
  const appManifest=JSON.parse(stable.get("manifest.webmanifest").toString("utf8"));appManifest.name="にゃんまね";appManifest.short_name="にゃんまね";stable.set("manifest.webmanifest",Buffer.from(JSON.stringify(appManifest,null,2)+"\n"));
  let html=readFileSync(join(c,"index.html"),"utf8").replaceAll("P03g 接続試験 / 架空データ専用 / 実データ入力禁止","にゃんまね 仮稼働版・Google Drive保存").replaceAll("Nyanz Manager P03g 接続試験","にゃんまね").replaceAll("にゃんまね 接続試験","にゃんまね").replaceAll("接続試験は未設定です。","実運用版はまだ接続されていません。").replace("<body>",'<body data-live-ui="true">');
+ // Permit only the Drive upload endpoints in the live browser CSP.
+ const previousConnect="connect-src https://script.google.com https://script.googleusercontent.com;";
+ assert.ok(html.includes(previousConnect),"LIVE_CSP_CHANGED");
+ html=html.replace(previousConnect,"connect-src https://script.google.com https://script.googleusercontent.com https://www.googleapis.com/upload/drive/v3/files https://upload.googleapis.com/upload/drive/v3/files;");
  // Remove inherited links so each browser has one unambiguous link per icon format.
  html=html.replace(/<link\b[^>]*\brel=["'](?:apple-touch-icon(?:-precomposed)?|(?:shortcut )?icon)["'][^>]*>/gi,"").replace("</head>",'<link rel="apple-touch-icon" sizes="192x192" href="./apple-touch-icon.png"><link rel="icon" type="image/png" sizes="192x192" href="./favicon.png"><link rel="shortcut icon" href="./favicon.ico"></head>');
  const release=sha(JSON.stringify([...modules,...stable,["index.html",html]].map(([p,b])=>[p,sha(b)]).sort(([a],[b])=>a.localeCompare(b))));
