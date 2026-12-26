@@ -1,7 +1,7 @@
 name: Large media transfer candidate
 on:
   push:
-    branches: [firestore-large-media-20261226]
+    branches: [firestore-large-media-20261226, firestore-direct-upload-20261226]
 permissions:
   contents: read
 jobs:
@@ -17,6 +17,7 @@ jobs:
       - run: node tests/drive-resumable-checks.mjs
       - run: node tests/incremental-sha256-checks.mjs
       - run: node tests/large-media-controller-checks.mjs
+      - run: node tests/direct-drive-upload-checks.mjs
       - run: node scripts/build-p03f.mjs --check
       - run: node scripts/build-p03g.mjs --check
       - run: node scripts/build-firestore-native.mjs --check
