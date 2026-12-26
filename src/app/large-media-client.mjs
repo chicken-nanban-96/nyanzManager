@@ -1,7 +1,7 @@
 import {hashBlob} from "./incremental-sha256.mjs";
 // File.slice only; no full file is buffered or base64-encoded. The caller
 // supplies a validated MIME and an upload ID stable across retry.
-const no=code=>({ok:false,code}),unit=256*1024;
+const no=code=>({ok:false,code}),unit=2*1024*1024;
 function encode(bytes){let s="";for(let i=0;i<bytes.length;i+=8192)s+=String.fromCharCode(...bytes.subarray(i,i+8192));return btoa(s)}
 async function uploadLargeMedia(file,{call,uploadId,mime,name,progress=()=>{},cancelled=()=>false,knownHash=null}){
  if(!file||!Number.isSafeInteger(file.size)||file.size<1||typeof file.slice!=="function"||typeof call!=="function")return no("INVALID_FILE");

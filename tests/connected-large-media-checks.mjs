@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import {createHash,webcrypto} from "node:crypto";
 import {createConnectedMedia} from "../src/app/connected-media.mjs";
 if(!globalThis.crypto)Object.defineProperty(globalThis,"crypto",{value:webcrypto});
-const MiB=1024*1024,unit=256*1024,size=25*MiB+13;
+const MiB=1024*1024,unit=2*1024*1024,size=25*MiB+13;
 const mov=new Uint8Array(16);new DataView(mov.buffer).setUint32(0,16);mov.set(Buffer.from("ftypqt  "),4);
 const createFile=(name,type,header,tail=new Uint8Array())=>{
  const blob=new Blob([header,new Uint8Array(size-header.length-tail.length),tail],{type});
- const f={name,type,size:blob.size,async arrayBuffer(){throw Error("WHOLE_FILE_READ")},slice(a,b){assert.ok(b-a<=MiB);return blob.slice(a,b)}};return {f,blob};
+ const f={name,type,size:blob.size,async arrayBuffer(){throw Error("WHOLE_FILE_READ")},slice(a,b){assert.ok(b-a<=2*MiB);return blob.slice(a,b)}};return {f,blob};
 };
 let seq=0,largeCalls=0,smallCalls=0,open=null,revoked=[];
 const call=async(a,p)=>{

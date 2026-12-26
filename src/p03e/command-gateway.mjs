@@ -49,8 +49,13 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
        return ok({id:original.id,mime:"image/jpeg",hex:v.hex,sha256:v.sha256});
       }catch(e){return no(e.message==="NOT_IMPLEMENTED"?"NOT_IMPLEMENTED":"THUMBNAIL_UNAVAILABLE")}
      }
+     if(action==="media.readLarge"){
+      if(!largeMedia||!binaryTransfer||!exact(p,["id","offset","length"])||!revision(p.offset)||!Number.isSafeInteger(p.length)||p.length<1||p.length>2*1024*1024)return no("VALIDATION_ERROR");
+      const x=originalRow;if(!x)return no("NOT_FOUND");if(p.offset>=x.size||typeof journal.readOriginalRange!=="function")return no("VALIDATION_ERROR");
+      const z=journal.readOriginalRange(x.id,generation,p.offset,p.length);if(!z.ok)return z;return ok({...meta(x),sha256:x.sha256,offset:p.offset,base64:binaryTransfer.encode(z.data.bytes),eof:p.offset+z.data.bytes.length===x.size});
+     }
      if(action==="media.readNative"){
-      if(!binaryTransfer||!journal.mediaLimits?.nativeOriginals)return no("NOT_IMPLEMENTED");if(!exact(p,["id"]))return no("VALIDATION_ERROR");const x=originalRow;if(!x)return no("NOT_FOUND");const z=typeof journal.readOriginalForDisplay==="function"?journal.readOriginalForDisplay(x.id,generation):journal.readOriginal(x.id,generation);if(!z.ok)return z;return ok({...meta(x),sha256:x.sha256,base64:binaryTransfer.encode(z.data.bytes)})
+      if(!binaryTransfer||!journal.mediaLimits?.nativeOriginals)return no("NOT_IMPLEMENTED");if(!exact(p,["id"]))return no("VALIDATION_ERROR");const x=originalRow;if(!x)return no("NOT_FOUND");if(x.size>24*1024*1024)return no("RANGE_REQUIRED");const z=typeof journal.readOriginalForDisplay==="function"?journal.readOriginalForDisplay(x.id,generation):journal.readOriginal(x.id,generation);if(!z.ok)return z;return ok({...meta(x),sha256:x.sha256,base64:binaryTransfer.encode(z.data.bytes)})
      }
      if(action==="media.info"||action==="media.read"){
       // Only committed originals can be read across the two household accounts.
@@ -66,7 +71,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
   try{
    const large=!!largeMedia&&["media.large.begin","media.large.chunk","media.large.status","media.large.finish"].includes(r?.action),direct=r?.action==="media.upload"&&binaryTransfer&&staging?.native||large&&r.action==="media.large.chunk";
    if(!exact(r,["apiVersion","requestId","action","auth","payload"])||r.apiVersion!==1||!id(r.requestId)||!plain(r.payload)||!safe(direct?{...r,payload:{...r.payload,base64:""}}:r)||(!direct&&byteSize(JSON.stringify(r))>512*1024))return no("VALIDATION_ERROR");
-   if(!actions.includes(r.action)&&!large)return no("NOT_IMPLEMENTED");
+   if(!actions.includes(r.action)&&!large&&!(largeMedia&&r.action==="media.readLarge"))return no("NOT_IMPLEMENTED");
    if(typeof r.auth!=="string"||!/^[A-Za-z0-9_-]{43}$/.test(r.auth))return no("UNAUTHENTICATED");
    return withRequestLock(()=>{
     const a=auth.dispatch({apiVersion:1,action:"session.me",auth:r.auth,payload:{}});if(!a.ok)return no(a.code||"UNAUTHENTICATED");
@@ -183,7 +188,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
     if(r.action==="view.load"&&deltaViews&&typeof journal.readGeneration==="function"&&p.includeDrafts===true&&revision(p.knownGeneration)&&(exact(p,["includeDrafts","knownGeneration"])||exact(p,["includeDrafts","knownGeneration","historyMode"])&&p.historyMode==="paged")){
      const g=journal.readGeneration();if(!g.ok)return g;if(g.data===p.knownGeneration)return ok({generation:g.data,actor,notModified:true,mediaLimits,...(p.historyMode==="paged"?{historyMode:"paged"}:{})});
     }
-    if(deferMedia&&["media.thumbnail.get","media.thumbnail.put","media.info","media.read","media.readNative"].includes(r.action)&&typeof journal.readMediaCurrent==="function"){
+    if(deferMedia&&["media.thumbnail.get","media.thumbnail.put","media.info","media.read","media.readNative","media.readLarge"].includes(r.action)&&typeof journal.readMediaCurrent==="function"){
      if(typeof detectMedia!=="function")return no("NOT_IMPLEMENTED");if(!id(p.id)||!p.id.startsWith("local-"))return no("VALIDATION_ERROR");
      const z=typeof journal.readMediaItemCurrent==="function"?journal.readMediaItemCurrent(actor,p.id):journal.readMediaCurrent(actor);if(z.ok)return readCommittedMedia(r.action,p,z.data.generation,z.data.media.find(x=>x.id===p.id)??null);if(z.code!=="NOT_IMPLEMENTED")return z;
     }
@@ -295,7 +300,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
       const row={id:key,actor,name:p.name,mime:p.mime,size:p.size,received:0,ready:false,touched:t};if(staged)staged.create(row);else pending.set(key,{...row,bytes:new Uint8Array(p.size)});persist();return ok({id:key,received:0,ready:false,chunkLimit:uploadChunkLimit});
      }
      if(!id(p.id)||!p.id.startsWith("local-"))return no("VALIDATION_ERROR");
-     if(["media.thumbnail.get","media.thumbnail.put","media.info","media.read","media.readNative"].includes(r.action))return readCommittedMedia(r.action,p,generation,allowed(p.id)?committed.get(p.id):null);
+     if(["media.thumbnail.get","media.thumbnail.put","media.info","media.read","media.readNative","media.readLarge"].includes(r.action))return readCommittedMedia(r.action,p,generation,allowed(p.id)?committed.get(p.id):null);
      const m=ownPending(p.id);if(!m)return no("NOT_FOUND");
      if(r.action==="media.discard"){if(!exact(p,["id"]))return no("VALIDATION_ERROR");pending.delete(p.id);persist();return ok({id:p.id})}
      if(r.action==="media.finish"){

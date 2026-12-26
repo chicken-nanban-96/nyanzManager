@@ -7,7 +7,7 @@ const fail=code=>{throw Error(code)},assert=(x,code="VALIDATION_ERROR")=>{if(!x)
 const id=x=>typeof x==="string"&&/^[A-Za-z0-9_-]{1,70}$/.test(x);
 const sha=x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x),same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const types={"image/png":"png","image/jpeg":"jpg","image/gif":"gif","image/heic":"heic","image/heif":"heif","image/avif":"avif","application/pdf":"pdf","video/mp4":"mp4","video/quicktime":"mov","audio/mp4":"m4a"};
-const chunkBytes=256*1024,actors=["fixture-admin","fixture-member"];
+const chunkBytes=2*1024*1024,actors=["fixture-admin","fixture-member"];
 function createLargeMediaController({store,transfer,rootId,now=()=>Date.now(),checkPrivate,verifyType,adopt,committed,decode}){
  assert(store&&transfer&&typeof rootId==="string"&&[store.get,store.commit,checkPrivate,verifyType,adopt,committed,decode].every(x=>typeof x==="function"),"INVALID_CONFIG");
  const exact=(x,ks)=>x&&typeof x==="object"&&!Array.isArray(x)&&Object.keys(x).length===ks.length&&ks.every(k=>Object.hasOwn(x,k));
