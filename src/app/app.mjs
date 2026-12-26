@@ -1236,7 +1236,7 @@ function favoritesScreen(){const a=settings().favorites;return head("お気に�
 let previewObserver=null,previewScan=0,previewChain=Promise.resolve();
  function startPreviewScan(){
   if(!connected||typeof IntersectionObserver!=="function"||typeof view.querySelectorAll!=="function")return;
-  previewObserver?.disconnect();const scan=++previewScan;previewChain=Promise.resolve();
+  previewObserver?.disconnect();const scan=++previewScan; // Keep the existing queue until its in-flight request settles.
   const retries=new WeakMap();
   const valid=el=>scan===previewScan&&el.isConnected&&!uiBusy&&!mediaLoading&&data.state().phase==="ready"&&!!el.dataset.lazyPreview;
   const update=(el,z)=>{
@@ -1244,7 +1244,7 @@ let previewObserver=null,previewScan=0,previewChain=Promise.resolve();
    if(!z.ok){
     if(["BUSY","CANCELLED","OUTCOME_UNKNOWN"].includes(z.code)){
      const n=(retries.get(el)||0)+1;retries.set(el,n);
-     if(n<=2){setTimeout(()=>{if(valid(el))previewObserver?.observe(el)},n*900);return}
+     if(n<=3){setTimeout(()=>{if(valid(el))previewObserver?.observe(el)},Math.min(6000,1000*2**(n-1)));return}
     }
     if(el.dataset.attachmentPreview){
      // Keep an already visible cached image. A missing derivative does
