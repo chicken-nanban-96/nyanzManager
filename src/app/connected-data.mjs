@@ -57,7 +57,7 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
 
  async function previewRead(fn){
   if(previewHeld||held||phase!=="ready"||pending)return no("BUSY");previewHeld=true;const e=epoch;
-  const call=async(action,p)=>{if(!["media.info","media.read","media.readNative","media.thumbnail.get","media.thumbnail.put"].includes(action)||held||phase!=="ready"||pending||e!==epoch)return no("CANCELLED");const request=Promise.resolve().then(()=>client.call(action,p));previewRequest=request;let z;try{z=await request}finally{if(previewRequest===request)previewRequest=null}if(e!==epoch||held||phase!=="ready"||pending)return no("CANCELLED");if(invalidSession(z))disconnect();return z};
+  const call=async(action,p)=>{if(!["media.info","media.read","media.readNative","media.thumbnail.get","media.thumbnail.put","media.preview.batch"].includes(action)||held||phase!=="ready"||pending||e!==epoch)return no("CANCELLED");const request=Promise.resolve().then(()=>client.call(action,p));previewRequest=request;let z;try{z=await request}finally{if(previewRequest===request)previewRequest=null}if(e!==epoch||held||phase!=="ready"||pending)return no("CANCELLED");if(invalidSession(z))disconnect();return z};
   try{return await fn(call)}catch{return no("OUTCOME_UNKNOWN")}finally{previewHeld=false}
  }
  // Capacity-only refresh: retain the user's current inputs and record base,
