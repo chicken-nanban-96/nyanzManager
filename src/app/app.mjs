@@ -540,7 +540,7 @@ function attachmentActivity(input,total){
   clear();currentIndex=index;status.dataset.pending="true";message.textContent="選択済み・添付中 "+index+" / "+total+" 件";
   if(file.type?.startsWith("image/")&&file.size<=24*1024*1024){try{url=URL.createObjectURL(file);image.hidden=false;image.src=url}catch{clear()}}
  }
- function finish(failures){clear();delete status.dataset.pending;if(!failures){status.remove();return}status.dataset.failed="true";message.textContent=failures+" 件の添付を追加できませんでした。形式・サイズ・通信状態を確認してください。"}
+ function finish(failures){clear();delete status.dataset.pending;if(!failures.length){status.remove();return}status.dataset.failed="true";message.textContent=failures.length+" 件の添付を追加できませんでした（"+failures.join("、")+"）。元の記録・添付は保持しています。"}
  image.addEventListener("error",clear);
  function progress(p){if(!p||!Number.isFinite(p.n)||!Number.isFinite(p.total)||p.total<=0)return;message.textContent=(p.phase==="hash"?"原本確認中 ":"送信中 ")+currentIndex+" / "+total+" 件・"+Math.min(100,Math.floor(p.n/p.total*100))+"%"}
  return {show,progress,finish}
@@ -550,15 +550,15 @@ function mediaBusy(active){document.body.dataset.mediaBusy=String(active);const 
 async function addLocalFiles(input){
  const list=Array.from(input.files||[]),isLine=input.dataset.localMedia==="line",root=input.closest(isLine?".line-editor":".rich-paragraph");
  if(!list.length||!root)return;if(mediaLoading){input.value="";notice.textContent="添付を処理中です。終わってから追加してください。";return}closeAttachmentPicker(input);const ed=root.closest("[data-rich]");historyState(ed);input.disabled=true;mediaLoading++;mediaBusy(true);dirty=true;notice.textContent="添付を保存しています…";const failures=[],activity=attachmentActivity(input,list.length);let index=0;
- try{for(const file of list){if(!root.isConnected)break;activity.show(file,++index);await new Promise(resolve=>setTimeout(resolve,0));let result;try{result=await activeMedia.add(file,{imageOnly:isLine,progress:activity.progress})}catch{result={ok:false,code:"UPLOAD_FAILED"}}if(!result.ok){failures.push(result.code);continue}if(!root.isConnected)continue;const target=root.querySelector(isLine?".line-nodes":".rich-nodes");if(target){const a={id:crypto.randomUUID(),attachmentId:result.data.id,displayName:result.data.name,displayMode:result.data.mime?.startsWith("image/")||nativeAttachmentUI()?"preview":"card",previewSize:"medium"};target.insertAdjacentHTML("beforeend",root.hasAttribute("data-cat-photos")?catPhotoRow(a,false):root.closest("[data-plain]")?plainFileRow(a):richFileRow(a,!isLine))}}
+ try{for(const file of list){if(!root.isConnected)break;activity.show(file,++index);await new Promise(resolve=>setTimeout(resolve,0));let result;try{result=await activeMedia.add(file,{imageOnly:isLine,progress:activity.progress})}catch{result={ok:false,code:"UPLOAD_FAILED"}}if(!result.ok){failures.push(result.code||"UPLOAD_FAILED");continue}if(!root.isConnected)continue;const target=root.querySelector(isLine?".line-nodes":".rich-nodes");if(target){const a={id:crypto.randomUUID(),attachmentId:result.data.id,displayName:result.data.name,displayMode:result.data.mime?.startsWith("image/")||nativeAttachmentUI()?"preview":"card",previewSize:"medium"};target.insertAdjacentHTML("beforeend",root.hasAttribute("data-cat-photos")?catPhotoRow(a,false):root.closest("[data-plain]")?plainFileRow(a):richFileRow(a,!isLine))}}
  if(root.isConnected){dirty=true;notice.textContent=failures.length?"追加できないファイルがあります（"+failures.join(", ")+"）。"+(failures.includes("FILE_SIZE")?"1点の上限 "+((connected?data.mediaLimits?.().maxFile:activeMedia.limits.maxFile)/1024**2)+" MiB を確認してください。動画は短めに撮影してください。":"対応形式・サイズを確認してください。"):(connected?"試験用の仮資料をサーバーに転送しました。正式保存前に確認してください。":"試験ファイルを端末のメモリに追加しました。保存前に確認してください。")}
- }finally{activity.finish(failures.length);input.value="";input.disabled=false;mediaLoading--;mediaBusy(mediaLoading>0);if(root.isConnected){recordHistoryEdit(ed);if(connected)startPreviewScan()}}
+ }finally{activity.finish(failures);input.value="";input.disabled=false;mediaLoading--;mediaBusy(mediaLoading>0);if(root.isConnected){recordHistoryEdit(ed);if(connected)startPreviewScan()}}
 }
 async function replaceLocalFile(input){
  const node=input.closest(".rich-file"),file=input.files?.[0];if(!node||!file)return;if(mediaLoading){input.value="";notice.textContent="添付を処理中です。終わってから追加してください。";return}closeAttachmentPicker(input);
- const ed=node.closest("[data-rich]");historyState(ed);const imageOnly=!!node.closest(".line-editor");input.disabled=true;mediaLoading++;mediaBusy(true);dirty=true;const activity=attachmentActivity(input,1);activity.show(file,1);let failed=true;
- try{await new Promise(resolve=>setTimeout(resolve,0));let r;try{r=await activeMedia.add(file,{imageOnly})}catch{r={ok:false,code:"UPLOAD_FAILED"}}if(!node.isConnected)return;if(!r.ok){notice.textContent="差し替えできません（"+r.code+"）。元の資料は保持しました。";return}node.dataset.original=r.data.id;node.querySelector("strong").textContent=nativeAttachmentUI()?mediaKind(r.data):"▧ "+r.data.name;node.querySelector("[data-file-name]").value=r.data.name;if(nativeAttachmentUI()){const old=node.querySelector(".native-attachment");if(old)old.outerHTML=liveMediaCard({id:node.dataset.use,attachmentId:r.data.id,previewSize:node.querySelector("[data-file-size]").value},r.data,true)}failed=false;notice.textContent="資料を差し替えました。保存前に確認してください。"}
- finally{activity.finish(failed?1:0);input.value="";input.disabled=false;mediaLoading--;mediaBusy(mediaLoading>0);if(node.isConnected){recordHistoryEdit(ed);if(connected)startPreviewScan()}}
+ const ed=node.closest("[data-rich]");historyState(ed);const imageOnly=!!node.closest(".line-editor");input.disabled=true;mediaLoading++;mediaBusy(true);dirty=true;const activity=attachmentActivity(input,1);activity.show(file,1);let failed=["UPLOAD_FAILED"];
+ try{await new Promise(resolve=>setTimeout(resolve,0));let r;try{r=await activeMedia.add(file,{imageOnly,progress:activity.progress})}catch{r={ok:false,code:"UPLOAD_FAILED"}}if(!node.isConnected)return;if(!r.ok){failed=[r.code||"UPLOAD_FAILED"];notice.textContent="差し替えできません（"+r.code+"）。元の資料は保持しました。";return}node.dataset.original=r.data.id;node.querySelector("strong").textContent=nativeAttachmentUI()?mediaKind(r.data):"▧ "+r.data.name;node.querySelector("[data-file-name]").value=r.data.name;if(nativeAttachmentUI()){const old=node.querySelector(".native-attachment");if(old)old.outerHTML=liveMediaCard({id:node.dataset.use,attachmentId:r.data.id,previewSize:node.querySelector("[data-file-size]").value},r.data,true)}failed=[];notice.textContent="資料を差し替えました。保存前に確認してください。"}
+ finally{activity.finish(failed);input.value="";input.disabled=false;mediaLoading--;mediaBusy(mediaLoading>0);if(node.isConnected){recordHistoryEdit(ed);if(connected)startPreviewScan()}}
 }
 function catPhotoRow(a,representative){return richFileRow(a,false).replace(/<\/div>$/,'<label class="check"><input type="radio" name="representativePhoto" value="'+E(a.id)+'" '+(representative?"checked":"")+'>代表写真</label></div>')}
 function catPhotoArea(r){const f=r?.photoFraming||{mode:"cover",position:"center"};return '<fieldset class="rich-editor line-editor" data-line-files data-cat-photos><legend>プロフィール写真</legend><div class="line-nodes">'+(r?.photos||[]).map(a=>catPhotoRow(a,a.id===r?.representativeUseId)).join("")+'</div>'+localFileInput(true)+select("表示方法","photoMode",[["cover","枠いっぱい"],["contain","画像全体"]],f.mode)+select("表示位置","photoPosition",[["center","中央"],["top","上"],["bottom","下"],["left","左"],["right","右"]],f.position)+'<p class="muted">代表写真を選択できます。未選択の場合は先頭の写真を使います。元画像は変更しません。</p></fieldset>'}
@@ -1216,31 +1216,31 @@ function favoritesScreen(){const a=settings().favorites;return head("お気に�
 let previewObserver=null,previewScan=0,previewChain=Promise.resolve();
  function startPreviewScan(){
   if(!connected||typeof IntersectionObserver!=="function"||typeof view.querySelectorAll!=="function")return;
-  previewObserver?.disconnect();const scan=++previewScan;
+  previewObserver?.disconnect();const scan=++previewScan;previewChain=Promise.resolve();
   const retries=new WeakMap();
-  const valid=el=>scan===previewScan&&el.isConnected&&!uiBusy&&data.state().phase==="ready"&&!!el.dataset.lazyPreview;
+  const valid=el=>scan===previewScan&&el.isConnected&&!uiBusy&&!mediaLoading&&data.state().phase==="ready"&&!!el.dataset.lazyPreview;
   const update=(el,z)=>{
    if(!valid(el))return;
    if(!z.ok){
-    if(z.code==="BUSY"){
+    if(["BUSY","CANCELLED","OUTCOME_UNKNOWN"].includes(z.code)){
      const n=(retries.get(el)||0)+1;retries.set(el,n);
      if(n<=2){setTimeout(()=>{if(valid(el))previewObserver?.observe(el)},n*900);return}
     }
-    if(el.dataset.attachmentPreview&&z.code!=="CANCELLED"){
+    if(el.dataset.attachmentPreview){
      // Keep an already visible cached image. A missing derivative does
      // not mean the original is absent or damaged.
      if(!el.querySelector("img")){
       const label=el.dataset.previewAlt||"資料";
-      el.textContent=label+(z.code==="BUSY"?" · 混雑中（再表示で再取得）":["ORIGINAL_REQUIRED","THUMBNAIL_NOT_FOUND","THUMBNAIL_UNAVAILABLE"].includes(z.code)?" · プレビュー未生成":" · プレビュー取得不可");
+      el.textContent=label+(["BUSY","CANCELLED","OUTCOME_UNKNOWN"].includes(z.code)?" · 混雑中（再表示で再取得）":["ORIGINAL_REQUIRED","THUMBNAIL_NOT_FOUND","THUMBNAIL_UNAVAILABLE"].includes(z.code)?" · プレビュー未生成":" · プレビュー取得不可");
      }
-     if(z.code!=="BUSY")delete el.dataset.lazyPreview;
+     delete el.dataset.lazyPreview;
     }
     return;
    }
    const img=document.createElement("img");img.src=z.data.url;img.alt=el.dataset.previewAlt||"";img.className=el.dataset.previewClass||"";img.loading="lazy";
    if(el.dataset.attachmentPreview){el.replaceChildren(img);delete el.dataset.lazyPreview}else el.replaceWith(img);
   };
-  previewObserver=new IntersectionObserver(entries=>{for(const entry of entries){if(!entry.isIntersecting)continue;const el=entry.target;previewObserver?.unobserve(el);previewChain=previewChain.then(async()=>{if(!valid(el))return;const z=await activeMedia.preview(el.dataset.lazyPreview);update(el,z)}).catch(()=>{})}},{rootMargin:"0px"});
+  previewObserver=new IntersectionObserver(entries=>{for(const entry of entries){if(!entry.isIntersecting)continue;const el=entry.target;previewObserver?.unobserve(el);previewChain=previewChain.then(async()=>{if(!valid(el))return;try{const z=await activeMedia.preview(el.dataset.lazyPreview);update(el,z)}catch{update(el,{ok:false,code:"OUTCOME_UNKNOWN"})}}).catch(()=>{})}},{rootMargin:"0px"});
   for(const el of view.querySelectorAll("[data-lazy-preview]"))previewObserver.observe(el);
  }
  function render(){if(connected&&data.state().phase!=="ready")return connectionNotice();notice.textContent="";notice.classList?.remove("trash-feedback-error");const appearance=settings().appearance;Object.assign(document.body.dataset,appearanceDataset(appearance));const unread=data.notifications.list(data.actor).data.unreadCount;if(connected)localNotices.observe(data.actor,data.deviceNotifications());header.innerHTML='<div class="shell-back">'+((state.route!=="home"&&(depth||state.route==="edit"))?shellButton("back","戻る","back",""):"")+'</div><strong class="shell-title">'+(connected?'<img class="shell-brand" src="./icon-192.png" alt="">':"")+'<span>にゃんまね</span></strong><div class="shell-tools">'+shellButton("favorites","お気に入り")+shellButton("search","全体検索")+shellButton("notifications","通知","go","notifications",unread)+'</div>';

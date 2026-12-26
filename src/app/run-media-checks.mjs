@@ -56,3 +56,15 @@ import {packetFromRows,editableDoc} from "./rich.mjs";
  const p=packetFromRows(rows,()=>"test-id");assert.deepEqual(editableDoc(p.value,p.attachments),p);assert.equal(p.value.doc.content[1].attrs.start,4);assert.equal(p.value.doc.content[1].content[0].content[1].content[0].attrs.checked,true);assert.equal(p.attachments[1].placement,"standalone");assert.equal(p.attachments[1].rank,0);assert.throws(()=>packetFromRows([{type:"heading",level:9,nodes:[row]}],()=>"x"));
  console.log("Structured rich editor: nested list, marks, breaks, inline and standalone references round trip.");
 }
+
+{
+ const meta={...original,size:jpg.length,sha256:createHash("sha256").update(jpg).digest("hex")};
+ let stored=false,reads=0,puts=0,uploads=0;const calls=[];
+ const call=async(action,p)=>{calls.push(action);if(action==="media.upload"){uploads++;return {ok:true,data:meta}}if(action==="media.thumbnail.get")return stored?{ok:true,data:{id,mime:"image/jpeg",hex,sha256:digest}}:{ok:false,code:"THUMBNAIL_NOT_FOUND"};if(action==="media.readNative"){reads++;return {ok:true,data:{...meta,base64:Buffer.from(jpg).toString("base64")}}}if(action==="media.thumbnail.put"){puts++;stored=true;return {ok:true,data:{id,mime:"image/jpeg",hex,sha256:digest}}}throw Error(action)};
+ const fresh=()=>createConnectedMedia({uuid:()=>"x",makeThumbnail:async()=>jpg,makeURL:()=> "blob:preview",revokeURL:()=>{},run:fn=>fn(call)});
+ const a=fresh();a.configure({nativeOriginals:true});const file=new Blob([jpg],{type:"image/jpeg"});
+ assert.ok((await a.add(file)).ok);a.install([meta]);assert.ok(a.thumbnailNeedsSync(id));assert.ok((await a.preview(id)).ok);assert.equal(puts,1);assert.equal(reads,0);assert.ok(!a.thumbnailNeedsSync(id));assert.equal(uploads,1);
+ const b=fresh();b.configure({nativeOriginals:true});b.install([meta]);assert.ok((await b.preview(id)).ok);assert.equal(reads,0);assert.equal(puts,1);
+ stored=false;const c=fresh();c.configure({nativeOriginals:true});c.install([meta]);assert.ok((await c.preview(id)).ok);assert.equal(reads,1);assert.equal(puts,2);assert.ok(c.thumbnailUrl(id));
+ console.log("Native image previews: local thumbnail auto-sync, second-device reuse, auto-repair of missing derivative without duplicate upload passed.");
+}

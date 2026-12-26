@@ -5,9 +5,27 @@ const no=code=>({ok:false,code}),legacyMax=12*1024*1024,hardMax=24*1024*1024,chu
 const hex=b=>Array.from(b,x=>x.toString(16).padStart(2,"0")).join("");
 const toBase64=b=>{const parts=[];for(let i=0;i<b.length;i+=32768)parts.push(String.fromCharCode(...b.subarray(i,i+32768)));return btoa(parts.join(""))};
 const fromBase64=s=>{const raw=atob(s),b=new Uint8Array(raw.length);for(let i=0;i<raw.length;i++)b[i]=raw.charCodeAt(i);return b};
+// The native image decoder is optional on iOS. Use the ordinary image
+// element as a fallback, without changing or compressing the original.
 async function resizeImage(bytes,mime){
- if(typeof createImageBitmap!=="function"||typeof document==="undefined")return null;
- let image;try{image=await createImageBitmap(new Blob([bytes],{type:mime}));if(!image.width||!image.height||image.width*image.height>40000000)return null;const scale=Math.min(1,320/Math.max(image.width,image.height)),canvas=document.createElement("canvas");canvas.width=Math.max(1,Math.round(image.width*scale));canvas.height=Math.max(1,Math.round(image.height*scale));const ctx=canvas.getContext("2d");if(!ctx)return null;ctx.fillStyle="#ffffff";ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(image,0,0,canvas.width,canvas.height);for(const quality of [0.8,0.6,0.4,0.25]){const blob=await new Promise(resolve=>canvas.toBlob(resolve,"image/jpeg",quality));if(blob&&blob.size<=48*1024)return new Uint8Array(await blob.arrayBuffer())}return null}catch{return null}finally{image?.close()}
+ if(typeof document==="undefined")return null;
+ const blob=bytes instanceof Blob?bytes:new Blob([bytes],{type:mime});
+ let image=null,url=null;
+ try{
+  if(typeof createImageBitmap==="function")try{image=await createImageBitmap(blob)}catch{}
+  if(!image&&typeof Image==="function"){
+   url=URL.createObjectURL(blob);const el=new Image();
+   await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error("IMAGE_TIMEOUT")),10000);el.onload=()=>{clearTimeout(timer);resolve()};el.onerror=()=>{clearTimeout(timer);reject(Error("IMAGE_DECODE"))};el.src=url});
+   image=el;
+  }
+  const width=image?.naturalWidth||image?.width,height=image?.naturalHeight||image?.height;
+  if(!width||!height||width*height>40000000)return null;
+  const scale=Math.min(1,320/Math.max(width,height)),canvas=document.createElement("canvas");
+  canvas.width=Math.max(1,Math.round(width*scale));canvas.height=Math.max(1,Math.round(height*scale));
+  const ctx=canvas.getContext("2d");if(!ctx)return null;ctx.fillStyle="#ffffff";ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(image,0,0,canvas.width,canvas.height);
+  for(const quality of [0.8,0.6,0.4,0.25]){const b=await new Promise(resolve=>canvas.toBlob(resolve,"image/jpeg",quality));if(b&&b.size<=48*1024)return new Uint8Array(await b.arrayBuffer())}
+  return null
+ }catch{return null}finally{image?.close?.();if(url)URL.revokeObjectURL(url)}
 }
 function createConnectedMedia({run,previewRun=run,makeThumbnail=resizeImage,uuid,makeURL=(b,mime)=>URL.createObjectURL(new Blob([b],{type:mime})),revokeURL=u=>URL.revokeObjectURL(u),cacheLimit=24*1024*1024}){
  const known=new Map(),cache=new Map(),urls=new Map(),published=new Set(),thumbnails=new Map(),thumbBytes=new Map(),thumbSynced=new Set(),thumbAttempted=new Set();let epoch=0,cachedBytes=0,max=legacyMax,sharedThumbs=true,nativeOriginals=false,largeUploads=false,largeUrlId=null;
@@ -37,7 +55,7 @@ function createConnectedMedia({run,previewRun=run,makeThumbnail=resizeImage,uuid
    if(!t||imageOnly&&!t.mime.startsWith("image/")||file.type&&file.type!=="application/octet-stream"&&file.type!==t.mime&&!(t.mime==="image/heic"&&file.type==="image/heif")&&!(t.mime==="audio/mp4"&&file.type==="audio/x-m4a"))return no("MEDIA_TYPE");
    const name=String(file.name||"file."+t.ext).replace(/[\x00-\x1f\x7f\\/]/g,"_").slice(0,180)||"file."+t.ext,uploadId=stableUploadId??uuid();
    const z=await run(call=>uploadLargeMedia(file,{call,uploadId,name,mime:t.mime,progress,cancelled:()=>e!==epoch}));
-   if(e!==epoch)return no("CANCELLED");if(z.ok)rememberLarge(z.data,file);return z
+   if(e!==epoch)return no("CANCELLED");if(z.ok){rememberLarge(z.data,file);if(t.mime.startsWith("image/")&&file instanceof Blob)await makeLocalThumb(z.data.id,file,t.mime,e)}return z
   }
   let b;try{b=new Uint8Array(await file.arrayBuffer())}catch{return no("READ_FAILED")}
   if(e!==epoch)return no("CANCELLED");
@@ -108,18 +126,34 @@ function createConnectedMedia({run,previewRun=run,makeThumbnail=resizeImage,uuid
  }
  async function preview(id,{explicit=false}={}){
   const e=epoch,m=known.get(id);if(!m||(!m.mime.startsWith("image/")&&m.mime!=="application/pdf"&&!m.mime.startsWith("video/")))return no("MEDIA_TYPE");
+  const isImage=m.mime.startsWith("image/"),runner=explicit?run:previewRun;
   let prior=thumbnailUrl(id);
+  // Prefer bytes already in memory. Never fetch the original again just to
+  // create its thumbnail, and don't block the foreground to sync a preview.
+  if(!prior&&isImage&&cache.has(id)){const z=await makeLocalThumb(id,cache.get(id),m.mime,e);if(z.ok)prior=z.data.url}
   if(!prior&&!thumbAttempted.has(id)&&sharedThumbs&&published.has(id)){
-   const remote=await sharedPreview(id,false);if(remote.ok)return remote;if(e!==epoch)return no("CANCELLED");if(["BUSY","CANCELLED"].includes(remote.code)&&!explicit&&!cache.has(id))return remote;if(remote.code!=="THUMBNAIL_NOT_FOUND"&&remote.code!=="BUSY"&&remote.code!=="CANCELLED")thumbAttempted.add(id);
+   const remote=await sharedPreview(id,false,runner);
+   if(remote.ok)return remote;if(e!==epoch)return no("CANCELLED");
+   if(["BUSY","CANCELLED","UNAUTHENTICATED","SESSION_EXPIRED","FORBIDDEN","NOT_FOUND"].includes(remote.code))return remote;
   }
   if(!prior){
-   if(!m.mime.startsWith("image/"))return no("THUMBNAIL_NOT_FOUND");
-   if(!cache.has(id)){if(!explicit&&(nativeOriginals||m.size>512*1024))return no("ORIGINAL_REQUIRED");const z=await load(id,explicit?run:previewRun);if(!z.ok)return z}
-   if(largeUploads&&m.size>Math.min(hardMax,cacheLimit)&&url(id))return {ok:true,data:{url:url(id)}};
-   const b=cache.get(id);if(!b||e!==epoch)return no("CANCELLED");const z=await makeLocalThumb(id,b,m.mime,e);if(!z.ok){if(nativeOriginals&&url(id))return {ok:true,data:{url:url(id)}};return z}prior=z.data.url;
+   if(!isImage)return no("THUMBNAIL_NOT_FOUND");
+   if(url(id)&&(!cache.has(id)||!published.has(id)))return {ok:true,data:{url:url(id)}};
+   if(!cache.has(id)){
+    // Auto-repair ordinary missing image thumbnails only. Huge originals
+    // remain explicitly opened, and video/PDF are never fetched here.
+    if(!explicit&&m.size>cacheLimit)return no("ORIGINAL_REQUIRED");
+    const z=await load(id,runner);if(!z.ok)return z;
+   }
+   const b=cache.get(id);if(!b||e!==epoch)return url(id)&&e===epoch?{ok:true,data:{url:url(id)}}:no("CANCELLED");
+   const z=await makeLocalThumb(id,b,m.mime,e);
+   if(!z.ok)return url(id)?{ok:true,data:{url:url(id)}}:z;prior=z.data.url;
   }
   if(explicit)thumbAttempted.delete(id);
-  if((explicit||!nativeOriginals)&&thumbnailNeedsSync(id)){thumbAttempted.add(id);const z=await sharedPreview(id,true,explicit?run:previewRun);if(z.ok)return z;if(["BUSY","CANCELLED"].includes(z.code))thumbAttempted.delete(id)}
+  if(thumbnailNeedsSync(id)){
+   thumbAttempted.add(id);const z=await sharedPreview(id,true,runner);
+   if(z.ok)return z;if(["BUSY","CANCELLED","OUTCOME_UNKNOWN"].includes(z.code))thumbAttempted.delete(id);
+  }
   if(e!==epoch||!known.has(id))return no("CANCELLED");return {ok:true,data:{url:thumbnailUrl(id)||prior}};
  }
  async function info(id){return run(async call=>{const r=await call("media.info",{id});if(r.ok)install([r.data]);return r})}

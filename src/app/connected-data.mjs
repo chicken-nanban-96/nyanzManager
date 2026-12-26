@@ -37,7 +37,7 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
  async function auxiliary(fn){
   if(held)return no("BUSY");if(!model||phase!=="ready"||pending)return no("REFRESH_REQUIRED");
   held=true;const e=epoch;
-  const call=async(a,p)=>{if(e!==epoch)return no("CANCELLED");const z=await client.call(a,p);if(e!==epoch)return no("CANCELLED");if(await confirmSessionLost(z,e))disconnect();return e===epoch||expired(z)?z:no("CANCELLED")};
+  const call=async(a,p)=>{if(e!==epoch)return no("CANCELLED");const z=typeof a==="string"&&a.startsWith("media.")?await callBusy(a,p,{},e):await client.call(a,p);if(e!==epoch)return no("CANCELLED");if(await confirmSessionLost(z,e))disconnect();return e===epoch||expired(z)?z:no("CANCELLED")};
   try{if(!await waitPreview(e))return no("CANCELLED");return await fn(call)}catch{return no("OUTCOME_UNKNOWN")}finally{held=false}
  }
  let previewHeld=false,previewRequest=null;
