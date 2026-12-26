@@ -50,7 +50,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
       }catch(e){return no(e.message==="NOT_IMPLEMENTED"?"NOT_IMPLEMENTED":"THUMBNAIL_UNAVAILABLE")}
      }
      if(action==="media.readLarge"){
-      if(!largeMedia||!binaryTransfer||!exact(p,["id","offset","length"])||!revision(p.offset)||!Number.isSafeInteger(p.length)||p.length<1||p.length>2*1024*1024)return no("VALIDATION_ERROR");
+      if(!largeMedia||!binaryTransfer||!exact(p,["id","offset","length"])||!revision(p.offset)||!Number.isSafeInteger(p.length)||p.length<1||p.length>(journal.mediaLimits?.rangeReadLimit??2*1024*1024))return no("VALIDATION_ERROR");
       const x=originalRow;if(!x)return no("NOT_FOUND");if(p.offset>=x.size||typeof journal.readOriginalRange!=="function")return no("VALIDATION_ERROR");
       const z=journal.readOriginalRange(x.id,generation,p.offset,p.length);if(!z.ok)return z;return ok({...meta(x),sha256:x.sha256,offset:p.offset,base64:binaryTransfer.encode(z.data.bytes),eof:p.offset+z.data.bytes.length===x.size});
      }
@@ -183,7 +183,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
     if(r.action==="storage.auditStatus"){
      if(!exact(p,[]))return no("VALIDATION_ERROR");if(typeof backupControl!=="function")return no("NOT_IMPLEMENTED");return backupControl("auditStatus");
     }
-    const mediaLimits={maxFile:fileLimit,maxCommittedBytes:totalLimit,maxCommittedCount:countLimit,maxStageBytes:stageLimit,...(largeMedia?{largeUploads:true,...(largeMedia.directUploads===true?{directUploads:true}:{})}:{}),...(binaryTransfer&&staging?.native&&journal.mediaLimits?.nativeOriginals?{nativeOriginals:true}:{})};
+    const mediaLimits={maxFile:fileLimit,maxCommittedBytes:totalLimit,maxCommittedCount:countLimit,maxStageBytes:stageLimit,...(largeMedia?{largeUploads:true,...(largeMedia.directUploads===true?{directUploads:true}:{}),...(journal.mediaLimits?.rangeReadLimit?{rangeReadLimit:journal.mediaLimits.rangeReadLimit}:{})}:{}),...(binaryTransfer&&staging?.native&&journal.mediaLimits?.nativeOriginals?{nativeOriginals:true}:{})};
     // A matching committed generation requires no record/history reads.
     if(r.action==="view.load"&&deltaViews&&typeof journal.readGeneration==="function"&&p.includeDrafts===true&&revision(p.knownGeneration)&&(exact(p,["includeDrafts","knownGeneration"])||exact(p,["includeDrafts","knownGeneration","historyMode"])&&p.historyMode==="paged")){
      const g=journal.readGeneration();if(!g.ok)return g;if(g.data===p.knownGeneration)return ok({generation:g.data,actor,notModified:true,mediaLimits,...(p.historyMode==="paged"?{historyMode:"paged"}:{})});
