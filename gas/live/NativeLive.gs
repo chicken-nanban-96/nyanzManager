@@ -21,9 +21,11 @@ function nfTransfer_(d){
   const z=d.fetch(r.url,opts);return {status:z.getResponseCode(),headers:z.getAllHeaders(),...(r.headers?.Range?{bytes:new Uint8Array(z.getContent())}:{text:z.getContentText()})}
  }})
 }
-// Direct viewing uses Drive's own account authorization. No owner token or
-// public/anyone link is ever returned. A non-owner gets only a short-lived
-// reader permission on the exact committed original they requested.
+// Direct viewing uses the same authenticated request for both members.
+// Consumer Google accounts do not support provider-side permission expiry.
+// Record each named-reader grant BEFORE it is created; revoke it by a
+// separate maintenance trigger. Never share a folder, editor or public link.
+const NF_VIEW_LEASES_="P03L_DIRECT_VIEW_LEASES",NF_VIEW_LEASE_MS_=1800000;
 function nfViewMembers_(d){
  const raw=d.properties.get("P03L_AUTH");if(!raw)return [];
  const a=JSON.parse(raw),valid=x=>typeof x==="string"&&x.length<=254&&/^[a-z0-9._+%-]+@gmail\.com$/.test(x);
@@ -35,64 +37,103 @@ function nfPermissionCall_(d,id,suffix,method="get",body){
  const opts={method,headers:{Authorization:"Bearer "+ScriptApp.getOAuthToken()},muteHttpExceptions:true,followRedirects:false};
  if(body!==undefined){opts.contentType="application/json";opts.payload=JSON.stringify(body)}
  const r=d.fetch("https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(id)+"/permissions"+suffix,opts);
- if(r.getResponseCode()<200||r.getResponseCode()>=300)throw Error("DIRECT_PERMISSION_UNAVAILABLE");
+ if(r.getResponseCode()<200||r.getResponseCode()>=300)throw Error(method==="get"?"DIRECT_ACL_READ_FAILED":"DIRECT_PERMISSION_UNAVAILABLE");
  return r.getResponseCode()===204?null:JSON.parse(r.getContentText());
 }
 function nfPermissionRows_(d,id){
- const z=nfPermissionCall_(d,id,"?pageSize=100&fields=nextPageToken,permissions(id,type,role,emailAddress,expirationTime,deleted)");
+ const z=nfPermissionCall_(d,id,"?pageSize=100&fields="+encodeURIComponent("nextPageToken,permissions(id,type,role,emailAddress,expirationTime,deleted)"));
  nfAssert_(z&&Array.isArray(z.permissions)&&!z.nextPageToken,"UNSAFE_PERMISSION");
  return z.permissions;
 }
-function nfSafeViewRows_(d,rows){
- const emails=new Set(nfViewMembers_(d).map(x=>x.verifiedEmail)),owner=String(d.ownerEmail).toLowerCase(),now=d.nowMs();
+function nfViewLeaseRows_(d){
+ const raw=d.properties.get(NF_VIEW_LEASES_),rows=raw?JSON.parse(raw):[];
+ const validId=x=>typeof x==="string"&&/^[A-Za-z0-9_-]{1,200}$/.test(x);
+ nfAssert_(Array.isArray(rows)&&rows.length<=32&&rows.every(x=>x&&validId(x.file)&&typeof x.email==="string"&&/^[a-z0-9._+%-]+@gmail\.com$/.test(x.email)&&x.email.length<=254&&Number.isSafeInteger(x.until)&&x.until>0&&(x.permission===null||validId(x.permission)))&&new Set(rows.map(x=>x.file+"|"+x.email)).size===rows.length,"DIRECT_LEASE_STATE");
+ return rows;
+}
+function nfSaveViewLeases_(d,rows){
+ const raw=JSON.stringify(rows);
+ nfAssert_(rows.length<=32&&raw.length<=7500,"DIRECT_LEASE_LIMIT");
+ if(rows.length)d.properties.set(NF_VIEW_LEASES_,raw);else d.properties.remove(NF_VIEW_LEASES_);
+}
+function nfEnsureViewWorker_(){
+ // This is checked for both household members. Do not issue an untracked
+ // reader grant if its cleanup worker cannot be installed.
+ try{
+  if(!ScriptApp.getProjectTriggers().some(t=>t.getHandlerFunction()==="tickNyanzDirectViewLeases"))ScriptApp.newTrigger("tickNyanzDirectViewLeases").timeBased().everyMinutes(5).create();
+  nfAssert_(ScriptApp.getProjectTriggers().some(t=>t.getHandlerFunction()==="tickNyanzDirectViewLeases"),"DIRECT_LEASE_WORKER");
+ }catch{throw Error("DIRECT_LEASE_WORKER")}
+}
+function nfSafeViewRows_(d,id,rows){
+ const emails=new Set(nfViewMembers_(d).map(x=>x.verifiedEmail)),owner=String(d.ownerEmail).toLowerCase(),now=d.nowMs(),leases=nfViewLeaseRows_(d);
  const readers=new Set();let owners=0;
  for(const p of rows){
   if(p.deleted===true)continue;
   const email=String(p.emailAddress||"").toLowerCase();
   if(p.type==="user"&&p.role==="owner"&&email===owner){owners++;continue}
-  const expires=Date.parse(p.expirationTime||"");
-  nfAssert_(p.type==="user"&&p.role==="reader"&&emails.has(email)&&!readers.has(email)&&/^[A-Za-z0-9_-]{1,200}$/.test(p.id)&&Number.isFinite(expires)&&expires<=now+3600000,"UNSAFE_PERMISSION");
+  const expires=Date.parse(p.expirationTime||""),lease=leases.find(x=>x.file===id&&x.email===email&&(x.permission===null||x.permission===p.id));
+  // Old provider-expiring grants remain readable during upgrade. A normal
+  // non-expiring grant is accepted only when this app has a durable lease.
+  nfAssert_(p.type==="user"&&p.role==="reader"&&!readers.has(email)&&/^[A-Za-z0-9_-]{1,200}$/.test(p.id)&&(lease||emails.has(email)&&Number.isFinite(expires)&&expires<=now+3600000),"UNSAFE_PERMISSION");
   readers.add(email);
  }
  nfAssert_(owners===1,"UNSAFE_PERMISSION");return true;
 }
 function nfOriginalPrivate_(d,root,file){
  if(livePrivate_(file,d.ownerEmail))return true;
- // Only the live originals may have temporary readers. Metadata, folders,
- // backup/restore originals and unrelated files remain strictly owner-only.
  if(root!==d.rootId||!file||file.owner!==d.ownerEmail||file.private!==true||file.trashed||!Array.isArray(file.editors)||file.editors.length||!Array.isArray(file.viewers)||!file.viewers.length||file.parents?.length!==1||file.parents[0]!==root)return false;
- const emails=new Set(nfViewMembers_(d).map(x=>x.verifiedEmail));
- if(file.viewers.some(x=>!emails.has(String(x).toLowerCase())))return false;
- try{return nfSafeViewRows_(d,nfPermissionRows_(d,file.id))}catch{return false}
+ try{return nfSafeViewRows_(d,file.id,nfPermissionRows_(d,file.id))}catch{return false}
 }
 function nfOpenOriginal_(d,port,ref,m,actor){
  const member=nfViewMembers_(d).find(x=>x.userId===actor&&x.state==="active");
  if(!member)return nfNo_("DIRECT_LOGIN_REQUIRED");
- const email=member.verifiedEmail,owner=String(d.ownerEmail).toLowerCase();
+ const email=member.verifiedEmail;
  nfAssert_(port.verifyOriginal(ref,m)===true,"ORIGINAL_INTEGRITY");
- // The ACL list is checked even if the lightweight DriveApp metadata did
- // not enumerate a permission. Never create public, domain or write access.
- let rows=nfPermissionRows_(d,ref.key);nfSafeViewRows_(d,rows);
- if(email!==owner){
-  const prior=rows.find(p=>p.deleted!==true&&p.type==="user"&&p.role==="reader"&&String(p.emailAddress).toLowerCase()===email);
-  if(!prior||Date.parse(prior.expirationTime)<d.nowMs()+300000){
-   const expirationTime=new Date(d.nowMs()+1800000).toISOString(),fields="fields=id,type,role,emailAddress,expirationTime";
-   let failure=null;
-   try{if(prior)nfPermissionCall_(d,ref.key,"/"+encodeURIComponent(prior.id)+"?"+fields,"patch",{expirationTime});else nfPermissionCall_(d,ref.key,"?sendNotificationEmail=false&"+fields,"post",{type:"user",role:"reader",emailAddress:email,expirationTime})}catch(e){failure=e}
-   rows=nfPermissionRows_(d,ref.key);
-   const granted=rows.find(p=>p.deleted!==true&&p.type==="user"&&String(p.emailAddress).toLowerCase()===email);
-   // Some accounts/providers may refuse or ignore expiration. Never silently
-   // leave a newly-created permanent permission; remove only our own grant.
-   if(granted&&(!Number.isFinite(Date.parse(granted.expirationTime))||Date.parse(granted.expirationTime)>d.nowMs()+3600000||granted.role!=="reader")){
-    if(!prior&&/^[A-Za-z0-9_-]{1,200}$/.test(granted.id))nfPermissionCall_(d,ref.key,"/"+encodeURIComponent(granted.id),"delete");
-    return nfNo_("DIRECT_PERMISSION_UNAVAILABLE");
+ nfEnsureViewWorker_();
+ let rows=nfPermissionRows_(d,ref.key);nfSafeViewRows_(d,ref.key,rows);
+ // Both identities use the same file-level permission reconciliation. A
+ // pre-existing owner role is already a sufficient Drive permission.
+ const current=()=>rows.find(p=>p.deleted!==true&&p.type==="user"&&String(p.emailAddress||"").toLowerCase()===email);
+ let granted=current();
+ if(granted?.role!=="owner"){
+  const leases=nfViewLeaseRows_(d),index=leases.findIndex(x=>x.file===ref.key&&x.email===email);
+  // Do not convert an untracked legacy provider-expiring grant to a normal
+  // grant. It can be used until its native expiration, then requested again.
+  if(granted&&index<0){
+   if(Date.parse(granted.expirationTime)<=d.nowMs()+60000)return nfNo_("DIRECT_PERMISSION_UNAVAILABLE");
+  }else{
+   const entry={file:ref.key,email,until:d.nowMs()+NF_VIEW_LEASE_MS_,permission:granted?.id??null};
+   if(index<0)leases.push(entry);else leases[index]=entry;
+   nfSaveViewLeases_(d,leases);
+   if(!granted){
+    try{nfPermissionCall_(d,ref.key,"?sendNotificationEmail=false&fields="+encodeURIComponent("id,type,role,emailAddress"),"post",{type:"user",role:"reader",emailAddress:email})}catch{}
+    rows=nfPermissionRows_(d,ref.key);nfSafeViewRows_(d,ref.key,rows);granted=current();
    }
-   nfSafeViewRows_(d,rows);
-   if(!granted||Date.parse(granted.expirationTime)<=d.nowMs()+60000)return nfNo_("DIRECT_PERMISSION_UNAVAILABLE");
-   if(failure&&prior&&Date.parse(granted.expirationTime)<=d.nowMs()+300000)return nfNo_("DIRECT_PERMISSION_UNAVAILABLE");
+   if(!granted||granted.role!=="reader")return nfNo_("DIRECT_PERMISSION_UNAVAILABLE");
+   entry.permission=granted.id;nfSaveViewLeases_(d,leases);
   }
  }
  return nfOk_({id:m.id,driveId:ref.key,mime:m.mime});
+}
+function nfRevokeViewLeases_(d){
+ const all=nfViewLeaseRows_(d),active=new Set(nfViewMembers_(d).filter(x=>x.state==="active").map(x=>x.verifiedEmail)),now=d.nowMs();
+ let removed=0,failed=0,attempted=0;
+ for(const lease of all.slice()){
+  if(lease.until>now&&active.has(lease.email))continue;
+  if(attempted++>=8)break;
+  try{
+   const file=d.drive.file(lease.file);
+   nfAssert_(file&&file.id===lease.file&&file.owner===d.ownerEmail&&file.parents?.length===1&&file.parents[0]===d.rootId&&file.mimeType!=="application/json","UNSAFE_PERMISSION");
+   const match=p=>p.deleted!==true&&p.type==="user"&&p.role==="reader"&&String(p.emailAddress||"").toLowerCase()===lease.email&&(lease.permission===null||p.id===lease.permission);
+   const rows=nfPermissionRows_(d,lease.file),prior=rows.find(match);
+   if(prior){nfAssert_(/^[A-Za-z0-9_-]{1,200}$/.test(prior.id),"UNSAFE_PERMISSION");nfPermissionCall_(d,lease.file,"/"+encodeURIComponent(prior.id),"delete");nfAssert_(!nfPermissionRows_(d,lease.file).some(match),"DIRECT_PERMISSION_UNAVAILABLE")}
+   all.splice(all.indexOf(lease),1);nfSaveViewLeases_(d,all);removed++;
+  }catch{failed++}
+ }
+ return nfOk_({removed,failed,pending:all.length});
+}
+function tickNyanzDirectViewLeases(){
+ try{const d=p03gLiveDeps_();return nfLock_(d.lock,()=>nfRevokeViewLeases_(d))}catch(e){return nfError_(e)}
 }
 function nfCheckFile_(d,root,file,name,m){
  nfAssert_(nfOriginalPrivate_(d,root,file)&&file.name===name&&file.parents?.length===1&&file.parents[0]===root&&file.mimeType===m.mime&&file.bytes===m.size,"ORIGINAL_INTEGRITY");
