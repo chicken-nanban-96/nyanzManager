@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
 import {createConnectedMedia} from "./connected-media.mjs";
 const jpg=Uint8Array.of(255,216,255,0,255,217),id="local-fixture-admin-thumbnail",hex="ffd8ff00ffd9",digest=createHash("sha256").update(hex).digest("hex");
-const original={id,name:"fixture.jpg",mime:"image/jpeg",ext:"jpg",size:1024*1024};
+const original={id,name:"fixture.jpg",mime:"image/jpeg",ext:"jpg",size:2*1024*1024};
 let calls=[],urls=0;const m=createConnectedMedia({uuid:()=>"x",makeURL:()=>"blob:"+(++urls),revokeURL:()=>{},run:fn=>fn(async(action,p)=>{calls.push(action);if(action==="media.thumbnail.get")return {ok:true,data:{id,mime:"image/jpeg",hex,sha256:digest}};throw Error("Unexpected "+action)})});
 m.install([original]);const z=await m.preview(id);assert.equal(z.ok,true,z.code);assert.deepEqual(calls,["media.thumbnail.get"]);assert.equal(m.bytes(id),null);assert.ok(m.thumbnailUrl(id));m.clear();assert.equal(m.thumbnailUrl(id),null);
 console.log("Connected thumbnail: large original preview uses only authenticated derivative.");
@@ -58,15 +58,28 @@ import {packetFromRows,editableDoc} from "./rich.mjs";
 }
 
 {
- const meta={...original,size:jpg.length,sha256:createHash("sha256").update(jpg).digest("hex")};
- let stored=false,reads=0,puts=0,uploads=0;const calls=[];
- const call=async(action,p)=>{calls.push(action);if(action==="media.upload"){uploads++;return {ok:true,data:meta}}if(action==="media.thumbnail.get")return stored?{ok:true,data:{id,mime:"image/jpeg",hex,sha256:digest}}:{ok:false,code:"THUMBNAIL_NOT_FOUND"};if(action==="media.readNative"){reads++;return {ok:true,data:{...meta,base64:Buffer.from(jpg).toString("base64")}}}if(action==="media.thumbnail.put"){puts++;stored=true;return {ok:true,data:{id,mime:"image/jpeg",hex,sha256:digest}}}throw Error(action)};
+ const small={...original,size:jpg.length,sha256:createHash("sha256").update(jpg).digest("hex")};
+ const big=new Uint8Array(2*1024*1024);big.set(jpg.subarray(0,3));big.set([255,217],big.length-2);
+ const meta={...original,id:"local-fixture-admin-large-image",size:big.length,sha256:createHash("sha256").update(big).digest("hex")};
+ let reads=0,puts=0,batches=0,stored=false,uploads=0;
+ const thumb={id:meta.id,mime:"image/jpeg",hex,sha256:digest};
+ const payload=m=>({...m,base64:Buffer.from(m.id===small.id?jpg:big).toString("base64")});
+ const call=async(action,p)=>{
+  if(action==="media.upload"){uploads++;return {ok:true,data:meta}}
+  if(action==="media.readNative"){reads++;return {ok:true,data:payload(p.id===small.id?small:meta)}}
+  if(action==="media.thumbnail.get")return stored?{ok:true,data:thumb}:{ok:false,code:"THUMBNAIL_NOT_FOUND"};
+  if(action==="media.thumbnail.put"){puts++;stored=true;return {ok:true,data:thumb}}
+  if(action==="media.preview.batch"){batches++;return {ok:true,data:{items:p.ids.map(id=>id===small.id?{id,original:true,ok:true,data:payload(small)}:{id,original:false,ok:true,data:thumb})}}}
+  throw Error(action);
+ };
  const fresh=()=>createConnectedMedia({uuid:()=>"x",makeThumbnail:async()=>jpg,makeURL:()=> "blob:preview",revokeURL:()=>{},run:fn=>fn(call)});
- const a=fresh();a.configure({nativeOriginals:true});const file=new Blob([jpg],{type:"image/jpeg"});
- assert.ok((await a.add(file)).ok);a.install([meta]);assert.ok(a.thumbnailNeedsSync(id));assert.ok((await a.preview(id)).ok);assert.equal(puts,1);assert.equal(reads,0);assert.ok(!a.thumbnailNeedsSync(id));assert.equal(uploads,1);
- const b=fresh();b.configure({nativeOriginals:true});b.install([meta]);assert.ok((await b.preview(id)).ok);assert.equal(reads,0);assert.equal(puts,1);
- stored=false;const c=fresh();c.configure({nativeOriginals:true});c.install([meta]);assert.ok((await c.preview(id)).ok);assert.equal(reads,1);assert.equal(puts,2);assert.ok(c.thumbnailUrl(id));
- console.log("Native image previews: local thumbnail auto-sync, second-device reuse, auto-repair of missing derivative without duplicate upload passed.");
+ const a=fresh();a.configure({nativeOriginals:true,batchPreview:true});a.install([small,meta]);
+ const batch=await a.previewMany([small.id,meta.id]);assert.ok(batch.get(small.id).ok);assert.ok(batch.get(meta.id).ok);assert.equal(batches,1);assert.equal(reads,0);assert.equal(puts,0);assert.deepEqual(a.bytes(small.id),jpg);assert.equal(a.bytes(meta.id),null);
+ assert.equal((await a.previewMany([small.id,meta.id])).get(small.id).ok,true);assert.equal(batches,1);assert.equal(a.thumbnailUrl(small.id),a.url(small.id));
+ const b=fresh();b.configure({nativeOriginals:true});b.install([small]);assert.ok((await b.preview(small.id)).ok);assert.equal(reads,1);assert.equal(puts,0);assert.equal(b.thumbnailNeedsSync(small.id),false);
+ const c=fresh();c.configure({nativeOriginals:true});assert.ok((await c.add(new Blob([big],{type:"image/jpeg"}))).ok);c.install([meta]);assert.ok(c.thumbnailNeedsSync(meta.id));assert.ok((await c.preview(meta.id)).ok);assert.equal(puts,1);assert.equal(uploads,1);
+ const d=fresh();d.configure({nativeOriginals:true});d.install([meta]);assert.ok((await d.preview(meta.id)).ok);assert.equal(reads,1);assert.equal(puts,1);
+ console.log("Original small-image display, batched previews, no duplicate small-image fetch, larger-image thumbnail sync and reuse passed.");
 }
 
 {
