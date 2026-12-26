@@ -29,9 +29,18 @@ function nfViewMembers_(d){
  const a=JSON.parse(raw),valid=x=>typeof x==="string"&&x.length<=254&&/^[a-z0-9._+%-]+@gmail\.com$/.test(x);
  nfAssert_(Array.isArray(a.members)&&a.members.length===2,"INVALID_CONFIG");
  return a.members.filter(x=>["fixture-admin","fixture-member"].includes(x.userId)).map(x=>{
-  // An invitation email was supplied by the owner. It is sufficient for
-  // file sharing before the invited family member first logs in.
-  const email=x.state==="active"&&typeof x.subject==="string"?x.verifiedEmail:x.state==="invited"?x.email:null;
+  // Older bound accounts discarded their invitation email. The owner may
+  // explicitly configure the previously approved recipient for Drive sharing.
+  // This is not a login credential and does not change the bound Google subject.
+  const active=x.state==="active"&&typeof x.subject==="string",invited=x.state==="invited";
+  const known=active?x.verifiedEmail:invited?x.email:null;
+  const property=x.userId==="fixture-admin"?"P03L_ORIGINAL_SHARE_ADMIN_EMAIL":"P03L_ORIGINAL_SHARE_MEMBER_EMAIL";
+  const configured=(d.properties.get(property)||"").trim().toLowerCase();
+  if((active||invited)&&configured){
+   nfAssert_(valid(configured),"INVALID_SHARING_EMAIL");
+   nfAssert_(!valid(known)||known===configured,"SHARING_ACCOUNT_MISMATCH");
+  }
+  const email=(active||invited)?(valid(known)?known:configured):null;
   return {...x,viewEmail:valid(email)?email:null};
  });
 }
@@ -53,6 +62,7 @@ function nfShareOriginal_(d,port,ref,m,readers){
  // Never guess an existing member's identity. A previously authorized
  // invited member can be shared with before their first login.
  const targets=members.filter(x=>readers.includes(x.userId)&&["active","invited"].includes(x.state));
+ nfAssert_(targets.every(x=>x.viewEmail!==null),"DIRECT_LOGIN_REQUIRED");
  const desired=new Set(targets.map(x=>x.viewEmail).filter(x=>x&&x!==owner));
  const file=port.getOriginalMeta(ref,m),present=new Set(file.viewers.map(x=>String(x).toLowerCase()));
  const remove=[...present].filter(x=>!desired.has(x)),add=[...desired].filter(x=>!present.has(x));
@@ -78,8 +88,9 @@ function nfOpenOriginal_(ref,m){
 function nfPrepareOriginalSharing_(d){
  nfAssert_(nfRoute_(d)&&nfLargeEnabled_(d.properties),"NOT_READY");
  const members=nfViewMembers_(d);
- if(members.some(x=>["active","invited"].includes(x.state)&&!x.viewEmail))return nfNo_("DIRECT_LOGIN_REQUIRED");
- const stamp=d.hash(JSON.stringify(members.map(x=>[x.userId,x.state,x.viewEmail]))),key="P03L_ORIGINAL_SHARING_SETUP",p=d.properties;
+ const missing=members.filter(x=>["active","invited"].includes(x.state)&&!x.viewEmail).map(x=>x.userId==="fixture-admin"?"P03L_ORIGINAL_SHARE_ADMIN_EMAIL":"P03L_ORIGINAL_SHARE_MEMBER_EMAIL");
+ if(missing.length)return {...nfNo_("SHARING_EMAIL_REQUIRED"),missing};
+ const stamp=d.hash(JSON.stringify(members.map(x=>[x.userId,x.viewEmail]))),key="P03L_ORIGINAL_SHARING_SETUP",p=d.properties;
  const port=nfDrive_(d,{lazy:true}),store=nfStore_(d,nfState_(d));
  return port.withLock(()=>{
   const raw=p.get(key),old=raw?JSON.parse(raw):null;
