@@ -2635,6 +2635,7 @@ function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,n
   ...(typeof dataPort.putOriginal==="function"&&typeof dataPort.getOriginal==="function"?{putOriginal(m,b){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return dataPort.putOriginal(m,b)},getOriginal(r,m){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return dataPort.getOriginal(r,m)}}:{}),
   ...(typeof dataPort.getOriginalRange==="function"?{...(dataPort.rangeReadLimit?{rangeReadLimit:dataPort.rangeReadLimit}:{}),getOriginalRange(r,m,offset,length){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return dataPort.getOriginalRange(r,m,offset,length)}}:{}),
   ...(typeof dataPort.getOriginalForDisplay==="function"?{getOriginalForDisplay(r,m){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return dataPort.getOriginalForDisplay(r,m)}}:{}),
+  ...(typeof dataPort.shareOriginal==="function"?{shareOriginal(r,m,readers){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return dataPort.shareOriginal(r,m,readers)}}:{}),
   ...(typeof dataPort.openOriginal==="function"?{openOriginal(r,m,actor,readers){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return dataPort.openOriginal(r,m,actor,readers)}}:{}),
   ...(typeof dataPort.getOriginalThumbnail==="function"?{getOriginalThumbnail(r,m){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return dataPort.getOriginalThumbnail(r,m)}}:{}),
   ...(typeof dataPort.renameOriginal==="function"?{renameOriginal(r,m,n){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return dataPort.renameOriginal(r,m,n)}}:{}),
@@ -4368,7 +4369,7 @@ function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSiz
  assert(mode==="LIVE_PRIVATE"&&store&&backend&&[store.get,store.getMany,store.query,store.commit,backend.withLock,hash,hashBytes,byteSize,detectMedia].every(f=>typeof f==="function"),"DISABLED");
  const native=typeof backend.putOriginal==="function"&&typeof backend.getOriginal==="function",maxFile=maxOriginalBytes;
  let scope=null,memo=null,headMemo=null,mediaMemo=null,scheduleMemo=null;const clearRequestCache=()=>{scope=null;memo=null;headMemo=null;mediaMemo=null;scheduleMemo=null};
- function locked(fn){try{return backend.withLock(()=>{const s=requestScope();if(!s||s!==scope){clearRequestCache();scope=s}try{return fn()}finally{if(!s)clearRequestCache()}})}catch(e){const code=e?.message;return no(["BUSY","INTEGRITY_ERROR","INVALID_REFERENCE","SCHEMA_MISMATCH","MEDIA_NOT_CONNECTED","SIZE_LIMIT","WRITE_FAILED","OUTCOME_UNKNOWN","CONFLICT","FIRESTORE_QUOTA","FIRESTORE_ACCESS","STALE_GENERATION","UNSAFE_ROOT","ALREADY_INITIALIZED","RESTORE_MISMATCH"].includes(code)?code:"MAINTENANCE")}}
+ function locked(fn){try{return backend.withLock(()=>{const s=requestScope();if(!s||s!==scope){clearRequestCache();scope=s}try{return fn()}finally{if(!s)clearRequestCache()}})}catch(e){const code=e?.message;return no(["BUSY","INTEGRITY_ERROR","INVALID_REFERENCE","SCHEMA_MISMATCH","MEDIA_NOT_CONNECTED","SIZE_LIMIT","WRITE_FAILED","OUTCOME_UNKNOWN","CONFLICT","FIRESTORE_QUOTA","FIRESTORE_ACCESS","STALE_GENERATION","UNSAFE_ROOT","ALREADY_INITIALIZED","RESTORE_MISMATCH","DIRECT_PERMISSION_UNAVAILABLE","DIRECT_LOGIN_REQUIRED"].includes(code)?code:"MAINTENANCE")}}
  const shapeOf=s=>({top:Object.keys(s),schemaVersion:s.schemaVersion,mode:s.mode,groups:Object.fromEntries(groups.map(g=>[g,{keys:Object.keys(s[g]),types:Object.keys(s[g][rowKey(g)]),generation:s[g].generation}])),notification:{keys:Object.keys(s.notifications),generation:s.notifications.generation,sequence:s.notifications.sequence,settings:Object.keys(s.notifications.settings),inbox:Object.keys(s.notifications.inbox)},drafts:s.drafts?{keys:Object.keys(s.drafts),generation:s.drafts.generation,owners:Object.keys(s.drafts.owners)}:null});
  function mediaRefs(s){const ids=new Set();function walk(v){if(!v||typeof v!=="object")return;if(Object.hasOwn(v,"attachmentId")&&!["sample-photo","sample-pdf","sample-video"].includes(v.attachmentId)){assert(id(v.attachmentId)&&v.attachmentId.startsWith("local-"),"INVALID_REFERENCE");ids.add(v.attachmentId)}for(const x of Object.values(v))walk(x)}walk(s);return ids}
  function access(s){const shared=mediaRefs({rows:groups.map(g=>s[g][rowKey(g)]),history:groups.map(g=>s[g].history),profiles:Object.values(s.notes.settings).map(x=>x.userProfile??null)}),out=Object.fromEntries(actors.map(a=>[a,new Set(shared)]));
@@ -4493,12 +4494,24 @@ function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSiz
  // confirm the intended changed rows only, rather than assuming equal counters
  // prove this request won. The successful path performs no additional reads.
  function publish(changes,previous,next){try{store.commit(changes);return ok(true)}catch(e){if(e.message==="SIZE_LIMIT")throw e;const actual=store.get("head");if(!actual||!same(actual.value,next)){if(actual&&previous&&same(actual.value,previous.value))return no(e.message==="CONFLICT"?"STALE_GENERATION":e.message==="WRITE_FAILED"?"WRITE_FAILED":"OUTCOME_UNKNOWN");return no("OUTCOME_UNKNOWN")}if(next.format==="native-v3"){const targets=changes.filter(c=>c.id!=="head");for(let i=0;i<targets.length;i+=100){const batch=targets.slice(i,i+100),rows=store.getMany(batch.map(c=>c.id));if(!batch.every((c,k)=>c.value===null?rows[k]===null:rows[k]&&same(rows[k].value,c.value)))return no("OUTCOME_UNKNOWN")}}return ok(true)}}
+ function shareChangedMedia(changes,prior){
+  if(typeof backend.shareOriginal!=="function")return;
+  for(const c of changes){
+   const old=prior.get(c.id)?.value,v=c.value;
+   if(v?.kind==="media"&&(!old||!same(old.access,v.access))){
+    backend.shareOriginal(checkRaw(v.value),v.value,v.access);
+   }else if(v===null&&old?.kind==="media"){
+    backend.shareOriginal(checkRaw(old.value),old.value,[]);
+   }
+  }
+ }
  function write(s,media,old,generation){
   const prior=old?.records??new Map(),p=plan(s,media,prior),changes=[];
   for(const [k,v] of p.rows){const before=prior.get(k);if(!before||!same(before.value,v))changes.push({id:k,version:before?.version??null,value:v})}
   for(const [k,v] of prior)if(!p.rows.has(k))changes.push({id:k,version:v.version,value:null});
   const h=nextHead(s,media,generation,p.shape,p.rows,old,changes);changes.push({id:"head",version:old?.head.version??null,value:h});
   assert(changes.length<=450,"SIZE_LIMIT");
+  shareChangedMedia(changes,prior);
   const published=publish(changes,old?.head??null,h);if(!published.ok)return published;
   // A Firestore atomic commit is the durability boundary. No reread of each
   // immutable row, no manifest graph, no second publication.
@@ -4768,6 +4781,7 @@ function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSiz
    const nextShape=copy(shape);nextShape.groups[g].generation=next[g].generation;nextShape.notification.generation=afterN.generation;nextShape.notification.sequence=afterN.sequence;
    const generation=h.value.generation+1,headNext={...h.value,generation,shape:nextShape,...quota,...changedStats(h.value,changes,new Map(current?[[key,current]]:[]))};
    // After an attempted atomic commit never switch to the full mutation path.
+   if(committedFresh.length&&typeof backend.shareOriginal==="function")for(const m of committedFresh)backend.shareOriginal(checkRaw(m),m,actors.slice());
    const published=publish([...changes,{id:"head",version:h.version,value:headNext}],h,headNext);if(!published.ok)return published;
    memo=null;headMemo=null;mediaMemo=null;
    if(committedFresh.length&&typeof backend.renameOriginal==="function")try{const names=originalNamePlan(next,committedFresh,hash);for(const m of committedFresh)backend.renameOriginal(m.raw,m,names.get(m.id))}catch{}
@@ -5245,50 +5259,91 @@ function nfTransfer_(d){
   const z=d.fetch(r.url,opts);return {status:z.getResponseCode(),headers:z.getAllHeaders(),...(r.headers?.Range?{bytes:new Uint8Array(z.getContent())}:{text:z.getContentText()})}
  }})
 }
-// Household originals use ordinary, named Google Drive reader permissions.
-// No temporary leases, expiration, renewal or scheduled permission revocation.
-// Root folders, backup originals and metadata remain strictly owner-only.
+// Share only committed originals with the owner-authorized household.
+// Drive permissions are reconciled on record changes and the one-time
+// migration. Opening an original never contacts Drive or modifies its ACL.
 function nfViewMembers_(d){
  const raw=d.properties.get("P03L_AUTH");if(!raw)return [];
  const a=JSON.parse(raw),valid=x=>typeof x==="string"&&x.length<=254&&/^[a-z0-9._+%-]+@gmail\.com$/.test(x);
  nfAssert_(Array.isArray(a.members)&&a.members.length===2,"INVALID_CONFIG");
- return a.members.filter(x=>["fixture-admin","fixture-member"].includes(x.userId)&&x.state==="active"&&typeof x.subject==="string"&&valid(x.verifiedEmail));
+ return a.members.filter(x=>["fixture-admin","fixture-member"].includes(x.userId)).map(x=>{
+  // An invitation email was supplied by the owner. It is sufficient for
+  // file sharing before the invited family member first logs in.
+  const email=x.state==="active"&&typeof x.subject==="string"?x.verifiedEmail:x.state==="invited"?x.email:null;
+  return {...x,viewEmail:valid(email)?email:null};
+ });
 }
 function nfOriginalPrivate_(d,root,file){
  if(livePrivate_(file,d.ownerEmail))return true;
  if(root!==d.rootId||!file||file.owner!==d.ownerEmail||file.private!==true||file.trashed||!Array.isArray(file.editors)||file.editors.length||!Array.isArray(file.viewers)||file.parents?.length!==1||file.parents[0]!==root)return false;
- const allowed=new Set(nfViewMembers_(d).map(x=>x.verifiedEmail));
+ const allowed=new Set(nfViewMembers_(d).map(x=>x.viewEmail).filter(Boolean));
  return file.viewers.every(email=>allowed.has(String(email).toLowerCase()));
 }
-function nfOpenOriginal_(d,port,ref,m,actor,readers=[actor]){
- const members=nfViewMembers_(d),member=members.find(x=>x.userId===actor);
- if(!member)return nfNo_("DIRECT_LOGIN_REQUIRED");
- nfAssert_(Array.isArray(readers)&&readers.includes(actor)&&readers.every(x=>["fixture-admin","fixture-member"].includes(x)),"FORBIDDEN");
- try{
-  const file=port.getOriginalMeta(ref,m),owner=String(d.ownerEmail).toLowerCase();
-  const permitted=new Set(members.filter(x=>readers.includes(x.userId)).map(x=>x.verifiedEmail));
-  const present=new Set([owner,...file.viewers.map(x=>String(x).toLowerCase())]);
-  // Check the existing ACL once through the file metadata. Only a missing
-  // household reader triggers a one-time normal grant on this original.
-  const missing=[...permitted].filter(x=>!present.has(x));
-  if(missing.length){
-   nfAssert_(port.verifyOriginal(ref,m)===true,"ORIGINAL_INTEGRITY");
-   // DriveApp is supported by personal Google accounts. No expiry parameter.
-   try{DriveApp.getFileById(ref.key).addViewers(missing)}catch{}
-   const actual=d.drive.file(ref.key);
-   if(!nfOriginalPrivate_(d,d.rootId,actual)||actual.id!==ref.key||actual.mimeType!==m.mime||actual.bytes!==m.size)return nfNo_("DIRECT_PERMISSION_UNAVAILABLE");
-   const after=new Set([owner,...actual.viewers.map(x=>String(x).toLowerCase())]);
-   if(missing.some(x=>!after.has(x)))return nfNo_("DIRECT_PERMISSION_UNAVAILABLE");
-  }
-  return nfOk_({id:m.id,driveId:ref.key,mime:m.mime});
- }catch(e){return nfError_(e)}
+function nfGrantOriginalReader_(d,key,email){
+ nfAssert_(/^[A-Za-z0-9_-]{1,200}$/.test(key),"ORIGINAL_INTEGRITY");
+ const opts={method:"post",headers:{Authorization:"Bearer "+ScriptApp.getOAuthToken()},contentType:"application/json",payload:JSON.stringify({type:"user",role:"reader",emailAddress:email}),muteHttpExceptions:true,followRedirects:false};
+ const r=d.fetch("https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(key)+"/permissions?sendNotificationEmail=false&fields=id",opts);
+ return r.getResponseCode()>=200&&r.getResponseCode()<300;
 }
-// Compatibility only: if the superseded ver.46 cleanup trigger was installed,
-// it removes itself once. Its authorized household grants are now permanent.
+function nfShareOriginal_(d,port,ref,m,readers){
+ nfAssert_(Array.isArray(readers)&&readers.every(x=>["fixture-admin","fixture-member"].includes(x)),"FORBIDDEN");
+ const members=nfViewMembers_(d),owner=String(d.ownerEmail).toLowerCase();
+ // Never guess an existing member's identity. A previously authorized
+ // invited member can be shared with before their first login.
+ const targets=members.filter(x=>readers.includes(x.userId)&&["active","invited"].includes(x.state));
+ const desired=new Set(targets.map(x=>x.viewEmail).filter(x=>x&&x!==owner));
+ const file=port.getOriginalMeta(ref,m),present=new Set(file.viewers.map(x=>String(x).toLowerCase()));
+ const remove=[...present].filter(x=>!desired.has(x)),add=[...desired].filter(x=>!present.has(x));
+ if(remove.length||add.length){
+  // Only known household readers on this original may be removed.
+  for(const email of remove)DriveApp.getFileById(ref.key).removeViewer(email);
+  for(const email of add){try{nfGrantOriginalReader_(d,ref.key,email)}catch{}}
+  // Read once after the change, including ambiguous provider responses.
+  const actual=d.drive.file(ref.key);
+  nfAssert_(nfOriginalPrivate_(d,d.rootId,actual)&&actual.id===ref.key&&actual.mimeType===m.mime&&actual.bytes===m.size,"DIRECT_PERMISSION_UNAVAILABLE");
+  const after=new Set(actual.viewers.map(x=>String(x).toLowerCase()));
+  nfAssert_(after.size===desired.size&&[...desired].every(x=>after.has(x)),"DIRECT_PERMISSION_UNAVAILABLE");
+ }
+ return {ready:targets.every(x=>x.viewEmail!==null)};
+}
+function nfOpenOriginal_(ref,m){
+ // The journal already authenticated the user, checked the original ID,
+ // and authorized their record access. No Drive service calls here.
+ return nfOk_({id:m.id,driveId:ref.key,mime:m.mime});
+}
+// One-time, owner-only migration of existing committed originals.
+// No recurring trigger. Resume only if the initial run hits its time limit.
+function nfPrepareOriginalSharing_(d){
+ nfAssert_(nfRoute_(d)&&nfLargeEnabled_(d.properties),"NOT_READY");
+ const members=nfViewMembers_(d);
+ if(members.some(x=>["active","invited"].includes(x.state)&&!x.viewEmail))return nfNo_("DIRECT_LOGIN_REQUIRED");
+ const stamp=d.hash(JSON.stringify(members.map(x=>[x.userId,x.state,x.viewEmail]))),key="P03L_ORIGINAL_SHARING_SETUP",p=d.properties;
+ const port=nfDrive_(d,{lazy:true}),store=nfStore_(d,nfState_(d));
+ return port.withLock(()=>{
+  const raw=p.get(key),old=raw?JSON.parse(raw):null;
+  if(old?.stamp===stamp&&old.complete===true)return nfOk_({complete:true,alreadyComplete:true});
+  const cursor=old?.stamp===stamp?old.cursor??"": "",deadline=d.nowMs()+150000;
+  const rows=store.query({kinds:["media"]}).sort((a,b)=>a.id.localeCompare(b.id));
+  const remaining=rows.filter(x=>x.id.localeCompare(cursor)>0);let done=0,last=cursor;
+  for(const row of remaining){
+   if(done&&d.nowMs()>=deadline)break;
+   const m=row.value.value,readers=row.value.access;
+   nfAssert_(row.value.kind==="media"&&row.id==="m-"+m.id&&Array.isArray(readers)&&m.raw&&m.raw.sha256===m.sha256&&m.raw.bytes===m.size,"ORIGINAL_INTEGRITY");
+   nfAssert_(nfShareOriginal_(d,port,m.raw,m,readers).ready,"DIRECT_LOGIN_REQUIRED");
+   last=row.id;done++;
+   p.set(key,JSON.stringify({stamp,cursor:last,complete:false}));
+  }
+  const complete=done===remaining.length;
+  p.set(key,JSON.stringify({stamp,cursor:last,complete}));
+  return nfOk_({complete,processed:done,remaining:remaining.length-done,total:rows.length});
+ });
+}
+function prepareNyanzOriginalSharing(){return nfOwner_(nfPrepareOriginalSharing_)}
+// Compatibility only: a ver.46 trigger, if installed, retires itself once.
 function tickNyanzDirectViewLeases(){
  const d=p03gLiveDeps_();return nfLock_(d.lock,()=>{
   const key="P03L_DIRECT_VIEW_LEASES",raw=d.properties.get(key);
-  if(raw){const entries=JSON.parse(raw),allowed=new Set(nfViewMembers_(d).map(x=>x.verifiedEmail));nfAssert_(Array.isArray(entries)&&entries.every(x=>allowed.has(x.email)),"LEGACY_VIEW_PERMISSION_REVIEW");d.properties.remove(key)}
+  if(raw){const entries=JSON.parse(raw),allowed=new Set(nfViewMembers_(d).map(x=>x.viewEmail));nfAssert_(Array.isArray(entries)&&entries.every(x=>allowed.has(x.email)),"LEGACY_VIEW_PERMISSION_REVIEW");d.properties.remove(key)}
   for(const t of ScriptApp.getProjectTriggers())if(t.getHandlerFunction()==="tickNyanzDirectViewLeases")ScriptApp.deleteTrigger(t);
   return nfOk_({retired:true})
  })
@@ -5326,7 +5381,7 @@ function nfLargeFactory_(d,store,port){
 function nfDrive_(d,{restoreId=null,lazy=false,recovery=false}={}){
  let token;const drive={...d.drive,checksum:key=>{let r;try{r=d.fetch("https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(key)+"?fields=id,sha256Checksum",{method:"get",headers:{Authorization:"Bearer "+(token??(token=ScriptApp.getOAuthToken()))},muteHttpExceptions:true})}catch{return null}if(r.getResponseCode()!==200)return null;const z=JSON.parse(r.getContentText());nfAssert_(z.id===key);if(z.sha256Checksum==null)return null;nfAssert_(/^[a-f0-9]{64}$/.test(z.sha256Checksum));return z.sha256Checksum}};
  const port=createDrivePort({...d,drive,nativeOriginals:true,fastGuard:true,reuseCreatedMeta:true,reuseVerifiedOriginalMeta:lazy,lazyDriveRoot:lazy,...(!restoreId?{allowOriginalReaders:f=>nfOriginalPrivate_(d,d.rootId,f)}:{}),...(restoreId?{rootId:restoreId,keyPrefix:recovery?"P03L_FS_RECOVERY_":"P03L_FS_RESTORE_",expectedRootName:recovery?"NyanzManager-FirestoreRecovery-LIVE":"NyanzManager-FirestoreRestore-LIVE",filePrefix:recovery?"p03l-fsc-":"p03l-fsr-"}:{})});
- if(!nfLargeEnabled_(d.properties))return port;return {...port,...(!restoreId?{openOriginal:(r,m,actor,readers)=>nfOpenOriginal_(d,port,r,m,actor,readers)}:{}),rangeReadLimit:24*1024*1024,getOriginalRange:(r,m,offset,length)=>{nfAssert_(port.verifyOriginal(r,m)===true,"ORIGINAL_INTEGRITY");return nfTransfer_(d).range(r,offset,length).bytes}}
+ if(!nfLargeEnabled_(d.properties))return port;return {...port,...(!restoreId?{openOriginal:(r,m)=>nfOpenOriginal_(r,m),shareOriginal:(r,m,readers)=>nfShareOriginal_(d,port,r,m,readers)}:{}),rangeReadLimit:24*1024*1024,getOriginalRange:(r,m,offset,length)=>{nfAssert_(port.verifyOriginal(r,m)===true,"ORIGINAL_INTEGRITY");return nfTransfer_(d).range(r,offset,length).bytes}}
 }
 function nfJournal_(d,s,port,store=nfStore_(d,s)){return nyanzLiveJournal_.createNativeFirestoreJournal({mode:"LIVE_PRIVATE",backend:port,store,hash:d.hash,hashBytes:d.hashBytes,byteSize:d.byteSize,detectMedia:p03gDetectMedia_,leanHead:true,...nfCapacity_(d.properties)})}
 function nfArchiveAdapter_(d,root){
