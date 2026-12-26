@@ -40,14 +40,14 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
       try{
        const key=thumbnailStore.hash(JSON.stringify([original.id,original.sha256])),parse=raw=>{
         if(raw===null)return null;const v=JSON.parse(raw);
-        if(!exact(v,["schema","originalId","originalSha","hex","sha256"])||v.schema!==1||v.originalId!==original.id||v.originalSha!==original.sha256||!jpeg(v.hex)||thumbnailStore.hash(v.hex)!==v.sha256)throw Error("INTEGRITY_ERROR");
+        if(v?.schema===2){if(!exact(v,["schema","originalId","originalSha","mime","hex","sha256"])||!["image/jpeg","image/png"].includes(v.mime)||typeof v.hex!=="string"||v.hex.length<12||v.hex.length>262144||v.hex.length%2||!/^[a-f0-9]+$/.test(v.hex))throw Error("INTEGRITY_ERROR")}else if(!exact(v,["schema","originalId","originalSha","hex","sha256"])||v.schema!==1||!jpeg(v.hex))throw Error("INTEGRITY_ERROR");if(v.originalId!==original.id||v.originalSha!==original.sha256||thumbnailStore.hash(v.hex)!==v.sha256)throw Error("INTEGRITY_ERROR");
         return v;
        };
        let v=parse(thumbnailStore.read(key));
        if(!v&&put){if(!jpeg(p.hex))return no("MEDIA_TYPE");const proposed={schema:1,originalId:original.id,originalSha:original.sha256,hex:p.hex,sha256:thumbnailStore.hash(p.hex)};v=parse(thumbnailStore.write(key,JSON.stringify(proposed)))}
-       if(!v&&!put&&typeof journal.readOriginalThumbnail==="function"){const z=journal.readOriginalThumbnail(original.id,generation);if(z.ok){const h=hex(z.data.bytes);return ok({id:original.id,mime:z.data.mime,hex:h,sha256:thumbnailStore.hash(h)})}if(!["THUMBNAIL_NOT_FOUND","NOT_IMPLEMENTED"].includes(z.code))return z}
+       if(!v&&!put&&typeof journal.readOriginalThumbnail==="function"){const z=journal.readOriginalThumbnail(original.id,generation);if(z.ok){const h=hex(z.data.bytes),sha256=thumbnailStore.hash(h),proposed={schema:2,originalId:original.id,originalSha:original.sha256,mime:z.data.mime,hex:h,sha256};if(thumbnailStore.cacheProvider===true)try{thumbnailStore.write(key,JSON.stringify(proposed))}catch{}return ok({id:original.id,mime:z.data.mime,hex:h,sha256})}if(!["THUMBNAIL_NOT_FOUND","NOT_IMPLEMENTED"].includes(z.code))return z}
        if(!v)return no("THUMBNAIL_NOT_FOUND");
-       return ok({id:original.id,mime:"image/jpeg",hex:v.hex,sha256:v.sha256});
+       return ok({id:original.id,mime:v.mime??"image/jpeg",hex:v.hex,sha256:v.sha256});
       }catch(e){return no(e.message==="NOT_IMPLEMENTED"?"NOT_IMPLEMENTED":"THUMBNAIL_UNAVAILABLE")}
      }
      if(action==="media.readLarge"){
