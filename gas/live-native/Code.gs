@@ -5074,6 +5074,7 @@ return {createLogicalBackupController};
 })();
 
 const nyanzLargeTransfer_=(()=>{
+
 // Isolated Drive resumable transfer primitive. Not wired to live routes.
 // Session URLs are credentials: keep them in private server-side state only.
 // Caller must authenticate actor, validate private root/file access, and persist
@@ -5116,6 +5117,7 @@ return {createDriveResumable};
 })();
 
 const nyanzLargeController_=(()=>{
+
 // Authenticated large-upload workflow, independent of UI and GAS adapter.
 // The caller must hold the existing authenticated request lock, pass the actor
 // from session.me, and validate the private Drive root. No session URL leaves
