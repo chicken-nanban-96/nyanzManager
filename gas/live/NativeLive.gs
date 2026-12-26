@@ -26,7 +26,7 @@ function nfTransfer_(d){
 // Root folders, backup originals and metadata remain strictly owner-only.
 function nfViewMembers_(d){
  const raw=d.properties.get("P03L_AUTH");if(!raw)return [];
- const a=JSON.parse(raw),valid=x=>typeof x==="string"&&x.length<=254&&/^[a-z0-9._+%-]+@gmail\\.com$/.test(x);
+ const a=JSON.parse(raw),valid=x=>typeof x==="string"&&x.length<=254&&/^[a-z0-9._+%-]+@gmail\.com$/.test(x);
  nfAssert_(Array.isArray(a.members)&&a.members.length===2,"INVALID_CONFIG");
  return a.members.filter(x=>["fixture-admin","fixture-member"].includes(x.userId)&&x.state==="active"&&typeof x.subject==="string"&&valid(x.verifiedEmail));
 }
