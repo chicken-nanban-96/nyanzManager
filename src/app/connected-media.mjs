@@ -27,7 +27,7 @@ async function resizeImage(bytes,mime){
   return null
  }catch{return null}finally{image?.close?.();if(url)URL.revokeObjectURL(url)}
 }
-function createConnectedMedia({run,previewRun=run,makeThumbnail=resizeImage,uuid,makeURL=(b,mime)=>URL.createObjectURL(new Blob([b],{type:mime})),revokeURL=u=>URL.revokeObjectURL(u),cacheLimit=24*1024*1024}){
+function createConnectedMedia({run,previewRun=run,refreshLimits=null,makeThumbnail=resizeImage,uuid,makeURL=(b,mime)=>URL.createObjectURL(new Blob([b],{type:mime})),revokeURL=u=>URL.revokeObjectURL(u),cacheLimit=24*1024*1024}){
  const known=new Map(),cache=new Map(),urls=new Map(),published=new Set(),thumbnails=new Map(),thumbBytes=new Map(),thumbSynced=new Set(),thumbAttempted=new Set();let epoch=0,cachedBytes=0,max=legacyMax,sharedThumbs=true,nativeOriginals=false,largeUploads=false,largeUrlId=null;
  if(!Number.isSafeInteger(cacheLimit)||cacheLimit<legacyMax)throw Error("INVALID_CACHE_LIMIT");
  function configure(limits){const n=limits?.maxFile??legacyMax;const large=limits?.largeUploads===true;if(!Number.isSafeInteger(n)||n<1||(!large&&(n>hardMax||n>cacheLimit)))throw Error("INVALID_MEDIA_LIMIT");max=n;nativeOriginals=limits?.nativeOriginals===true;largeUploads=large;}
@@ -47,7 +47,16 @@ function createConnectedMedia({run,previewRun=run,makeThumbnail=resizeImage,uuid
  async function largeType(file){const end=Math.min(file.size,256*1024),a=new Uint8Array(await file.slice(0,end).arrayBuffer()),tail=new Uint8Array(await file.slice(Math.max(end,file.size-2),file.size).arrayBuffer());const b=new Uint8Array(a.length+tail.length);b.set(a);b.set(tail,a.length);return detectMedia(b)}
  async function add(file,{imageOnly=false,stableUploadId=null,progress=()=>{}}={}){
   const e=epoch;
-  if(!file||!Number.isSafeInteger(file.size)||file.size<1||file.size>max||typeof file.arrayBuffer!=="function")return no("FILE_SIZE");
+  if(!file||!Number.isSafeInteger(file.size)||file.size<0)return no("INVALID_FILE");
+  if(file.size===0)return no("EMPTY_FILE");
+  if(typeof file.arrayBuffer!=="function")return no("FILE_READ_UNSUPPORTED");
+  // Capacity may have changed while a record was open. Re-read only the
+  // server capability before rejecting a file, without replacing the form.
+  if((file.size>max||file.size>hardMax&&!largeUploads)&&typeof refreshLimits==="function"){
+   const z=await refreshLimits();if(e!==epoch)return no("CANCELLED");if(!z.ok)return {...z,detail:{fileBytes:file.size}};
+   try{configure(z.data)}catch{return no("INVALID_MEDIA_LIMIT")}
+  }
+  if(file.size>max||file.size>hardMax&&!largeUploads)return {ok:false,code:"FILE_SIZE",detail:{fileBytes:file.size,maxFile:max,largeUploads}};
   if(largeUploads&&file.size>Math.min(hardMax,cacheLimit)){
    if(stableUploadId!==null&&!/^imp-[a-f0-9]{64}$/.test(stableUploadId))return no("INVALID_ID");
    let t;try{t=await largeType(file)}catch{return no("READ_FAILED")}

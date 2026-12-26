@@ -68,3 +68,21 @@ import {packetFromRows,editableDoc} from "./rich.mjs";
  stored=false;const c=fresh();c.configure({nativeOriginals:true});c.install([meta]);assert.ok((await c.preview(id)).ok);assert.equal(reads,1);assert.equal(puts,2);assert.ok(c.thumbnailUrl(id));
  console.log("Native image previews: local thumbnail auto-sync, second-device reuse, auto-repair of missing derivative without duplicate upload passed.");
 }
+
+{
+ const oldLimits={maxFile:24*1024*1024,nativeOriginals:true},newLimits={maxFile:Number.MAX_SAFE_INTEGER,nativeOriginals:true,largeUploads:true};
+ const size=25*1024*1024+17,blob=new Blob(["%PDF-1.7",new Uint8Array(size-8)],{type:"application/pdf"}),file={name:"large.pdf",size,type:blob.type,arrayBuffer:()=>{throw Error("WHOLE_FILE_READ")},slice:(a,b)=>blob.slice(a,b)};
+ let probes=0,uploads=0,offset=0,spec=null;
+ const media=createConnectedMedia({uuid:()=>"capability-test",makeURL:()=>"blob:large",revokeURL:()=>{},refreshLimits:async()=>{probes++;return {ok:true,data:newLimits}},run:fn=>fn(async(action,p)=>{
+  if(action==="media.large.begin"){uploads++;spec=p;return {ok:true,data:{id:"local-fixture-admin-capability-test",size,offset,chunkBytes:2*1024*1024,complete:false}}}
+  if(action==="media.large.chunk"){assert.equal(p.offset,offset);offset+=Buffer.from(p.base64,"base64").length;return {ok:true,data:{id:"local-fixture-admin-capability-test",size,offset,chunkBytes:2*1024*1024,complete:offset===size}}}
+  if(action==="media.large.finish")return {ok:true,data:{id:"local-fixture-admin-capability-test",name:spec.name,mime:spec.mime,ext:"pdf",size,sha256:spec.sha256}};
+  throw Error(action)
+ })});media.configure(oldLimits);
+ const z=await media.add(file);assert.ok(z.ok,z.code);assert.equal(probes,1);assert.equal(uploads,1);assert.equal(offset,size);
+ const rejected=createConnectedMedia({uuid:()=>"x",refreshLimits:async()=>({ok:true,data:oldLimits}),run:()=>{throw Error("MUST_NOT_UPLOAD")}});rejected.configure(oldLimits);
+ const r=await rejected.add(file);assert.equal(r.code,"FILE_SIZE");assert.deepEqual(r.detail,{fileBytes:size,maxFile:oldLimits.maxFile,largeUploads:false});
+ assert.equal((await rejected.add(new Blob([]))).code,"EMPTY_FILE");
+ assert.equal((await rejected.add({size:1})).code,"FILE_READ_UNSUPPORTED");
+ console.log("Attachment capability refresh: stale 24 MiB limit corrected before sending; old backend and empty file distinguished.");
+}

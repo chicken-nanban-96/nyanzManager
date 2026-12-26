@@ -60,7 +60,18 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
   const call=async(action,p)=>{if(!["media.info","media.read","media.readNative","media.thumbnail.get","media.thumbnail.put"].includes(action)||held||phase!=="ready"||pending||e!==epoch)return no("CANCELLED");const request=Promise.resolve().then(()=>client.call(action,p));previewRequest=request;let z;try{z=await request}finally{if(previewRequest===request)previewRequest=null}if(e!==epoch||held||phase!=="ready"||pending)return no("CANCELLED");if(invalidSession(z))disconnect();return z};
   try{return await fn(call)}catch{return no("OUTCOME_UNKNOWN")}finally{previewHeld=false}
  }
- const media=createConnectedMedia({run:auxiliary,previewRun:previewRead,uuid,...mediaOptions});
+ // Capacity-only refresh: retain the user's current inputs and record base,
+ // even if a concurrent edit has changed the shared record generation.
+ async function refreshMediaLimits(){
+  return auxiliary(async call=>{
+   const z=await call("view.load",{includeDrafts:true,...(wantPaged?{historyMode:"paged"}:{}),...(deltaView&&projection?{knownGeneration:projection.generation}:{})});
+   if(!z.ok)return z;
+   const v=z.data,l=v?.mediaLimits;
+   if(!projection||v?.actor!==projection.actor||!plain(l)||!Number.isSafeInteger(l.maxFile)||l.maxFile<1)return no("INVALID_MEDIA_LIMIT");
+   media.configure(l);projection.mediaLimits=clone(l);return {ok:true,code:"OK",data:clone(l)};
+  })
+ }
+ const media=createConnectedMedia({run:auxiliary,previewRun:previewRead,refreshLimits:refreshMediaLimits,uuid,...mediaOptions});
  // Legacy values are read-only in the current client.
  const isImportCheckpoint=r=>typeof r?.id==="string"&&r.id.startsWith("import-stage-")&&r.value?.kind==="migration-media-v1";
  const drafts={items:()=>clone(draftRows.filter(r=>!isImportCheckpoint(r)))};
