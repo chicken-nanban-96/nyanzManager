@@ -1,7 +1,7 @@
 name: Large media transfer candidate
 on:
   push:
-    branches: [firestore-large-media-20261226, firestore-direct-upload-20261226, firestore-video-thumbnail-20261226]
+    branches: [firestore-large-media-20261226, firestore-direct-upload-20261226, firestore-video-thumbnail-20261226, firestore-fast-original-20261226]
 permissions:
   contents: read
 jobs:
