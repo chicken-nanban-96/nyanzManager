@@ -9,7 +9,7 @@ function createGasTransport({apiUrl,fetcher=fetch,timeoutMs=45000}){
  if(!endpoint(apiUrl)||typeof fetcher!=="function"||!Number.isSafeInteger(timeoutMs)||timeoutMs<1||timeoutMs>120000)throw Error("INVALID_CONFIG");
  return async body=>{
   let action;try{action=JSON.parse(body)?.action}catch{}const native=["media.upload","media.readNative","media.large.chunk","media.readLarge"].includes(action);
-  const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),native?120000:timeoutMs),max=(action==="media.readNative"?34:16)*1024*1024;
+  const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),native?120000:timeoutMs),max=(["media.readNative","media.readLarge"].includes(action)?34:16)*1024*1024;
   try{
    if(typeof body!=="string"||new TextEncoder().encode(body).length>(action==="media.upload"?34*1024*1024:action==="media.large.chunk"?3*1024*1024:524288))throw Error("PAYLOAD_TOO_LARGE");
    const r=await fetcher(apiUrl,{method:"POST",headers:{"Content-Type":"text/plain;charset=UTF-8"},credentials:"omit",cache:"no-store",referrerPolicy:"no-referrer",redirect:"follow",signal:abort.signal,body});
