@@ -10,7 +10,8 @@ let viewers=[],grants=0,removes=0,metadataReads=0,mode="normal";
 const ctx={ScriptApp:{getOAuthToken:()=>"fixture-token"},DriveApp:{getFileById(id){assert.equal(id,ref.key);return {removeViewer(email){removes++;viewers=viewers.filter(x=>x!==email)}}}}};
 runInNewContext(code,ctx);
 const meta=()=>({id:ref.key,owner,private:true,trashed:false,editors:[],viewers:viewers.slice(),parents:["root"],mimeType:m.mime,bytes:m.size});
-const d={ownerEmail:owner,rootId:"root",properties:{get:k=>k==="P03L_AUTH"?JSON.stringify({members}):null},drive:{file:id=>{assert.equal(id,ref.key);return meta()}},fetch(url,opts){
+const config=new Map();
+const d={ownerEmail:owner,rootId:"root",properties:{get:k=>k==="P03L_AUTH"?JSON.stringify({members}):config.get(k)??null},drive:{file:id=>{assert.equal(id,ref.key);return meta()}},fetch(url,opts){
  assert.equal(url,"https://www.googleapis.com/drive/v3/files/file-123/permissions?sendNotificationEmail=false&fields=id");assert.equal(opts.method,"post");assert.equal(opts.headers.Authorization,"Bearer fixture-token");
  const p=JSON.parse(opts.payload);assert.equal(p.type,"user");assert.equal(p.role,"reader");assert.ok(!("expirationTime" in p));assert.ok([admin,member].includes(p.emailAddress));grants++;
  if(mode==="deny")return {getResponseCode:()=>403};viewers.push(p.emailAddress);if(mode==="lost")throw Error("response lost");return {getResponseCode:()=>200};
@@ -29,4 +30,11 @@ assert.equal(share([]).ready,true);assert.equal(viewers.length,0);
 mode="deny";assert.throws(()=>share(),/DIRECT_PERMISSION_UNAVAILABLE/);assert.equal(viewers.length,0);
 mode="lost";assert.equal(share().ready,true);assert.deepEqual(viewers,[admin,member]);
 mode="normal";members[1]={userId:"fixture-member",state:"active",subject:"member-sub",verifiedEmail:member};assert.equal(share().ready,true);
+delete members[1].verifiedEmail;assert.throws(()=>share(),/DIRECT_LOGIN_REQUIRED/);
+assert.equal(ctx.nfViewMembers_(d)[1].viewEmail,null);
+config.set("P03L_ORIGINAL_SHARE_MEMBER_EMAIL",member);assert.equal(share().ready,true);assert.equal(ctx.nfViewMembers_(d)[1].viewEmail,member);
+members[1].verifiedEmail=member;assert.equal(share().ready,true);
+config.set("P03L_ORIGINAL_SHARE_MEMBER_EMAIL","other@gmail.com");assert.throws(()=>share(),/SHARING_ACCOUNT_MISMATCH/);
+config.set("P03L_ORIGINAL_SHARE_MEMBER_EMAIL","not-an-address");assert.throws(()=>share(),/INVALID_SHARING_EMAIL/);
+config.delete("P03L_ORIGINAL_SHARE_MEMBER_EMAIL");
 console.log("Save/migration sharing: both named accounts including invited member, no email notices, no timer, repeated viewer operations perform zero Drive reads/writes, private ACL and permission failures verified.");
