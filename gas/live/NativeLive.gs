@@ -21,8 +21,81 @@ function nfTransfer_(d){
   const z=d.fetch(r.url,opts);return {status:z.getResponseCode(),headers:z.getAllHeaders(),...(r.headers?.Range?{bytes:new Uint8Array(z.getContent())}:{text:z.getContentText()})}
  }})
 }
+// Direct viewing uses Drive's own account authorization. No owner token or
+// public/anyone link is ever returned. A non-owner gets only a short-lived
+// reader permission on the exact committed original they requested.
+function nfViewMembers_(d){
+ const raw=d.properties.get("P03L_AUTH");if(!raw)return [];
+ const a=JSON.parse(raw),valid=x=>typeof x==="string"&&x.length<=254&&/^[a-z0-9._+%-]+@gmail\.com$/.test(x);
+ nfAssert_(Array.isArray(a.members)&&a.members.length===2,"INVALID_CONFIG");
+ return a.members.filter(x=>["fixture-admin","fixture-member"].includes(x.userId)&&typeof x.subject==="string"&&valid(x.verifiedEmail));
+}
+function nfPermissionCall_(d,id,suffix,method="get",body){
+ nfAssert_(/^[A-Za-z0-9_-]{1,200}$/.test(id),"ORIGINAL_INTEGRITY");
+ const opts={method,headers:{Authorization:"Bearer "+ScriptApp.getOAuthToken()},muteHttpExceptions:true,followRedirects:false};
+ if(body!==undefined){opts.contentType="application/json";opts.payload=JSON.stringify(body)}
+ const r=d.fetch("https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(id)+"/permissions"+suffix,opts);
+ if(r.getResponseCode()<200||r.getResponseCode()>=300)throw Error("DIRECT_PERMISSION_UNAVAILABLE");
+ return r.getResponseCode()===204?null:JSON.parse(r.getContentText());
+}
+function nfPermissionRows_(d,id){
+ const z=nfPermissionCall_(d,id,"?pageSize=100&fields=nextPageToken,permissions(id,type,role,emailAddress,expirationTime,deleted)");
+ nfAssert_(z&&Array.isArray(z.permissions)&&!z.nextPageToken,"UNSAFE_PERMISSION");
+ return z.permissions;
+}
+function nfSafeViewRows_(d,rows){
+ const emails=new Set(nfViewMembers_(d).map(x=>x.verifiedEmail)),owner=String(d.ownerEmail).toLowerCase(),now=d.nowMs();
+ const readers=new Set();let owners=0;
+ for(const p of rows){
+  if(p.deleted===true)continue;
+  const email=String(p.emailAddress||"").toLowerCase();
+  if(p.type==="user"&&p.role==="owner"&&email===owner){owners++;continue}
+  const expires=Date.parse(p.expirationTime||"");
+  nfAssert_(p.type==="user"&&p.role==="reader"&&emails.has(email)&&!readers.has(email)&&/^[A-Za-z0-9_-]{1,200}$/.test(p.id)&&Number.isFinite(expires)&&expires<=now+3600000,"UNSAFE_PERMISSION");
+  readers.add(email);
+ }
+ nfAssert_(owners===1,"UNSAFE_PERMISSION");return true;
+}
+function nfOriginalPrivate_(d,root,file){
+ if(livePrivate_(file,d.ownerEmail))return true;
+ // Only the live originals may have temporary readers. Metadata, folders,
+ // backup/restore originals and unrelated files remain strictly owner-only.
+ if(root!==d.rootId||!file||file.owner!==d.ownerEmail||file.private!==true||file.trashed||!Array.isArray(file.editors)||file.editors.length||!Array.isArray(file.viewers)||!file.viewers.length||file.parents?.length!==1||file.parents[0]!==root)return false;
+ const emails=new Set(nfViewMembers_(d).map(x=>x.verifiedEmail));
+ if(file.viewers.some(x=>!emails.has(String(x).toLowerCase())))return false;
+ try{return nfSafeViewRows_(d,nfPermissionRows_(d,file.id))}catch{return false}
+}
+function nfOpenOriginal_(d,port,ref,m,actor){
+ const member=nfViewMembers_(d).find(x=>x.userId===actor&&x.state==="active");
+ if(!member)return nfNo_("DIRECT_LOGIN_REQUIRED");
+ const email=member.verifiedEmail,owner=String(d.ownerEmail).toLowerCase();
+ nfAssert_(port.verifyOriginal(ref,m)===true,"ORIGINAL_INTEGRITY");
+ // The ACL list is checked even if the lightweight DriveApp metadata did
+ // not enumerate a permission. Never create public, domain or write access.
+ let rows=nfPermissionRows_(d,ref.key);nfSafeViewRows_(d,rows);
+ if(email!==owner){
+  const prior=rows.find(p=>p.deleted!==true&&p.type==="user"&&p.role==="reader"&&String(p.emailAddress).toLowerCase()===email);
+  if(!prior||Date.parse(prior.expirationTime)<d.nowMs()+300000){
+   const expirationTime=new Date(d.nowMs()+1800000).toISOString(),fields="fields=id,type,role,emailAddress,expirationTime";
+   let failure=null;
+   try{if(prior)nfPermissionCall_(d,ref.key,"/"+encodeURIComponent(prior.id)+"?"+fields,"patch",{expirationTime});else nfPermissionCall_(d,ref.key,"?sendNotificationEmail=false&"+fields,"post",{type:"user",role:"reader",emailAddress:email,expirationTime})}catch(e){failure=e}
+   rows=nfPermissionRows_(d,ref.key);
+   const granted=rows.find(p=>p.deleted!==true&&p.type==="user"&&String(p.emailAddress).toLowerCase()===email);
+   // Some accounts/providers may refuse or ignore expiration. Never silently
+   // leave a newly-created permanent permission; remove only our own grant.
+   if(granted&&(!Number.isFinite(Date.parse(granted.expirationTime))||Date.parse(granted.expirationTime)>d.nowMs()+3600000||granted.role!=="reader")){
+    if(!prior&&/^[A-Za-z0-9_-]{1,200}$/.test(granted.id))nfPermissionCall_(d,ref.key,"/"+encodeURIComponent(granted.id),"delete");
+    return nfNo_("DIRECT_PERMISSION_UNAVAILABLE");
+   }
+   nfSafeViewRows_(d,rows);
+   if(!granted||Date.parse(granted.expirationTime)<=d.nowMs()+60000)return nfNo_("DIRECT_PERMISSION_UNAVAILABLE");
+   if(failure&&prior&&Date.parse(granted.expirationTime)<=d.nowMs()+300000)return nfNo_("DIRECT_PERMISSION_UNAVAILABLE");
+  }
+ }
+ return nfOk_({id:m.id,driveId:ref.key,mime:m.mime});
+}
 function nfCheckFile_(d,root,file,name,m){
- nfAssert_(livePrivate_(file,d.ownerEmail)&&file.name===name&&file.parents?.length===1&&file.parents[0]===root&&file.mimeType===m.mime&&file.bytes===m.size,"ORIGINAL_INTEGRITY");
+ nfAssert_(nfOriginalPrivate_(d,root,file)&&file.name===name&&file.parents?.length===1&&file.parents[0]===root&&file.mimeType===m.mime&&file.bytes===m.size,"ORIGINAL_INTEGRITY");
  const raw={key:file.id,bytes:m.size,sha256:m.sha256},verified=nfTransfer_(d).completed({fileId:file.id,rootId:root,name,mime:m.mime,size:m.size,sha256:m.sha256});nfAssert_(verified&&nfSame_(verified,raw),"ORIGINAL_INTEGRITY");return raw
 }
 function nfCopyVerified_(d,sourceRoot,raw,targetRoot,name,m){
@@ -53,8 +126,8 @@ function nfLargeFactory_(d,store,port){
 }
 function nfDrive_(d,{restoreId=null,lazy=false,recovery=false}={}){
  let token;const drive={...d.drive,checksum:key=>{let r;try{r=d.fetch("https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(key)+"?fields=id,sha256Checksum",{method:"get",headers:{Authorization:"Bearer "+(token??(token=ScriptApp.getOAuthToken()))},muteHttpExceptions:true})}catch{return null}if(r.getResponseCode()!==200)return null;const z=JSON.parse(r.getContentText());nfAssert_(z.id===key);if(z.sha256Checksum==null)return null;nfAssert_(/^[a-f0-9]{64}$/.test(z.sha256Checksum));return z.sha256Checksum}};
- const port=createDrivePort({...d,drive,nativeOriginals:true,fastGuard:true,reuseCreatedMeta:true,reuseVerifiedOriginalMeta:lazy,lazyDriveRoot:lazy,...(restoreId?{rootId:restoreId,keyPrefix:recovery?"P03L_FS_RECOVERY_":"P03L_FS_RESTORE_",expectedRootName:recovery?"NyanzManager-FirestoreRecovery-LIVE":"NyanzManager-FirestoreRestore-LIVE",filePrefix:recovery?"p03l-fsc-":"p03l-fsr-"}:{})});
- if(!nfLargeEnabled_(d.properties))return port;return {...port,rangeReadLimit:24*1024*1024,getOriginalRange:(r,m,offset,length)=>{nfAssert_(port.verifyOriginal(r,m)===true,"ORIGINAL_INTEGRITY");return nfTransfer_(d).range(r,offset,length).bytes}}
+ const port=createDrivePort({...d,drive,nativeOriginals:true,fastGuard:true,reuseCreatedMeta:true,reuseVerifiedOriginalMeta:lazy,lazyDriveRoot:lazy,...(!restoreId?{allowOriginalReaders:f=>nfOriginalPrivate_(d,d.rootId,f)}:{}),...(restoreId?{rootId:restoreId,keyPrefix:recovery?"P03L_FS_RECOVERY_":"P03L_FS_RESTORE_",expectedRootName:recovery?"NyanzManager-FirestoreRecovery-LIVE":"NyanzManager-FirestoreRestore-LIVE",filePrefix:recovery?"p03l-fsc-":"p03l-fsr-"}:{})});
+ if(!nfLargeEnabled_(d.properties))return port;return {...port,...(!restoreId?{openOriginal:(r,m,actor)=>nfOpenOriginal_(d,port,r,m,actor)}:{}),rangeReadLimit:24*1024*1024,getOriginalRange:(r,m,offset,length)=>{nfAssert_(port.verifyOriginal(r,m)===true,"ORIGINAL_INTEGRITY");return nfTransfer_(d).range(r,offset,length).bytes}}
 }
 function nfJournal_(d,s,port,store=nfStore_(d,s)){return nyanzLiveJournal_.createNativeFirestoreJournal({mode:"LIVE_PRIVATE",backend:port,store,hash:d.hash,hashBytes:d.hashBytes,byteSize:d.byteSize,detectMedia:p03gDetectMedia_,leanHead:true,...nfCapacity_(d.properties)})}
 function nfArchiveAdapter_(d,root){
@@ -94,7 +167,7 @@ function nfBackup_(d,s,{worker=false}={}){
 }
 function nfServer_(d,{http=false}={}){
  const s=nfState_(d),p=d.properties;nfAssert_(nfRoute_(d),"NOT_READY");const config=p03gConfig_(p),store=nfStore_(d,s),raw=nfDrive_(d,{lazy:true}),port={...raw,withLock:fn=>raw.withLock(()=>{nfAssert_(nfRoute_(d)&&nfSame_(nfState_(d),s)&&p.get("P03L_INIT")==="COMPLETE"&&(!http||p03gHttpEnabled_(p)),"DISABLED");return fn()})};
- return createP03gServer_({mode:"LIVE_PRIVATE",authPolicy:"GOOGLE_BOUND",deferMedia:true,cacheAuth:true,deltaViews:true,...nfCapacity_(p),...(nfLargeEnabled_(p)?{largeMediaFactory:nfLargeFactory_(d,store,raw)}:{}),storageQuota:d.storageQuota,binaryTransfer:d.binaryTransfer,backupControl:(action,payload)=>nfBackup_(d,s).control(action,payload),stagePortFactory:port=>nyanzLiveStage_.createNativeStagePort({port,store}),journalFactory:cfg=>nyanzLiveJournal_.createNativeFirestoreJournal({...cfg,store,leanHead:true}),port,hash:d.hash,hashBytes:d.hashBytes,byteSize:d.byteSize,uuid:d.uuid,now:d.nowMs,authEnv:{config,sessionTouchInterval:60,hash:d.sessionHash,equal:(a,b)=>{if(typeof a!=="string"||typeof b!=="string"||a.length!==b.length)return false;let n=0;for(let i=0;i<a.length;i++)n|=a.charCodeAt(i)^b.charCodeAt(i);return n===0},derive:x=>d.derive(x,config.seed),exchange:(code,verifier)=>liveVerifiedExchange_(d,config,code,verifier)}})
+ return createP03gServer_({mode:"LIVE_PRIVATE",authPolicy:"GOOGLE_BOUND",deferMedia:true,cacheAuth:true,deltaViews:true,...nfCapacity_(p),...(nfLargeEnabled_(p)?{largeMediaFactory:nfLargeFactory_(d,store,raw)}:{}),storageQuota:d.storageQuota,binaryTransfer:d.binaryTransfer,backupControl:(action,payload)=>nfBackup_(d,s).control(action,payload),stagePortFactory:port=>nyanzLiveStage_.createNativeStagePort({port,store}),journalFactory:cfg=>nyanzLiveJournal_.createNativeFirestoreJournal({...cfg,store,leanHead:true}),port,hash:d.hash,hashBytes:d.hashBytes,byteSize:d.byteSize,uuid:d.uuid,now:d.nowMs,authEnv:{config,sessionTouchInterval:60,retainVerifiedEmail:true,hash:d.sessionHash,equal:(a,b)=>{if(typeof a!=="string"||typeof b!=="string"||a.length!==b.length)return false;let n=0;for(let i=0;i<a.length;i++)n|=a.charCodeAt(i)^b.charCodeAt(i);return n===0},derive:x=>d.derive(x,config.seed),exchange:(code,verifier)=>liveVerifiedExchange_(d,config,code,verifier)}})
 }
 function nfBackupTick_(d){try{nfAssert_(nfRoute_(d)&&p03gHttpEnabled_(d.properties),"DISABLED");return nfBackup_(d,nfState_(d),{worker:true}).tick()}catch(e){return nfError_(e)}}
 function nfOwner_(fn){let r;try{r=nfLock_(LockService.getUserLock(),()=>fn(p03gLiveDeps_()))}catch(e){r=nfError_(e)}console.log(JSON.stringify(r));return r}
