@@ -44,6 +44,7 @@ function createP02b(env){
    const remove=new Set(mine.slice(2).map(x=>x.index));
    s.sessions=s.sessions.filter((session,index)=>!remove.has(index));
    if(u.state==="invited"){u.subject=c.sub;u.state="active";delete u.email;delete u.inviteExpires}
+   if(env.retainVerifiedEmail===true){const verified=c.email.toLowerCase();if(!/^[a-z0-9._+%-]+@gmail\.com$/.test(verified))return no("FORBIDDEN");u.verifiedEmail=verified}
    const token=gen(s,"session");s.sessions.push({tokenHash:env.hash(token),userId:u.userId,last:t,expires:t+absolute});
    return ok({user:own(u),session:token,expiresAt:t+absolute,sessionPolicy:{version:"P02b-v0.3.1",ownActive:s.sessions.filter(x=>x.userId===u.userId).length,evicted:remove.size}});
   });
@@ -182,7 +183,8 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
  function locate(s,op){const a=[["domain",s.domain.operations],["medical",s.medical.ops],["notes",s.notes.ops]].filter(([k,m])=>own(m,op));if(a.length>1)throw Error("INTEGRITY_ERROR");if(!a.length)return null;const [kind,m]=a[0],entry=m[op],sig=JSON.parse(entry.signature);return {kind,entry,sig}}
  function resultOf(entry){const r=entry.result;return r.ok?ok(clone(r.item??r.data??null)):no(r.code==="CONFLICT"?"CONFLICT":r.code||"VALIDATION_ERROR")}
  function target(x){return exact(x,["type","id"])&&[...types,"benefitUse"].includes(x.type)&&id(x.id)}
- function readCommittedMedia(action,p,generation,originalRow){
+ function readCommittedMedia(action,p,generation,originalRow,actor){
+     if(action==="media.openDrive"){if(!exact(p,["id"]))return no("VALIDATION_ERROR");if(!originalRow)return no("NOT_FOUND");return typeof journal.readOriginalLink==="function"?journal.readOriginalLink(originalRow.id,generation,actor):no("NOT_IMPLEMENTED")}
      if(action==="media.thumbnail.get"||action==="media.thumbnail.put"){
       const put=action==="media.thumbnail.put";
       if(!exact(p,put?["id","hex"]:["id"]))return no("VALIDATION_ERROR");
@@ -228,7 +230,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
   try{
    const large=!!largeMedia&&["media.large.begin","media.large.chunk","media.large.status","media.large.finish"].includes(r?.action),direct=r?.action==="media.upload"&&binaryTransfer&&staging?.native||large&&r.action==="media.large.chunk";
    if(!exact(r,["apiVersion","requestId","action","auth","payload"])||r.apiVersion!==1||!id(r.requestId)||!plain(r.payload)||!safe(direct?{...r,payload:{...r.payload,base64:""}}:r)||(!direct&&byteSize(JSON.stringify(r))>512*1024))return no("VALIDATION_ERROR");
-   if(!actions.includes(r.action)&&!large&&!(largeMedia&&r.action==="media.readLarge"))return no("NOT_IMPLEMENTED");
+   if(!actions.includes(r.action)&&!large&&!(largeMedia&&r.action==="media.readLarge")&&!(journal.mediaLimits?.directView===true&&r.action==="media.openDrive"))return no("NOT_IMPLEMENTED");
    if(typeof r.auth!=="string"||!/^[A-Za-z0-9_-]{43}$/.test(r.auth))return no("UNAUTHENTICATED");
    return withRequestLock(()=>{
     const a=auth.dispatch({apiVersion:1,action:"session.me",auth:r.auth,payload:{}});if(!a.ok)return no(a.code||"UNAUTHENTICATED");
@@ -331,14 +333,14 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
     if(r.action==="storage.auditStatus"){
      if(!exact(p,[]))return no("VALIDATION_ERROR");if(typeof backupControl!=="function")return no("NOT_IMPLEMENTED");return backupControl("auditStatus");
     }
-    const mediaLimits={maxFile:fileLimit,maxCommittedBytes:totalLimit,maxCommittedCount:countLimit,maxStageBytes:stageLimit,...(largeMedia?{largeUploads:true,...(largeMedia.directUploads===true?{directUploads:true}:{}),...(journal.mediaLimits?.rangeReadLimit?{rangeReadLimit:journal.mediaLimits.rangeReadLimit}:{})}:{}),...(binaryTransfer&&staging?.native&&journal.mediaLimits?.nativeOriginals?{nativeOriginals:true}:{})};
+    const mediaLimits={...(journal.mediaLimits?.directView===true?{directView:true}:{}),maxFile:fileLimit,maxCommittedBytes:totalLimit,maxCommittedCount:countLimit,maxStageBytes:stageLimit,...(largeMedia?{largeUploads:true,...(largeMedia.directUploads===true?{directUploads:true}:{}),...(journal.mediaLimits?.rangeReadLimit?{rangeReadLimit:journal.mediaLimits.rangeReadLimit}:{})}:{}),...(binaryTransfer&&staging?.native&&journal.mediaLimits?.nativeOriginals?{nativeOriginals:true}:{})};
     // A matching committed generation requires no record/history reads.
     if(r.action==="view.load"&&deltaViews&&typeof journal.readGeneration==="function"&&p.includeDrafts===true&&revision(p.knownGeneration)&&(exact(p,["includeDrafts","knownGeneration"])||exact(p,["includeDrafts","knownGeneration","historyMode"])&&p.historyMode==="paged")){
      const g=journal.readGeneration();if(!g.ok)return g;if(g.data===p.knownGeneration)return ok({generation:g.data,actor,notModified:true,mediaLimits,...(p.historyMode==="paged"?{historyMode:"paged"}:{})});
     }
-    if(deferMedia&&["media.thumbnail.get","media.thumbnail.put","media.info","media.read","media.readNative","media.readLarge"].includes(r.action)&&typeof journal.readMediaCurrent==="function"){
+    if(deferMedia&&["media.thumbnail.get","media.thumbnail.put","media.info","media.read","media.readNative","media.readLarge","media.openDrive"].includes(r.action)&&typeof journal.readMediaCurrent==="function"){
      if(typeof detectMedia!=="function")return no("NOT_IMPLEMENTED");if(!id(p.id)||!p.id.startsWith("local-"))return no("VALIDATION_ERROR");
-     const z=typeof journal.readMediaItemCurrent==="function"?journal.readMediaItemCurrent(actor,p.id):journal.readMediaCurrent(actor);if(z.ok)return readCommittedMedia(r.action,p,z.data.generation,z.data.media.find(x=>x.id===p.id)??null);if(z.code!=="NOT_IMPLEMENTED")return z;
+     const z=typeof journal.readMediaItemCurrent==="function"?journal.readMediaItemCurrent(actor,p.id):journal.readMediaCurrent(actor);if(z.ok)return readCommittedMedia(r.action,p,z.data.generation,z.data.media.find(x=>x.id===p.id)??null,actor);if(z.code!=="NOT_IMPLEMENTED")return z;
     }
     if(r.action==="record.get"&&typeof journal.readRecordCurrent==="function"){
      if(!exact(p,["target"])||!target(p.target))return no("VALIDATION_ERROR");
@@ -448,7 +450,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
       const row={id:key,actor,name:p.name,mime:p.mime,size:p.size,received:0,ready:false,touched:t};if(staged)staged.create(row);else pending.set(key,{...row,bytes:new Uint8Array(p.size)});persist();return ok({id:key,received:0,ready:false,chunkLimit:uploadChunkLimit});
      }
      if(!id(p.id)||!p.id.startsWith("local-"))return no("VALIDATION_ERROR");
-     if(["media.thumbnail.get","media.thumbnail.put","media.info","media.read","media.readNative","media.readLarge"].includes(r.action))return readCommittedMedia(r.action,p,generation,allowed(p.id)?committed.get(p.id):null);
+     if(["media.thumbnail.get","media.thumbnail.put","media.info","media.read","media.readNative","media.readLarge","media.openDrive"].includes(r.action))return readCommittedMedia(r.action,p,generation,allowed(p.id)?committed.get(p.id):null,actor);
      const m=ownPending(p.id);if(!m)return no("NOT_FOUND");
      if(r.action==="media.discard"){if(!exact(p,["id"]))return no("VALIDATION_ERROR");pending.delete(p.id);persist();return ok({id:p.id})}
      if(r.action==="media.finish"){
@@ -1808,6 +1810,7 @@ function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,n
   ...(typeof dataPort.putOriginal==="function"&&typeof dataPort.getOriginal==="function"?{putOriginal(m,b){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return dataPort.putOriginal(m,b)},getOriginal(r,m){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return dataPort.getOriginal(r,m)}}:{}),
   ...(typeof dataPort.getOriginalRange==="function"?{...(dataPort.rangeReadLimit?{rangeReadLimit:dataPort.rangeReadLimit}:{}),getOriginalRange(r,m,offset,length){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return dataPort.getOriginalRange(r,m,offset,length)}}:{}),
   ...(typeof dataPort.getOriginalForDisplay==="function"?{getOriginalForDisplay(r,m){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return dataPort.getOriginalForDisplay(r,m)}}:{}),
+  ...(typeof dataPort.openOriginal==="function"?{openOriginal(r,m,actor){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return dataPort.openOriginal(r,m,actor)}}:{}),
   ...(typeof dataPort.getOriginalThumbnail==="function"?{getOriginalThumbnail(r,m){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return dataPort.getOriginalThumbnail(r,m)}}:{}),
   ...(typeof dataPort.renameOriginal==="function"?{renameOriginal(r,m,n){requireRequest();if(!journalHeld)throw Error("LOCK_REQUIRED");return dataPort.renameOriginal(r,m,n)}}:{}),
  };
@@ -1828,6 +1831,7 @@ function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,n
    if(!["invited","active","disabled"].includes(u.state)||typeof u.displayName!=="string"||!u.displayName.trim()||u.displayName.length>100||own(u,"subject")&&!subject(u.subject))throw Error("STATE");
    if(u.state==="invited"&&(own(u,"subject")||!email(u.email)||!ts(u.inviteExpires)))throw Error("STATE");
    if(bound&&u.state==="active"&&(!subject(u.subject)||own(u,"email")||own(u,"inviteExpires")))throw Error("STATE");
+   if(own(u,"verifiedEmail")&&(!u.subject||!email(u.verifiedEmail)))throw Error("STATE");
   }
   if(!unique(s.members.filter(u=>u.subject).map(u=>u.subject))||!unique(s.members.filter(u=>u.state==="invited").map(u=>u.email)))throw Error("STATE");
   for(const c of s.challenges)if(!plain(c)||!digest(c.stateHash)||!opaque(c.nonce)||!opaque(c.codeChallenge)||!ts(c.expires))throw Error("STATE");
@@ -1951,7 +1955,7 @@ return {createSyntheticServer};
 })();
 
 // Dedicated synthetic-only Drive port. No browser entry point. Never use an existing data root.
-function createDrivePort({properties,drive,lock,uuid,byteSize,ownerEmail,rootId,mode,keyPrefix="P03F_",expectedRootName="NyanzManager-P03f-SYNTHETIC",filePrefix="p03f-",fastGuard=false,reuseCreatedMeta=false,nativeOriginals=false,lazyDriveRoot=false,reuseVerifiedOriginalMeta=false}){
+function createDrivePort({properties,drive,lock,uuid,byteSize,ownerEmail,rootId,mode,keyPrefix="P03F_",expectedRootName="NyanzManager-P03f-SYNTHETIC",filePrefix="p03f-",fastGuard=false,reuseCreatedMeta=false,nativeOriginals=false,lazyDriveRoot=false,reuseVerifiedOriginalMeta=false,allowOriginalReaders=null}){
  if(!/^[A-Z][A-Z0-9_]{2,50}_$/.test(keyPrefix)||!/^NyanzManager-[A-Za-z0-9-]+-SYNTHETIC$/.test(expectedRootName)||!/^p[a-z0-9-]+-$/.test(filePrefix))throw Error("INVALID_CONFIG");
  const KEY=Object.fromEntries(Object.entries({enable:"ENABLE",root:"ROOT_ID",head:"HEAD",auth:"AUTH",initialized:"INITIALIZED",stage:"STAGE_HEAD",stageInitialized:"STAGE_INITIALIZED"}).map(([k,v])=>[k,keyPrefix+v]));
  const validId=x=>typeof x==="string"&&/^[A-Za-z0-9_-]{1,100}$/.test(x);
@@ -2000,7 +2004,7 @@ function createDrivePort({properties,drive,lock,uuid,byteSize,ownerEmail,rootId,
  // Raw originals are immutable private Drive files; JSON contains references only.
  function validNamedOriginal(name,ext){return typeof name==="string"&&name.length<=180&&!/[\x00-\x1f\x7f\\/:*?"<>|]/.test(name)&&/__[a-f0-9]{12}\.[a-z0-9]{1,8}$/.test(name)&&name.endsWith("."+ext)}
  function originalFile(f,key,m){
-  if(!privateOwned(f)||f.trashed||f.id!==key||!Array.isArray(f.parents)||f.parents.length!==1||f.parents[0]!==root.id||f.mimeType!==m.mime||f.bytes!==m.size||typeof f.name!=="string"||!f.name.endsWith("."+m.ext)||!(f.name.startsWith(filePrefix+"raw-")&&validId(f.name.slice((filePrefix+"raw-").length,-m.ext.length-1))||validNamedOriginal(f.name,m.ext)))throw Error("INTEGRITY_ERROR");
+  if(!(privateOwned(f)||typeof allowOriginalReaders==="function"&&allowOriginalReaders(f))||f.trashed||f.id!==key||!Array.isArray(f.parents)||f.parents.length!==1||f.parents[0]!==root.id||f.mimeType!==m.mime||f.bytes!==m.size||typeof f.name!=="string"||!f.name.endsWith("."+m.ext)||!(f.name.startsWith(filePrefix+"raw-")&&validId(f.name.slice((filePrefix+"raw-").length,-m.ext.length-1))||validNamedOriginal(f.name,m.ext)))throw Error("INTEGRITY_ERROR");
   return f
  }
  function verifiedOriginalFile(ref,m){const f=originalFile(createdMeta.get(ref.key)||drive.file(ref.key),ref.key,m);if(reuseVerifiedOriginalMeta)createdMeta.set(ref.key,f);return f}
@@ -2239,6 +2243,7 @@ function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSiz
  // Native display client independently checks SHA-256 of received bytes. Provider checksum substitutes for the server digest when available; backup/restore keep strict readOriginal.
  const readOriginalForDisplay=(key,g)=>original(key,g,m=>{const ref=checkRaw(m),bytes=typeof backend.getOriginalForDisplay==="function"?backend.getOriginalForDisplay(ref,m):null;if(bytes===null)return ok(readOriginalRow(m));assert(bytes instanceof Uint8Array&&bytes.length===m.size);return ok({id:m.id,name:m.name,mime:m.mime,ext:m.ext,bytes})});
  const readOriginalRange=(key,g,offset,length)=>original(key,g,m=>{const ranged=typeof backend.getOriginalRange==="function";if(!gen(offset)||!gen(length)||length<1||length>(ranged?(backend.rangeReadLimit??2*1024*1024):131072)||offset>=m.size)return no("VALIDATION_ERROR");if(ranged){const bytes=backend.getOriginalRange(checkRaw(m),m,offset,Math.min(length,m.size-offset));assert(bytes instanceof Uint8Array&&bytes.length===Math.min(length,m.size-offset));return ok({bytes})}if(m.size>24*1024*1024)return no("NOT_IMPLEMENTED");return ok({bytes:readOriginalRow(m).bytes.slice(offset,offset+length)})});
+ const readOriginalLink=(key,g,actor)=>original(key,g,m=>{if(typeof backend.openOriginal!=="function")return no("NOT_IMPLEMENTED");return backend.openOriginal(checkRaw(m),m,actor)});
  const readOriginalThumbnail=(key,g)=>original(key,g,m=>{if(typeof backend.getOriginalThumbnail!=="function")return no("THUMBNAIL_NOT_FOUND");const b=backend.getOriginalThumbnail(checkRaw(m),m),t=b&&detectMedia(b);return b&&t&&["image/jpeg","image/png"].includes(t.mime)?ok({bytes:b,mime:t.mime}):no("THUMBNAIL_NOT_FOUND")});
  function collect(s,prior,lookup){const needed=mediaRefs(s),out=[],old=new Map(prior.map(m=>[m.id,m]));for(const k of needed){const m=old.get(k);if(m)out.push(m);else{const v=lookup(k);assert(v&&v.id===k,"MEDIA_NOT_CONNECTED");if(typeof v.verifiedOriginal==="function"){const z=v.verifiedOriginal(),m={id:v.id,name:v.name,mime:v.mime,ext:v.ext,size:v.size,sha256:z.raw.sha256};assert(z.raw===v.raw);checkRaw({...m,raw:z.raw});out.push(storeOriginal({...m,raw:z.raw,bytes:z.bytes},m,true))}else out.push(storeOriginal(v))}}return out}
  function nextHead(s,media,generation,shape,rows,old=null,changes=[]){const format=old?.head.value.format??(leanHead?"native-v3":"native-v2"),base={kind:"head",format,generation,shape,...(format==="native-v3"?{...mediaStats(media),trashCount:[...rows.values()].filter(trashed).length}:{mediaHash:hash(JSON.stringify(media.map(clean)))})};return format==="native-v1"?{...base,snapshotHash:hash(JSON.stringify(s))}:{...base,...(old?changedStats(old.head.value,changes,old.records):indexStats(rows,format==="native-v2"))}}
@@ -2550,7 +2555,7 @@ function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSiz
  function readPortableCurrent(){return locked(()=>{const x=full();return ok({inventory:portableOf(x),generation:x.generation,snapshot:copy(x.snapshot),media:x.media.map(clean)})})}
  function upgradeLeanHead(){return locked(()=>{assert(leanHead,"INVALID_REFERENCE");const x=full(),h=x.head;if(h.value.format==="native-v3"&&gen(h.value.trashCount))return ok({changed:false,generation:h.value.generation});assert(isIndexedHead(h.value),"SCHEMA_MISMATCH");const {rowDigest,mediaHash,...rest}=h.value,next={...rest,format:"native-v3",...mediaStats(x.media),trashCount:[...x.records.values()].filter(d=>trashed(d.value)).length};try{store.commit([{id:"head",version:h.version,value:next}])}catch(e){const actual=store.get("head");if(!actual||!same(actual.value,next))return no("OUTCOME_UNKNOWN")}clearRequestCache();return ok({changed:true,generation:next.generation})})}
  function empty(){return locked(()=>ok(!store.get("head")&&!store.get("restore")))}
- return {localSearchHistory:leanHead,initialize,initializeStep,upgradeLeanHead,readCurrent,readViewCurrent,prefetchForDelta,readGeneration,readSettingsCurrent,readDraftsCurrent,readTypeCurrent,readRelationsCurrent,readRecordCurrent,readTrashCurrent,readHistoryCurrent,readConflictsCurrent,readOperationCurrent,readMediaInventoryCurrent,readCommittedIdsCurrent,readMediaCurrent,readMediaItemCurrent,readOriginal,readOriginalForDisplay,readOriginalRange,readOriginalThumbnail,commit,readScopedCommand,commitScopedCommand,tryTrashWrite,tryRecordWrite,trySettingsWrite,tryNotificationCommand,readScheduledCurrent,commitScheduledNotifications,portableInventory,readPortableCurrent,clearRequestCache,empty,mediaLimits:{maxFile,maxCommittedBytes,maxCommittedCount,fullReadLimit:24*1024*1024,nativeOriginals:native,...(typeof backend.getOriginalRange==="function"&&backend.rangeReadLimit?{rangeReadLimit:backend.rangeReadLimit}:{})}}
+ return {localSearchHistory:leanHead,initialize,initializeStep,upgradeLeanHead,readCurrent,readViewCurrent,prefetchForDelta,readGeneration,readSettingsCurrent,readDraftsCurrent,readTypeCurrent,readRelationsCurrent,readRecordCurrent,readTrashCurrent,readHistoryCurrent,readConflictsCurrent,readOperationCurrent,readMediaInventoryCurrent,readCommittedIdsCurrent,readMediaCurrent,readMediaItemCurrent,readOriginal,readOriginalForDisplay,readOriginalRange,readOriginalThumbnail,readOriginalLink,commit,readScopedCommand,commitScopedCommand,tryTrashWrite,tryRecordWrite,trySettingsWrite,tryNotificationCommand,readScheduledCurrent,commitScheduledNotifications,portableInventory,readPortableCurrent,clearRequestCache,empty,mediaLimits:{maxFile,maxCommittedBytes,maxCommittedCount,fullReadLimit:24*1024*1024,nativeOriginals:native,...(typeof backend.openOriginal==="function"?{directView:true}:{}),...(typeof backend.getOriginalRange==="function"&&backend.rangeReadLimit?{rangeReadLimit:backend.rangeReadLimit}:{})}}
 }
 return {createNativeFirestoreJournal};
 
