@@ -27,6 +27,7 @@ function buildNativeLiveGas(){
  base+=wrap("nyanzLiveBackup_","src/p03e/logical-backup-control.mjs","createLogicalBackupController");
  base+=wrap("nyanzLargeTransfer_","src/p03e/drive-resumable.mjs","createDriveResumable");
  base+=wrap("nyanzLargeController_","src/p03e/large-media-controller.mjs","createLargeMediaController");
+ base+=wrap("nyanzLargeHash_","src/app/incremental-sha256.mjs","createIncrementalSHA256,hashBlob");
  base+="\n"+read("gas/live/NativeLive.gs")+"\n";// Apps Script save-time parser does not accept ES2021 logical assignment.
  if(/\?\?=|\|\|=|&&=/.test(base))throw Error("GAS_UNSUPPORTED_LOGICAL_ASSIGNMENT");new Function(base);return base;
 }

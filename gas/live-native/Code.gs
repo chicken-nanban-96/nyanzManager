@@ -5195,6 +5195,24 @@ return {createLargeMediaController};
 
 })();
 
+const nyanzLargeHash_=(()=>{
+
+// Incremental SHA-256 for local File/Blob slices. No full-file buffer.
+// A digest is finalized once. Byte counts are bounded by Number safe integers.
+const K=new Uint32Array([0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2]);
+const rot=(x,n)=>(x>>>n)|(x<<(32-n));
+function createIncrementalSHA256(){
+ const h=new Uint32Array([0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19]),w=new Uint32Array(64),tail=new Uint8Array(64);let used=0,total=0,done=false;
+ function block(v,off){for(let i=0;i<16;i++){const j=off+4*i;w[i]=(v[j]<<24)|(v[j+1]<<16)|(v[j+2]<<8)|v[j+3]}for(let i=16;i<64;i++){const x=w[i-15],y=w[i-2],s0=rot(x,7)^rot(x,18)^(x>>>3),s1=rot(y,17)^rot(y,19)^(y>>>10);w[i]=(w[i-16]+s0+w[i-7]+s1)>>>0}let [a,b,c,d,e,f,g,z]=h;for(let i=0;i<64;i++){const s1=rot(e,6)^rot(e,11)^rot(e,25),ch=(e&f)^(~e&g),t1=(z+s1+ch+K[i]+w[i])>>>0,s0=rot(a,2)^rot(a,13)^rot(a,22),maj=(a&b)^(a&c)^(b&c),t2=(s0+maj)>>>0;z=g;g=f;f=e;e=(d+t1)>>>0;d=c;c=b;b=a;a=(t1+t2)>>>0}h[0]+=a;h[1]+=b;h[2]+=c;h[3]+=d;h[4]+=e;h[5]+=f;h[6]+=g;h[7]+=z}
+ function update(v){if(done||!(v instanceof Uint8Array)||!Number.isSafeInteger(total+v.length))throw Error("INVALID_HASH_INPUT");total+=v.length;let i=0;if(used){const n=Math.min(64-used,v.length);tail.set(v.subarray(0,n),used);used+=n;i=n;if(used===64){block(tail,0);used=0}}for(;i+64<=v.length;i+=64)block(v,i);if(i<v.length){tail.set(v.subarray(i),0);used=v.length-i}}
+ function digest(){if(done)throw Error("HASH_FINALIZED");done=true;tail[used++]=128;tail.fill(0,used);if(used>56){block(tail,0);tail.fill(0)}const dv=new DataView(tail.buffer);dv.setUint32(56,Math.floor(total/0x20000000));dv.setUint32(60,(total%0x20000000)*8);block(tail,0);return Array.from(h,n=>n.toString(16).padStart(8,"0")).join("")}
+ return {update,digest}
+}
+async function hashBlob(blob,{chunkSize=1024*1024,progress=()=>{},cancelled=()=>false}={}){if(!blob||!Number.isSafeInteger(blob.size)||blob.size<0||typeof blob.slice!=="function"||!Number.isSafeInteger(chunkSize)||chunkSize<1||chunkSize>8*1024*1024)throw Error("INVALID_FILE");const h=createIncrementalSHA256();for(let offset=0;offset<blob.size;){if(cancelled())throw Error("CANCELLED");const end=Math.min(blob.size,offset+chunkSize),b=new Uint8Array(await blob.slice(offset,end).arrayBuffer());if(b.length!==end-offset||cancelled())throw Error(cancelled()?"CANCELLED":"READ_FAILED");h.update(b);offset=end;progress(offset,blob.size)}return h.digest()}
+return {createIncrementalSHA256,hashBlob};
+
+})();
+
 // Explicitly gated native production candidate. No implicit migration or fallback.
 const NYANZ_FS_LIVE_STATE_="P03L_FS_STATE",NYANZ_FS_LIVE_BACKEND_="P03L_FS_BACKEND";
 const nfNo_=code=>({ok:false,code}),nfOk_=data=>({ok:true,code:"OK",data}),nfSame_=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
@@ -5227,10 +5245,11 @@ function nfCopyVerified_(d,sourceRoot,raw,targetRoot,name,m){
  for(const root of [sourceRoot,targetRoot]){const v=d.drive.folder(root);nfAssert_(v.id===root&&livePrivate_(v,d.ownerEmail),"UNSAFE_ROOT")}
  const src=d.drive.file(raw.key);nfCheckFile_(d,sourceRoot,src,src.name,m);
  const existing=()=>{const rows=d.drive.filesByName(targetRoot,name);nfAssert_(rows.length<=1,"INTEGRITY_ERROR");return rows.length?nfCheckFile_(d,targetRoot,rows[0],name,m):null};
- const prior=existing();if(prior)return prior;
+ const p=d.properties,k="P03L_COPY_"+d.hash(JSON.stringify([sourceRoot,raw.key,targetRoot,name])).slice(0,40);
+ const prior=existing();if(prior){p.remove(k);return prior}
  // Keep a stable reserved copy ID through ambiguous responses, without
  // placing upload credentials or additional files in the user's folders.
- const p=d.properties,k="P03L_COPY_"+d.hash(JSON.stringify([sourceRoot,raw.key,targetRoot,name])).slice(0,40),t=nfTransfer_(d);
+ const t=nfTransfer_(d);
  let fileId=p.get(k);if(!fileId){fileId=t.reserve();p.set(k,fileId)}
  const dest={fileId,rootId:targetRoot,name,mime:m.mime,size:m.size,sha256:m.sha256},created=t.completed(dest)??t.copyVerified(raw,dest);
  const checked=nfCheckFile_(d,targetRoot,d.drive.file(created.key),name,m);p.remove(k);return checked
@@ -5345,4 +5364,49 @@ function showNyanzFirestoreRecovery(){return nfOwner_(d=>{const r=nfRecoveryStat
 // Reopen the existing native store after an intentional pause, not the old Drive HEAD.
 function nfResumeNative_(d){const p=d.properties,s=nfState_(d);nfAssert_(nfRoute_(d)&&p.get("P03L_HTTP_ENABLE")==="0","NOT_READY");const port=nfDrive_(d),current=nfJournal_(d,s,port).readPortableCurrent();if(!current.ok)return current;return nfLock_(d.lock,()=>{nfAssert_(nfSame_(nfState_(d),s)&&p.get(NYANZ_FS_LIVE_BACKEND_)==="NATIVE"&&p.get("P03L_HTTP_ENABLE")==="0","STALE_GENERATION");p.set("P03L_HTTP_ENABLE","LIVE_PRIVATE");return nfOk_({phase:"active",generation:current.data.generation})})}
 function resumeNyanzFirestoreLive(){const r=nfOwner_(nfResumeNative_);if(!r.ok)return r;return {...r,maintenance:installNyanzLiveMaintenance()}}
+
+
+// Owner-only real-provider check. The temporary roots contain generated bytes
+// exclusively and are isolated from all production and archived data.
+function nfLargeSmokeCleanup_(d,roots){
+ nfAssert_(Array.isArray(roots)&&roots.length<=3,"SMOKE_CLEANUP_REQUIRED");
+ const protectedIds=[d.rootId,d.properties.get("P03L_FS_ARCHIVE_ROOT_ID"),d.properties.get("P03L_FS_RECOVERY_ROOT_ID"),d.properties.get("P03L_FS_RESTORE_ROOT_ID"),d.properties.get("P03L_BACKUP_ROOT_ID"),d.properties.get("P03L_RESTORE_ROOT_ID")];
+ for(const item of roots){
+  nfAssert_(item&&/^[A-Za-z0-9_-]{1,100}$/.test(item.id)&&/^NyanzManager-LargeCheck-[a-z0-9]{12,32}-(source|archive|restore)$/.test(item.name)&&!protectedIds.includes(item.id),"SMOKE_CLEANUP_REQUIRED");
+  const headers={Authorization:"Bearer "+ScriptApp.getOAuthToken()},url="https://www.googleapis.com/drive/v3/files/"+item.id,probe=d.fetch(url+"?fields=id,name,trashed",{method:"get",headers,muteHttpExceptions:true});
+  if(probe.getResponseCode()===404)continue;
+  nfAssert_(probe.getResponseCode()===200,"SMOKE_CLEANUP_REQUIRED");const p=JSON.parse(probe.getContentText());nfAssert_(p.id===item.id&&p.name===item.name,"SMOKE_CLEANUP_REQUIRED");
+  const folder=d.drive.folder(item.id);nfAssert_(folder.id===item.id&&folder.name===item.name&&livePrivate_(folder,d.ownerEmail),"SMOKE_CLEANUP_REQUIRED");
+  const removed=d.fetch(url,{method:"delete",headers,muteHttpExceptions:true});nfAssert_([204,404].includes(removed.getResponseCode()),"SMOKE_CLEANUP_REQUIRED");
+ }
+}
+function nfVerifyAndEnableLargeMedia_(d){
+ const p=d.properties,s=nfState_(d);nfAssert_(nfRoute_(d)&&s.phase==="active"&&p03gHttpEnabled_(p),"NOT_READY");
+ if(nfLargeEnabled_(p))return nfOk_({enabled:true,alreadyEnabled:true});
+ const cleanupKey="P03L_LARGE_SMOKE_ROOTS",stale=p.get(cleanupKey);if(stale){nfLargeSmokeCleanup_(d,JSON.parse(stale));p.remove(cleanupKey)}
+ const roots=[],tag=nfUid_(d),size=25*1024*1024+17,unit=2*1024*1024,transfer=nfTransfer_(d);
+ const makeRoot=role=>{const name="NyanzManager-LargeCheck-"+tag+"-"+role,folder=DriveApp.createFolder(name),id=folder.getId();roots.push({id,name});p.set(cleanupKey,JSON.stringify(roots));const v=d.drive.folder(id);nfAssert_(v.id===id&&v.name===name&&livePrivate_(v,d.ownerEmail)&&d.drive.empty(id),"UNSAFE_ROOT");return id};
+ const piece=(offset,length)=>{const a=new Uint8Array(length);a.fill(42);if(offset===0)a.set([37,80,68,70,45,49,46,55]);return a};
+ let copyKeys=[],out=null,error=null;
+ try{
+  const source=makeRoot("source"),archive=makeRoot("archive"),restore=makeRoot("restore");
+  const digest=nyanzLargeHash_.createIncrementalSHA256();for(let off=0;off<size;off+=unit)digest.update(piece(off,Math.min(unit,size-off)));
+  const m={id:"local-smoke",name:"check.pdf",mime:"application/pdf",ext:"pdf",size,sha256:digest.digest()},spec={fileId:transfer.reserve(),rootId:source,name:"check.pdf",mime:m.mime,size,sha256:m.sha256},session=transfer.start(spec);
+  let z;for(let off=0;off<size;){const bytes=piece(off,Math.min(unit,size-off));z=transfer.chunk(spec,session,off,bytes);nfAssert_(z.offset===off+bytes.length,"TRANSFER_OUTCOME_UNKNOWN");off=z.offset;if(off===unit){const confirmed=transfer.status(spec,session);nfAssert_(confirmed.offset===off&&!confirmed.complete,"TRANSFER_OUTCOME_UNKNOWN")}}
+  nfAssert_(z.complete&&z.raw,"ORIGINAL_INTEGRITY");const raw=nfCheckFile_(d,source,d.drive.file(z.raw.key),spec.name,m);
+  const first=transfer.range(raw,0,16).bytes,last=transfer.range(raw,size-17,17).bytes;nfAssert_(nfSame_(Array.from(first),Array.from(piece(0,16)))&&nfSame_(Array.from(last),Array.from(piece(size-17,17))),"ORIGINAL_INTEGRITY");
+  const name="original-"+m.sha256+".pdf",key=(a,r,b,n)=>"P03L_COPY_"+d.hash(JSON.stringify([a,r.key,b,n])).slice(0,40);
+  copyKeys.push(key(source,raw,archive,name));const backed=nfCopyVerified_(d,source,raw,archive,name,m);
+  copyKeys.push(key(archive,backed,restore,"check.pdf"));const restored=nfCopyVerified_(d,archive,backed,restore,"check.pdf",m);
+  nfAssert_(new Set([raw.key,backed.key,restored.key]).size===3&&restored.sha256===m.sha256,"RESTORE_MISMATCH");
+  out={enabled:true,providerUpload:true,rangeRead:true,backupCopy:true,restoreCopy:true,verifiedBytes:size}
+ }catch(e){error=e}
+ // Never enable if cleanup or verification failed. A retry first removes
+ // only the exact generated test folders recorded above.
+ nfLargeSmokeCleanup_(d,roots);p.remove(cleanupKey);for(const k of copyKeys)p.remove(k);
+ if(error)throw error;
+ nfAssert_(out,"ORIGINAL_INTEGRITY");
+ return nfLock_(d.lock,()=>{nfAssert_(nfRoute_(d)&&nfSame_(s,nfState_(d))&&p03gHttpEnabled_(p),"STALE_GENERATION");p.set("P03L_LARGE_MEDIA_ENABLE","VERIFIED");return nfOk_(out)})
+}
+function verifyAndEnableNyanzLargeMedia(){return nfOwner_(nfVerifyAndEnableLargeMedia_)}
 
