@@ -529,27 +529,28 @@ function localFileInput(line=false){return attachmentPicker({line})}
 let mediaLoading=0;
 function attachmentActivity(input,total){
  const menu=input.closest(".attachment-source-menu"),parent=menu?.parentElement;
- if(!menu||!parent)return {show(){},finish(){}};
+ if(!menu||!parent)return {show(){},progress(){},finish(){}};
  const old=parent.querySelector(":scope > .attachment-transfer");old?.remove();
  const status=document.createElement("div");status.className="attachment-transfer";status.setAttribute("role","status");
  const image=document.createElement("img");image.alt="選択した写真";image.hidden=true;
  const message=document.createElement("span");status.append(image,message);menu.after(status);
- let url=null;
+ let url=null,currentIndex=0;
  function clear(){if(url){URL.revokeObjectURL(url);url=null}image.removeAttribute("src");image.hidden=true}
  function show(file,index){
-  clear();status.dataset.pending="true";message.textContent="選択済み・添付中 "+index+" / "+total+" 件";
+  clear();currentIndex=index;status.dataset.pending="true";message.textContent="選択済み・添付中 "+index+" / "+total+" 件";
   if(file.type?.startsWith("image/")&&file.size<=24*1024*1024){try{url=URL.createObjectURL(file);image.hidden=false;image.src=url}catch{clear()}}
  }
  function finish(failures){clear();delete status.dataset.pending;if(!failures){status.remove();return}status.dataset.failed="true";message.textContent=failures+" 件の添付を追加できませんでした。形式・サイズ・通信状態を確認してください。"}
  image.addEventListener("error",clear);
- return {show,finish}
+ function progress(p){if(!p||!Number.isFinite(p.n)||!Number.isFinite(p.total)||p.total<=0)return;message.textContent=(p.phase==="hash"?"原本確認中 ":"送信中 ")+currentIndex+" / "+total+" 件・"+Math.min(100,Math.floor(p.n/p.total*100))+"%"}
+ return {show,progress,finish}
 }
 function mediaBusy(active){document.body.dataset.mediaBusy=String(active);const form=$("edit-form");if(form)for(const b of form.querySelectorAll('button[type="submit"]'))b.disabled=active}
 
 async function addLocalFiles(input){
  const list=Array.from(input.files||[]),isLine=input.dataset.localMedia==="line",root=input.closest(isLine?".line-editor":".rich-paragraph");
  if(!list.length||!root)return;if(mediaLoading){input.value="";notice.textContent="添付を処理中です。終わってから追加してください。";return}closeAttachmentPicker(input);const ed=root.closest("[data-rich]");historyState(ed);input.disabled=true;mediaLoading++;mediaBusy(true);dirty=true;notice.textContent="添付を保存しています…";const failures=[],activity=attachmentActivity(input,list.length);let index=0;
- try{for(const file of list){if(!root.isConnected)break;activity.show(file,++index);await new Promise(resolve=>setTimeout(resolve,0));let result;try{result=await activeMedia.add(file,{imageOnly:isLine})}catch{result={ok:false,code:"UPLOAD_FAILED"}}if(!result.ok){failures.push(result.code);continue}if(!root.isConnected)continue;const target=root.querySelector(isLine?".line-nodes":".rich-nodes");if(target){const a={id:crypto.randomUUID(),attachmentId:result.data.id,displayName:result.data.name,displayMode:result.data.mime?.startsWith("image/")||nativeAttachmentUI()?"preview":"card",previewSize:"medium"};target.insertAdjacentHTML("beforeend",root.hasAttribute("data-cat-photos")?catPhotoRow(a,false):root.closest("[data-plain]")?plainFileRow(a):richFileRow(a,!isLine))}}
+ try{for(const file of list){if(!root.isConnected)break;activity.show(file,++index);await new Promise(resolve=>setTimeout(resolve,0));let result;try{result=await activeMedia.add(file,{imageOnly:isLine,progress:activity.progress})}catch{result={ok:false,code:"UPLOAD_FAILED"}}if(!result.ok){failures.push(result.code);continue}if(!root.isConnected)continue;const target=root.querySelector(isLine?".line-nodes":".rich-nodes");if(target){const a={id:crypto.randomUUID(),attachmentId:result.data.id,displayName:result.data.name,displayMode:result.data.mime?.startsWith("image/")||nativeAttachmentUI()?"preview":"card",previewSize:"medium"};target.insertAdjacentHTML("beforeend",root.hasAttribute("data-cat-photos")?catPhotoRow(a,false):root.closest("[data-plain]")?plainFileRow(a):richFileRow(a,!isLine))}}
  if(root.isConnected){dirty=true;notice.textContent=failures.length?"追加できないファイルがあります（"+failures.join(", ")+"）。"+(failures.includes("FILE_SIZE")?"1点の上限 "+((connected?data.mediaLimits?.().maxFile:activeMedia.limits.maxFile)/1024**2)+" MiB を確認してください。動画は短めに撮影してください。":"対応形式・サイズを確認してください。"):(connected?"試験用の仮資料をサーバーに転送しました。正式保存前に確認してください。":"試験ファイルを端末のメモリに追加しました。保存前に確認してください。")}
  }finally{activity.finish(failures.length);input.value="";input.disabled=false;mediaLoading--;mediaBusy(mediaLoading>0);if(root.isConnected){recordHistoryEdit(ed);if(connected)startPreviewScan()}}
 }

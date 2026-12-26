@@ -1,5 +1,6 @@
 import {detectMedia} from "./media.mjs";
 import {uploadLargeMedia} from "./large-media-client.mjs";
+import {createIncrementalSHA256} from "./incremental-sha256.mjs";
 const no=code=>({ok:false,code}),legacyMax=12*1024*1024,hardMax=24*1024*1024,chunk=65536;
 const hex=b=>Array.from(b,x=>x.toString(16).padStart(2,"0")).join("");
 const toBase64=b=>{const parts=[];for(let i=0;i<b.length;i+=32768)parts.push(String.fromCharCode(...b.subarray(i,i+32768)));return btoa(parts.join(""))};
@@ -65,6 +66,16 @@ function createConnectedMedia({run,previewRun=run,makeThumbnail=resizeImage,uuid
  async function load(id,runner=run){
   const e=epoch;
   return runner(async call=>{
+   const k=known.get(id);
+   if(largeUploads&&k?.size>Math.min(hardMax,cacheLimit)){
+    const hash=createIncrementalSHA256(),parts=[];let meta=null;
+    for(let offset=0;offset<k.size;){const length=Math.min(2*1024*1024,k.size-offset),z=await call("media.readLarge",{id,offset,length});if(!z.ok){if(["NOT_FOUND","FORBIDDEN"].includes(z.code))evict(id);return z}const {base64,offset:at,eof,...m}=z.data||{};
+     if(m.id!==id||m.size!==k.size||m.mime!==k.mime||m.ext!==k.ext||m.name!==k.name||at!==offset||eof!==(offset+length===k.size)||typeof base64!=="string"||base64.length!==4*Math.ceil(length/3)||!/^[a-f0-9]{64}$/.test(m.sha256)||meta&&m.sha256!==meta.sha256)return no("INVALID_MEDIA");
+     let bytes;try{bytes=fromBase64(base64)}catch{return no("INVALID_MEDIA")}if(bytes.length!==length)return no("INVALID_MEDIA");if(e!==epoch)return no("CANCELLED");hash.update(bytes);parts.push(new Blob([bytes]));meta=m;offset+=length;
+    }
+    if(!meta||hash.digest()!==meta.sha256||k.sha256&&k.sha256!==meta.sha256)return no("INTEGRITY_ERROR");
+    const blob=new Blob(parts,{type:meta.mime});parts.length=0;rememberLarge(meta,blob);published.add(id);return {ok:true,code:"OK",data:meta}
+   }
    if(nativeOriginals){const r=await call("media.readNative",{id});if(!r.ok){if(["NOT_FOUND","FORBIDDEN"].includes(r.code))evict(id);return r}const {base64,...m}=r.data;if(m.id!==id||!Number.isSafeInteger(m.size)||m.size<1||m.size>max||typeof base64!=="string"||base64.length!==4*Math.ceil(m.size/3)||!/^[a-f0-9]{64}$/.test(m.sha256)||!globalThis.crypto?.subtle)return no("INVALID_MEDIA");let b;try{b=fromBase64(base64)}catch{return no("INVALID_MEDIA")}const t=detectMedia(b,m.mime),h=hex(new Uint8Array(await crypto.subtle.digest("SHA-256",b)));if(b.length!==m.size||!t||t.mime!==m.mime||t.ext!==m.ext||h!==m.sha256||e!==epoch)return no("INTEGRITY_ERROR");remember(m,b);published.add(id);return {ok:true,code:"OK",data:m}}
    const info=await call("media.info",{id});if(!info.ok){if(["NOT_FOUND","FORBIDDEN"].includes(info.code))evict(id);return info}
    const m=info.data;if(m.id!==id||!Number.isSafeInteger(m.size)||m.size<1||m.size>max)return no("INVALID_MEDIA");
@@ -104,6 +115,7 @@ function createConnectedMedia({run,previewRun=run,makeThumbnail=resizeImage,uuid
   if(!prior){
    if(!m.mime.startsWith("image/"))return no("THUMBNAIL_NOT_FOUND");
    if(!cache.has(id)){if(!explicit&&(nativeOriginals||m.size>512*1024))return no("ORIGINAL_REQUIRED");const z=await load(id,explicit?run:previewRun);if(!z.ok)return z}
+   if(largeUploads&&m.size>Math.min(hardMax,cacheLimit)&&url(id))return {ok:true,data:{url:url(id)}};
    const b=cache.get(id);if(!b||e!==epoch)return no("CANCELLED");const z=await makeLocalThumb(id,b,m.mime,e);if(!z.ok){if(nativeOriginals&&url(id))return {ok:true,data:{url:url(id)}};return z}prior=z.data.url;
   }
   if(explicit)thumbAttempted.delete(id);
