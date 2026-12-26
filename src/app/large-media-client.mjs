@@ -14,7 +14,7 @@ async function uploadLargeMedia(file,{call,uploadId,mime,name,progress=()=>{},ca
   const transient=z=>["OUTCOME_UNKNOWN","TRANSFER_OUTCOME_UNKNOWN","BUSY","UPLOAD_SESSION_EXPIRED"].includes(z?.code);
   let z=await invoke("media.large.begin",p);if(!z.ok&&transient(z)){z=await status();if(z.code==="NOT_FOUND")z=await invoke("media.large.begin",p)}
   if(!z.ok)return z;
-  const check=v=>v&&v.size===file.size&&v.chunkBytes===unit&&Number.isSafeInteger(v.offset)&&v.offset>=0&&v.offset<=file.size&&(v.offset===file.size||v.offset%unit===0)&&v.complete===(v.offset===file.size);
+  const check=v=>v&&v.size===file.size&&v.chunkBytes===unit&&Number.isSafeInteger(v.offset)&&v.offset>=0&&v.offset<=file.size&&v.complete===(v.offset===file.size);
   let stalls=0;
   while(true){
    if(cancelled())return no("CANCELLED");if(!check(z.data))return no("INVALID_RESPONSE");

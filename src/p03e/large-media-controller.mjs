@@ -2,7 +2,7 @@
 // The caller must hold the existing authenticated request lock, pass the actor
 // from session.me, and validate the private Drive root. No session URL leaves
 // this module. Durable Firestore CAS state makes retry after response loss safe.
-const ok=data=>({ok:true,data}),no=code=>({ok:false,code});
+const ok=data=>({ok:true,code:"OK",data}),no=code=>({ok:false,code});
 const fail=code=>{throw Error(code)},assert=(x,code="VALIDATION_ERROR")=>{if(!x)fail(code)};
 const id=x=>typeof x==="string"&&/^[A-Za-z0-9_-]{1,70}$/.test(x);
 const sha=x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x),same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
@@ -49,7 +49,7 @@ function createLargeMediaController({store,transfer,rootId,now=()=>Date.now(),ch
    if(action==="media.large.status")return ok(view(current(d)));
    if(isChunk){
     assert(Number.isSafeInteger(p.offset)&&p.offset>=0&&p.offset<v.size&&typeof p.base64==="string"&&p.base64.length<=4*Math.ceil(chunkBytes/3)&&/^[A-Za-z0-9+/]*={0,2}$/.test(p.base64));const bytes=decode(p.base64);
-    assert(bytes instanceof Uint8Array&&bytes.length===Math.min(chunkBytes,v.size-p.offset)&&p.offset%chunkBytes===0);
+    assert(bytes instanceof Uint8Array&&bytes.length===Math.min(chunkBytes,v.size-p.offset));
     // Confirm provider state on unexpected offsets only. No polling or
     // rehashing all previous data on an ordinary successful chunk.
     if(!v.session||p.offset!==v.offset)d=current(d);v=d.value;
