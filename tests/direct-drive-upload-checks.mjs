@@ -56,3 +56,22 @@ assert.equal(await sendToDrive(url,small,{offset:8,mime:"application/pdf",progre
 assert.equal(requests[1].body.size,small.size-8);assert.equal(requests[1].headers["Content-Range"],"bytes 8-"+(small.size-1)+"/"+small.size);
 if(original)globalThis.XMLHttpRequest=original;else delete globalThis.XMLHttpRequest;
 console.log("Direct Drive upload: 25 MiB original and small PDF, interrupted PUT resume, no GAS binary calls, actor isolation, single-file URI, unsafe URL rejection, browser PUT body checks passed.");
+
+{
+ const jpg=new Uint8Array([255,216,255,224,0,0,255,217]),hex=Buffer.from(jpg).toString("hex"),digest=hash(hex);
+ const header=Buffer.from([0,0,0,20,102,116,121,112,113,116,32,32,0,0,0,0,113,116,32,32]);
+ const video=new Blob([header,new Uint8Array(25*1024*1024)],{type:"video/quicktime"});
+ Object.defineProperty(video,"name",{value:"cat.mov"});
+ let local=0,puts=0,gets=0,saved=null;const previewCall=async(a,p)=>{
+  if(a==="media.thumbnail.put"){puts++;assert.equal(p.hex,hex);saved={id:p.id,mime:"image/jpeg",hex,sha256:digest};return {ok:true,data:saved}}
+  if(a==="media.thumbnail.get"){gets++;return saved?{ok:true,data:saved}:{ok:false,code:"THUMBNAIL_NOT_FOUND"}}
+  assert.ok(!a.startsWith("media.read"),"Thumbnail must not download video original");return call(a,p)
+ };
+ const make=(name)=>createConnectedMedia({run:fn=>fn(previewCall),uuid:()=>name,sendDirect,makeVideoThumbnail:async(source,mime)=>{local++;assert.equal(mime,"video/quicktime");assert.ok(source===video||source==="blob:video");return jpg},makeURL:()=>"blob:video",revokeURL:()=>{}});
+ const a=make("direct-video");a.configure({maxFile:Number.MAX_SAFE_INTEGER,largeUploads:true,directUploads:true,nativeOriginals:true});
+ const r=await a.add(video);assert.ok(r.ok,r.code);assert.equal(local,1);assert.ok(a.thumbnailUrl(r.data.id));assert.equal(puts,0);
+ a.install([r.data]);assert.ok(a.thumbnailNeedsSync(r.data.id));assert.ok((await a.preview(r.data.id)).ok);assert.equal(puts,1);assert.equal(gets,0);
+ const b=make("second-video");b.install([r.data]);assert.ok((await b.preview(r.data.id)).ok);assert.equal(gets,1);assert.equal(local,1);assert.equal(puts,1);
+ saved=null;const c=make("old-video");c.install([r.data]);const missing=await c.preview(r.data.id);assert.equal(missing.code,"THUMBNAIL_NOT_FOUND");assert.equal(local,1);assert.equal(puts,1);
+ console.log("Video thumbnails: local original frame, shared JPEG, second-device reuse, and no implicit full video download passed.");
+}
