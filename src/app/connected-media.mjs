@@ -49,9 +49,9 @@ async function resizeVideo(source,mime){
  }catch{return null}finally{try{v.pause();v.removeAttribute("src");v.load()}catch{}if(owned)URL.revokeObjectURL(url)}
 }
 function createConnectedMedia({run,previewRun=run,refreshLimits=null,sendDirect,makeThumbnail=resizeImage,makeVideoThumbnail=resizeVideo,uuid,makeURL=(b,mime)=>URL.createObjectURL(new Blob([b],{type:mime})),revokeURL=u=>URL.revokeObjectURL(u),cacheLimit=24*1024*1024}){
- const known=new Map(),cache=new Map(),urls=new Map(),published=new Set(),thumbnails=new Map(),thumbBytes=new Map(),thumbSynced=new Set(),thumbAttempted=new Set();let epoch=0,cachedBytes=0,max=legacyMax,sharedThumbs=true,nativeOriginals=false,largeUploads=false,directUploads=false,rangeReadLimit=2*1024*1024,largeUrlId=null;
+ const known=new Map(),cache=new Map(),urls=new Map(),published=new Set(),thumbnails=new Map(),thumbBytes=new Map(),thumbSynced=new Set(),thumbAttempted=new Set();let epoch=0,cachedBytes=0,max=legacyMax,sharedThumbs=true,nativeOriginals=false,largeUploads=false,directUploads=false,directView=false,rangeReadLimit=2*1024*1024,largeUrlId=null;
  if(!Number.isSafeInteger(cacheLimit)||cacheLimit<legacyMax)throw Error("INVALID_CACHE_LIMIT");
- function configure(limits){const n=limits?.maxFile??legacyMax;const large=limits?.largeUploads===true;if(!Number.isSafeInteger(n)||n<1||(!large&&(n>hardMax||n>cacheLimit)))throw Error("INVALID_MEDIA_LIMIT");max=n;nativeOriginals=limits?.nativeOriginals===true;largeUploads=large;directUploads=large&&limits?.directUploads===true;rangeReadLimit=large&&[2,8,16,24].map(n=>n*1024*1024).includes(limits?.rangeReadLimit)?limits.rangeReadLimit:2*1024*1024;}
+ function configure(limits){const n=limits?.maxFile??legacyMax;const large=limits?.largeUploads===true;if(!Number.isSafeInteger(n)||n<1||(!large&&(n>hardMax||n>cacheLimit)))throw Error("INVALID_MEDIA_LIMIT");max=n;nativeOriginals=limits?.nativeOriginals===true;largeUploads=large;directUploads=large&&limits?.directUploads===true;directView=limits?.directView===true;rangeReadLimit=large&&[2,8,16,24].map(n=>n*1024*1024).includes(limits?.rangeReadLimit)?limits.rangeReadLimit:2*1024*1024;}
  function dropBytes(id){const b=cache.get(id);if(b)cachedBytes-=b.length;if(urls.has(id))revokeURL(urls.get(id));urls.delete(id);cache.delete(id);if(largeUrlId===id)largeUrlId=null}
  function touch(id){const b=cache.get(id);if(b){cache.delete(id);cache.set(id,b)}return b}
  function dropThumbnail(id){if(thumbnails.has(id))revokeURL(thumbnails.get(id));thumbnails.delete(id);thumbBytes.delete(id);thumbSynced.delete(id);thumbAttempted.delete(id)}
@@ -189,7 +189,12 @@ function createConnectedMedia({run,previewRun=run,refreshLimits=null,sendDirect,
   }
   if(e!==epoch||!known.has(id))return no("CANCELLED");return {ok:true,data:{url:thumbnailUrl(id)||prior}};
  }
+ function canOpenDrive(id){return directView&&published.has(id)}
+ async function openDrive(id){
+  const e=epoch,m=known.get(id);if(!m||!canOpenDrive(id))return no("NOT_IMPLEMENTED");
+  return run(async call=>{const r=await call("media.openDrive",{id});if(!r.ok)return r;if(e!==epoch||!known.has(id))return no("CANCELLED");const v=r.data;if(!v||v.id!==id||v.mime!==m.mime||typeof v.driveId!=="string"||!/^[A-Za-z0-9_-]{1,200}$/.test(v.driveId))return no("INVALID_RESPONSE");const base="https://drive.google.com/file/d/"+v.driveId;return {ok:true,code:"OK",data:{view:base+"/view",preview:base+"/preview"}}})
+ }
  async function info(id){return run(async call=>{const r=await call("media.info",{id});if(r.ok)install([r.data]);return r})}
- return {add,load,info,install,reconcile,get,url,bytes,clear,evict,configure,preview,thumbnailUrl,thumbnailNeedsSync};
+ return {add,load,info,canOpenDrive,openDrive,install,reconcile,get,url,bytes,clear,evict,configure,preview,thumbnailUrl,thumbnailNeedsSync};
 }
 export {createConnectedMedia};
