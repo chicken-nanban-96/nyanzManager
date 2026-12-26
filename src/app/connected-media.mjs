@@ -205,14 +205,14 @@ function createConnectedMedia({run,previewRun=run,refreshLimits=null,sendDirect,
    if(!batchPreview||!published.has(id)||cached||thumbAttempted.has(id))local.push(id);else remote.push(id);
   }
   for(let i=0;i<remote.length;i+=4){
-   const keys=remote.slice(i,i+4),z=await previewRun(call=>call("media.preview.batch",{ids:keys}));
+   const keys=remote.slice(i,i+4);if(!batchPreview){local.push(...keys);continue}const z=await previewRun(call=>call("media.preview.batch",{ids:keys}));
    if(e!==epoch)return new Map(ids.map(id=>[id,no("CANCELLED")]));
-   if(!z.ok){for(const id of keys)out.set(id,z);continue}
+   if(!z.ok){if(["NOT_IMPLEMENTED","OUTCOME_UNKNOWN","PAYLOAD_TOO_LARGE","VALIDATION_ERROR"].includes(z.code)){batchPreview=false;local.push(...keys)}else for(const id of keys)out.set(id,z);continue}
    const items=z.data?.items;
    if(!Array.isArray(items)||items.length!==keys.length||items.some((v,j)=>v?.id!==keys[j])){for(const id of keys)out.set(id,no("INVALID_MEDIA"));continue}
    for(const item of items){
     const id=item.id,m=known.get(id);if(!m){out.set(id,no("CANCELLED"));continue}
-    if(!item.ok){out.set(id,item);continue}
+    if(!item.ok){if(["THUMBNAIL_NOT_FOUND","THUMBNAIL_UNAVAILABLE","NOT_IMPLEMENTED"].includes(item.code)&&m.mime.startsWith("image/")&&m.size<=cacheLimit){local.push(id)}else out.set(id,item);continue}
     if(item.original!==smallImage(m)){out.set(id,no("INVALID_MEDIA"));continue}
     if(item.original){const r=await acceptNative(id,item,e);out.set(id,r.ok?{ok:true,data:{url:url(id)}}:r)}
     else out.set(id,await acceptThumb(id,item,e));
