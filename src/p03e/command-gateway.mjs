@@ -72,7 +72,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
   try{
    const large=!!largeMedia&&["media.large.begin","media.large.chunk","media.large.status","media.large.finish"].includes(r?.action),direct=r?.action==="media.upload"&&binaryTransfer&&staging?.native||large&&r.action==="media.large.chunk";
    if(!exact(r,["apiVersion","requestId","action","auth","payload"])||r.apiVersion!==1||!id(r.requestId)||!plain(r.payload)||!safe(direct?{...r,payload:{...r.payload,base64:""}}:r)||(!direct&&byteSize(JSON.stringify(r))>512*1024))return no("VALIDATION_ERROR");
-   if(!actions.includes(r.action)&&!large&&!(largeMedia&&r.action==="media.readLarge")&&!(journal.mediaLimits?.directView===true&&r.action==="media.openDrive"))return no("NOT_IMPLEMENTED");
+   if(!actions.includes(r.action)&&!large&&!(largeMedia&&r.action==="media.readLarge")&&!(journal.mediaLimits?.directView===true&&r.action==="media.openDrive")&&!(r.action==="media.preview.batch"&&typeof journal.readMediaItemsCurrent==="function"&&binaryTransfer))return no("NOT_IMPLEMENTED");
    if(typeof r.auth!=="string"||!/^[A-Za-z0-9_-]{43}$/.test(r.auth))return no("UNAUTHENTICATED");
    return withRequestLock(()=>{
     const a=auth.dispatch({apiVersion:1,action:"session.me",auth:r.auth,payload:{}});if(!a.ok)return no(a.code||"UNAUTHENTICATED");
@@ -184,10 +184,15 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
     if(r.action==="storage.auditStatus"){
      if(!exact(p,[]))return no("VALIDATION_ERROR");if(typeof backupControl!=="function")return no("NOT_IMPLEMENTED");return backupControl("auditStatus");
     }
-    const mediaLimits={...(journal.mediaLimits?.directView===true?{directView:true}:{}),maxFile:fileLimit,maxCommittedBytes:totalLimit,maxCommittedCount:countLimit,maxStageBytes:stageLimit,...(largeMedia?{largeUploads:true,...(largeMedia.directUploads===true?{directUploads:true}:{}),...(journal.mediaLimits?.rangeReadLimit?{rangeReadLimit:journal.mediaLimits.rangeReadLimit}:{})}:{}),...(binaryTransfer&&staging?.native&&journal.mediaLimits?.nativeOriginals?{nativeOriginals:true}:{})};
+    const mediaLimits={...(typeof journal.readMediaItemsCurrent==="function"&&binaryTransfer?{batchPreview:true}:{}),...(journal.mediaLimits?.directView===true?{directView:true}:{}),maxFile:fileLimit,maxCommittedBytes:totalLimit,maxCommittedCount:countLimit,maxStageBytes:stageLimit,...(largeMedia?{largeUploads:true,...(largeMedia.directUploads===true?{directUploads:true}:{}),...(journal.mediaLimits?.rangeReadLimit?{rangeReadLimit:journal.mediaLimits.rangeReadLimit}:{})}:{}),...(binaryTransfer&&staging?.native&&journal.mediaLimits?.nativeOriginals?{nativeOriginals:true}:{})};
     // A matching committed generation requires no record/history reads.
     if(r.action==="view.load"&&deltaViews&&typeof journal.readGeneration==="function"&&p.includeDrafts===true&&revision(p.knownGeneration)&&(exact(p,["includeDrafts","knownGeneration"])||exact(p,["includeDrafts","knownGeneration","historyMode"])&&p.historyMode==="paged")){
      const g=journal.readGeneration();if(!g.ok)return g;if(g.data===p.knownGeneration)return ok({generation:g.data,actor,notModified:true,mediaLimits,...(p.historyMode==="paged"?{historyMode:"paged"}:{})});
+    }
+    if(r.action==="media.preview.batch"){
+     if(!exact(p,["ids"])||!Array.isArray(p.ids)||p.ids.length<1||p.ids.length>4||new Set(p.ids).size!==p.ids.length||p.ids.some(k=>!id(k)||!k.startsWith("local-")))return no("VALIDATION_ERROR");
+     const z=journal.readMediaItemsCurrent(actor,p.ids);if(!z.ok)return z;const byId=new Map(z.data.media.map(m=>[m.id,m]));
+     return ok({items:p.ids.map(key=>{const m=byId.get(key);if(!m)return {id:key,...no("NOT_FOUND")};const full=m.mime.startsWith("image/")&&m.size<=1024*1024;return {id:key,original:full,...readCommittedMedia(full?"media.readNative":"media.thumbnail.get",{id:key},z.data.generation,m,actor)}})});
     }
     if(deferMedia&&["media.thumbnail.get","media.thumbnail.put","media.info","media.read","media.readNative","media.readLarge","media.openDrive"].includes(r.action)&&typeof journal.readMediaCurrent==="function"){
      if(typeof detectMedia!=="function")return no("NOT_IMPLEMENTED");if(!id(p.id)||!p.id.startsWith("local-"))return no("VALIDATION_ERROR");
