@@ -40,6 +40,7 @@ try{
  const previousConnect="connect-src https://script.google.com https://script.googleusercontent.com;";
  assert.ok(html.includes(previousConnect),"LIVE_CSP_CHANGED");
  html=html.replace(previousConnect,"connect-src https://script.google.com https://script.googleusercontent.com https://www.googleapis.com/upload/drive/v3/files https://upload.googleapis.com/upload/drive/v3/files;");
+ const previousFrame="frame-src blob:;";assert.ok(html.includes(previousFrame),"LIVE_FRAME_CSP_CHANGED");html=html.replace(previousFrame,"frame-src blob: https://drive.google.com;");
  // Remove inherited links so each browser has one unambiguous link per icon format.
  html=html.replace(/<link\b[^>]*\brel=["'](?:apple-touch-icon(?:-precomposed)?|(?:shortcut )?icon)["'][^>]*>/gi,"").replace("</head>",'<link rel="apple-touch-icon" sizes="192x192" href="./apple-touch-icon.png"><link rel="icon" type="image/png" sizes="192x192" href="./favicon.png"><link rel="shortcut icon" href="./favicon.ico"></head>');
  const release=sha(JSON.stringify([...modules,...stable,["index.html",html]].map(([p,b])=>[p,sha(b)]).sort(([a],[b])=>a.localeCompare(b))));
