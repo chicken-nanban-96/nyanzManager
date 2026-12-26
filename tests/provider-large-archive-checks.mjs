@@ -1,0 +1,27 @@
+import assert from "node:assert/strict";
+import {createHash} from "node:crypto";
+import {createDemoData} from "../src/app/data.mjs";
+import {createLogicalArchive} from "../src/p03e/logical-archive.mjs";
+import {createNativeFirestoreJournal} from "../src/p03e/native-firestore-journal.mjs";
+import {detectMedia} from "../src/app/media.mjs";
+import {fakeNativeFirestore} from "./fake-native-firestore.mjs";
+import {createNativeFirestoreTransport} from "../src/p03e/native-firestore-transport.mjs";
+const hash=v=>createHash("sha256").update(v).digest("hex"),byteSize=Buffer.byteLength,now=()=> "2026-12-26T00:00:00Z";let n=0;const uuid=()=>"fixture-"+ ++n;
+const m={id:"local-large-pdf",name:"exam.pdf",mime:"application/pdf",ext:"pdf",size:3*1024**3+17,sha256:"a".repeat(64)},raw={key:"source-file",bytes:m.size,sha256:m.sha256};
+const model=createDemoData({uuid,now,mediaLookup:k=>k===m.id?m:null});
+const note=model.save("note",{title:"large original",scope:{mode:"none",catIds:[]},hospitalId:null,folderId:null,tagIds:[],body:{value:{editorSchemaVersion:1,doc:{type:"doc",content:[{type:"paragraph",content:[{type:"attachment",attrs:{useId:"use-one"}}]}]}},attachments:[{id:"use-one",attachmentId:m.id,placement:"inline",displayMode:"card",previewSize:"medium"}]}},null,"large-note");assert.ok(note.ok,note.code);
+const snapshot=model.snapshot(),head={generation:0},media=[m],inventory={head,snapshotHash:hash(JSON.stringify(snapshot)),mediaHash:hash(JSON.stringify(media)),entries:[{kind:"original",meta:m,ref:raw}]};
+const sourceJournal={readPortableCurrent:()=>({ok:true,data:{snapshot,media,generation:0,inventory}})};
+let sourceChecks=0,copies=0,restoreCopies=0;const sourcePort={withLock:fn=>fn(),verifyOriginal:(r,v)=>{sourceChecks++;return r.key===raw.key&&v.sha256===m.sha256},getOriginal(){throw Error("WHOLE_FILE_READ")}};
+const texts=new Map(),files=new Map(),archive={readText:k=>texts.get(k)??null,putText:(k,v)=>texts.set(k,v),readBinary(){throw Error("WHOLE_FILE_READ")},putBinary(){throw Error("WHOLE_FILE_WRITE")},inspectOriginal:(k,v)=>{const r=files.get(k);if(!r)return null;assert.equal(r.sha256,v.sha256);assert.equal(r.bytes,v.size);return r},copyOriginal:(k,r,v)=>{assert.equal(r.key,raw.key);copies++;const a={...r,key:"archive-file"};files.set(k,a);return a},readOriginalRange(){throw Error("NOT_REQUIRED")}};
+const a=createLogicalArchive({archive,sourceId:"source",archiveId:"archive",hash,hashBytes:hash,byteSize,now});
+let z=a.captureStep({run:"one",sourceJournal,sourcePort});assert.ok(z.ok,z.code);assert.equal(z.data.complete,true);assert.equal(copies,1);assert.equal(sourceChecks,1);assert.ok(a.verifyStep("one",0,1).ok);assert.ok(a.verifyReady("one").ok);
+z=a.captureStep({run:"two",sourceJournal,sourcePort});assert.ok(z.ok,z.code);assert.equal(copies,1);assert.equal(sourceChecks,1);
+const f=fakeNativeFirestore(),store=createNativeFirestoreTransport({project:"nyanz-fs-fixture",namespace:"native_123456789abc",request:f.request,byteSize});
+const dest=new Map(),backend={withLock:fn=>fn(),putOriginal(){throw Error("WHOLE_FILE_WRITE")},getOriginal(){throw Error("WHOLE_FILE_READ")},verifyOriginal:(r,v)=>dest.has(r.key)&&r.bytes===v.size&&r.sha256===v.sha256};
+const j=createNativeFirestoreJournal({store,backend,mode:"SYNTHETIC_ONLY",hash,hashBytes:hash,byteSize,detectMedia,maxCommittedBytes:Number.MAX_SAFE_INTEGER,maxOriginalBytes:Number.MAX_SAFE_INTEGER,maxCommittedCount:10000});
+const restore=()=>a.restoreStep({run:"one",destinationId:"restore",destinationJournal:j,emptyDestination:()=>store.query().length===0,restoreOriginal:(r,v)=>{assert.equal(r.key,"archive-file");restoreCopies++;const x={key:"restored-file",bytes:v.size,sha256:v.sha256};dest.set(x.key,x);return x}});
+for(let i=0;i<30;i++){z=restore();assert.ok(z.ok,z.code);if(z.data.complete)break}
+assert.ok(z.data.complete);assert.equal(restoreCopies,1);assert.deepEqual(j.readCurrent({metadataOnly:true}).data.media,[m]);assert.deepEqual(j.readCurrent({metadataOnly:true}).data.snapshot,snapshot);
+files.set("original-"+m.sha256+".pdf",{key:"archive-file",bytes:m.size,sha256:"b".repeat(64)});assert.equal(a.verifyStep("one",0,1).ok,false);
+console.log("Provider archive: >3 GiB logical original, zero whole-file I/O, reuse, native isolated restore, checksum mismatch rejected.");

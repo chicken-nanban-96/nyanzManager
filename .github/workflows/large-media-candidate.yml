@@ -24,3 +24,5 @@ jobs:
       - run: node scripts/build-native-live-gas.mjs --check
       - run: node tests/native-firestore-checks.mjs
       - run: node tests/connected-large-media-checks.mjs
+      - run: node tests/provider-large-archive-checks.mjs
+      - run: node tests/firestore-logical-archive-checks.mjs
