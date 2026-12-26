@@ -27,10 +27,10 @@ async function resizeImage(bytes,mime){
   return null
  }catch{return null}finally{image?.close?.();if(url)URL.revokeObjectURL(url)}
 }
-function createConnectedMedia({run,previewRun=run,refreshLimits=null,makeThumbnail=resizeImage,uuid,makeURL=(b,mime)=>URL.createObjectURL(new Blob([b],{type:mime})),revokeURL=u=>URL.revokeObjectURL(u),cacheLimit=24*1024*1024}){
- const known=new Map(),cache=new Map(),urls=new Map(),published=new Set(),thumbnails=new Map(),thumbBytes=new Map(),thumbSynced=new Set(),thumbAttempted=new Set();let epoch=0,cachedBytes=0,max=legacyMax,sharedThumbs=true,nativeOriginals=false,largeUploads=false,largeUrlId=null;
+function createConnectedMedia({run,previewRun=run,refreshLimits=null,sendDirect,makeThumbnail=resizeImage,uuid,makeURL=(b,mime)=>URL.createObjectURL(new Blob([b],{type:mime})),revokeURL=u=>URL.revokeObjectURL(u),cacheLimit=24*1024*1024}){
+ const known=new Map(),cache=new Map(),urls=new Map(),published=new Set(),thumbnails=new Map(),thumbBytes=new Map(),thumbSynced=new Set(),thumbAttempted=new Set();let epoch=0,cachedBytes=0,max=legacyMax,sharedThumbs=true,nativeOriginals=false,largeUploads=false,directUploads=false,largeUrlId=null;
  if(!Number.isSafeInteger(cacheLimit)||cacheLimit<legacyMax)throw Error("INVALID_CACHE_LIMIT");
- function configure(limits){const n=limits?.maxFile??legacyMax;const large=limits?.largeUploads===true;if(!Number.isSafeInteger(n)||n<1||(!large&&(n>hardMax||n>cacheLimit)))throw Error("INVALID_MEDIA_LIMIT");max=n;nativeOriginals=limits?.nativeOriginals===true;largeUploads=large;}
+ function configure(limits){const n=limits?.maxFile??legacyMax;const large=limits?.largeUploads===true;if(!Number.isSafeInteger(n)||n<1||(!large&&(n>hardMax||n>cacheLimit)))throw Error("INVALID_MEDIA_LIMIT");max=n;nativeOriginals=limits?.nativeOriginals===true;largeUploads=large;directUploads=large&&limits?.directUploads===true;}
  function dropBytes(id){const b=cache.get(id);if(b)cachedBytes-=b.length;if(urls.has(id))revokeURL(urls.get(id));urls.delete(id);cache.delete(id);if(largeUrlId===id)largeUrlId=null}
  function touch(id){const b=cache.get(id);if(b){cache.delete(id);cache.set(id,b)}return b}
  function dropThumbnail(id){if(thumbnails.has(id))revokeURL(thumbnails.get(id));thumbnails.delete(id);thumbBytes.delete(id);thumbSynced.delete(id);thumbAttempted.delete(id)}
@@ -57,14 +57,15 @@ function createConnectedMedia({run,previewRun=run,refreshLimits=null,makeThumbna
    try{configure(z.data)}catch{return no("INVALID_MEDIA_LIMIT")}
   }
   if(file.size>max||file.size>hardMax&&!largeUploads)return {ok:false,code:"FILE_SIZE",detail:{fileBytes:file.size,maxFile:max,largeUploads}};
-  if(largeUploads&&file.size>Math.min(hardMax,cacheLimit)){
+  const direct=directUploads&&stableUploadId===null;
+  if(direct||largeUploads&&file.size>Math.min(hardMax,cacheLimit)){
    if(stableUploadId!==null&&!/^imp-[a-f0-9]{64}$/.test(stableUploadId))return no("INVALID_ID");
    let t;try{t=await largeType(file)}catch{return no("READ_FAILED")}
    if(e!==epoch)return no("CANCELLED");
    if(!t||imageOnly&&!t.mime.startsWith("image/")||file.type&&file.type!=="application/octet-stream"&&file.type!==t.mime&&!(t.mime==="image/heic"&&file.type==="image/heif")&&!(t.mime==="audio/mp4"&&file.type==="audio/x-m4a"))return no("MEDIA_TYPE");
    const name=String(file.name||"file."+t.ext).replace(/[\x00-\x1f\x7f\\/]/g,"_").slice(0,180)||"file."+t.ext,uploadId=stableUploadId??uuid();
-   const z=await run(call=>uploadLargeMedia(file,{call,uploadId,name,mime:t.mime,progress,cancelled:()=>e!==epoch}));
-   if(e!==epoch)return no("CANCELLED");if(z.ok){rememberLarge(z.data,file);if(t.mime.startsWith("image/")&&file instanceof Blob)await makeLocalThumb(z.data.id,file,t.mime,e)}return z
+   const z=await run(call=>uploadLargeMedia(file,{call,uploadId,name,mime:t.mime,progress,cancelled:()=>e!==epoch,direct,...(sendDirect?{sendDirect}:{})}));
+   if(e!==epoch)return no("CANCELLED");if(z.ok){if(file.size<=Math.min(hardMax,cacheLimit)){let bytes;try{bytes=new Uint8Array(await file.arrayBuffer())}catch{}if(e!==epoch)return no("CANCELLED");if(bytes?.length===file.size)remember(z.data,bytes);else rememberLarge(z.data,file)}else rememberLarge(z.data,file);if(t.mime.startsWith("image/")&&file instanceof Blob)await makeLocalThumb(z.data.id,file,t.mime,e)}return z
   }
   let b;try{b=new Uint8Array(await file.arrayBuffer())}catch{return no("READ_FAILED")}
   if(e!==epoch)return no("CANCELLED");
