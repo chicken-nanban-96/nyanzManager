@@ -1,5 +1,5 @@
 // Dedicated synthetic-only Drive port. No browser entry point. Never use an existing data root.
-function createDrivePort({properties,drive,lock,uuid,byteSize,ownerEmail,rootId,mode,keyPrefix="P03E_",expectedRootName="NyanzManager-P03e-SYNTHETIC",filePrefix="p03e-",fastGuard=false,reuseCreatedMeta=false,nativeOriginals=false,lazyDriveRoot=false,reuseVerifiedOriginalMeta=false}){
+function createDrivePort({properties,drive,lock,uuid,byteSize,ownerEmail,rootId,mode,keyPrefix="P03E_",expectedRootName="NyanzManager-P03e-SYNTHETIC",filePrefix="p03e-",fastGuard=false,reuseCreatedMeta=false,nativeOriginals=false,lazyDriveRoot=false,reuseVerifiedOriginalMeta=false,allowOriginalReaders=null}){
  if(!/^[A-Z][A-Z0-9_]{2,50}_$/.test(keyPrefix)||!/^NyanzManager-[A-Za-z0-9-]+-SYNTHETIC$/.test(expectedRootName)||!/^p[a-z0-9-]+-$/.test(filePrefix))throw Error("INVALID_CONFIG");
  const KEY=Object.fromEntries(Object.entries({enable:"ENABLE",root:"ROOT_ID",head:"HEAD",auth:"AUTH",initialized:"INITIALIZED",stage:"STAGE_HEAD",stageInitialized:"STAGE_INITIALIZED"}).map(([k,v])=>[k,keyPrefix+v]));
  const validId=x=>typeof x==="string"&&/^[A-Za-z0-9_-]{1,100}$/.test(x);
@@ -48,7 +48,7 @@ function createDrivePort({properties,drive,lock,uuid,byteSize,ownerEmail,rootId,
  // Raw originals are immutable private Drive files; JSON contains references only.
  function validNamedOriginal(name,ext){return typeof name==="string"&&name.length<=180&&!/[\x00-\x1f\x7f\\/:*?"<>|]/.test(name)&&/__[a-f0-9]{12}\.[a-z0-9]{1,8}$/.test(name)&&name.endsWith("."+ext)}
  function originalFile(f,key,m){
-  if(!privateOwned(f)||f.trashed||f.id!==key||!Array.isArray(f.parents)||f.parents.length!==1||f.parents[0]!==root.id||f.mimeType!==m.mime||f.bytes!==m.size||typeof f.name!=="string"||!f.name.endsWith("."+m.ext)||!(f.name.startsWith(filePrefix+"raw-")&&validId(f.name.slice((filePrefix+"raw-").length,-m.ext.length-1))||validNamedOriginal(f.name,m.ext)))throw Error("INTEGRITY_ERROR");
+  if(!(privateOwned(f)||typeof allowOriginalReaders==="function"&&allowOriginalReaders(f))||f.trashed||f.id!==key||!Array.isArray(f.parents)||f.parents.length!==1||f.parents[0]!==root.id||f.mimeType!==m.mime||f.bytes!==m.size||typeof f.name!=="string"||!f.name.endsWith("."+m.ext)||!(f.name.startsWith(filePrefix+"raw-")&&validId(f.name.slice((filePrefix+"raw-").length,-m.ext.length-1))||validNamedOriginal(f.name,m.ext)))throw Error("INTEGRITY_ERROR");
   return f
  }
  function verifiedOriginalFile(ref,m){const f=originalFile(createdMeta.get(ref.key)||drive.file(ref.key),ref.key,m);if(reuseVerifiedOriginalMeta)createdMeta.set(ref.key,f);return f}
