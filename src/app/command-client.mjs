@@ -15,7 +15,7 @@ function createCommandClient({send,getToken,requestId,byteSize}){
   // Even a timeout or malformed response may occur after a committed write.
   try{
    const raw=await send(body);
-   if(typeof raw!=="string"||byteSize(raw)>(action==="media.readNative"?34:16)*1024*1024)return no("OUTCOME_UNKNOWN");
+   if(typeof raw!=="string"||byteSize(raw)>(["media.readNative","media.readLarge"].includes(action)?34:16)*1024*1024)return no("OUTCOME_UNKNOWN");
    const r=JSON.parse(raw);
    if(!plain(r)||r.apiVersion!==1||r.requestId!==rid||typeof r.ok!=="boolean"||typeof r.code!=="string"||r.ok&&r.code!=="OK")return no("OUTCOME_UNKNOWN");
    return {ok:r.ok,code:r.code,...(Object.hasOwn(r,"data")?{data:r.data}:{}),...(options.includeView===true&&Object.hasOwn(r,"view")?{view:r.view}:{}),...(Number.isSafeInteger(options.deltaBase)&&Object.hasOwn(r,"viewDelta")?{viewDelta:r.viewDelta}:{}),...(options.includeView===true&&typeof r.viewCode==="string"?{viewCode:r.viewCode}:{})};
