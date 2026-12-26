@@ -49,9 +49,9 @@ async function resizeVideo(source,mime){
  }catch{return null}finally{try{v.pause();v.removeAttribute("src");v.load()}catch{}if(owned)URL.revokeObjectURL(url)}
 }
 function createConnectedMedia({run,previewRun=run,refreshLimits=null,sendDirect,makeThumbnail=resizeImage,makeVideoThumbnail=resizeVideo,uuid,makeURL=(b,mime)=>URL.createObjectURL(new Blob([b],{type:mime})),revokeURL=u=>URL.revokeObjectURL(u),cacheLimit=24*1024*1024}){
- const known=new Map(),cache=new Map(),urls=new Map(),published=new Set(),thumbnails=new Map(),thumbBytes=new Map(),thumbSynced=new Set(),thumbAttempted=new Set();let epoch=0,cachedBytes=0,max=legacyMax,sharedThumbs=true,nativeOriginals=false,largeUploads=false,directUploads=false,largeUrlId=null;
+ const known=new Map(),cache=new Map(),urls=new Map(),published=new Set(),thumbnails=new Map(),thumbBytes=new Map(),thumbSynced=new Set(),thumbAttempted=new Set();let epoch=0,cachedBytes=0,max=legacyMax,sharedThumbs=true,nativeOriginals=false,largeUploads=false,directUploads=false,rangeReadLimit=2*1024*1024,largeUrlId=null;
  if(!Number.isSafeInteger(cacheLimit)||cacheLimit<legacyMax)throw Error("INVALID_CACHE_LIMIT");
- function configure(limits){const n=limits?.maxFile??legacyMax;const large=limits?.largeUploads===true;if(!Number.isSafeInteger(n)||n<1||(!large&&(n>hardMax||n>cacheLimit)))throw Error("INVALID_MEDIA_LIMIT");max=n;nativeOriginals=limits?.nativeOriginals===true;largeUploads=large;directUploads=large&&limits?.directUploads===true;}
+ function configure(limits){const n=limits?.maxFile??legacyMax;const large=limits?.largeUploads===true;if(!Number.isSafeInteger(n)||n<1||(!large&&(n>hardMax||n>cacheLimit)))throw Error("INVALID_MEDIA_LIMIT");max=n;nativeOriginals=limits?.nativeOriginals===true;largeUploads=large;directUploads=large&&limits?.directUploads===true;rangeReadLimit=large&&[2,8,16,24].map(n=>n*1024*1024).includes(limits?.rangeReadLimit)?limits.rangeReadLimit:2*1024*1024;}
  function dropBytes(id){const b=cache.get(id);if(b)cachedBytes-=b.length;if(urls.has(id))revokeURL(urls.get(id));urls.delete(id);cache.delete(id);if(largeUrlId===id)largeUrlId=null}
  function touch(id){const b=cache.get(id);if(b){cache.delete(id);cache.set(id,b)}return b}
  function dropThumbnail(id){if(thumbnails.has(id))revokeURL(thumbnails.get(id));thumbnails.delete(id);thumbBytes.delete(id);thumbSynced.delete(id);thumbAttempted.delete(id)}
@@ -112,15 +112,16 @@ function createConnectedMedia({run,previewRun=run,refreshLimits=null,sendDirect,
   const existing=bytes(knownId);if(e!==epoch||!existing||existing.length!==b.length||old.data.name!==name||old.data.mime!==t.mime||existing.some((v,i)=>v!==b[i]))return no("OPERATION_MISMATCH");
   return old;
  }
- async function load(id,runner=run){
+ async function load(id,runner=run,progress=()=>{}){
   const e=epoch;
   return runner(async call=>{
    const k=known.get(id);
    if(largeUploads&&k?.size>Math.min(hardMax,cacheLimit)){
-    const hash=createIncrementalSHA256(),parts=[];let meta=null;
-    for(let offset=0;offset<k.size;){const length=Math.min(2*1024*1024,k.size-offset),z=await call("media.readLarge",{id,offset,length});if(!z.ok){if(["NOT_FOUND","FORBIDDEN"].includes(z.code))evict(id);return z}const {base64,offset:at,eof,...m}=z.data||{};
+    const hash=createIncrementalSHA256(),parts=[];let meta=null,limit=rangeReadLimit;
+    progress({n:0,total:k.size});
+    for(let offset=0;offset<k.size;){if(e!==epoch)return no("CANCELLED");const length=Math.min(limit,k.size-offset),z=await call("media.readLarge",{id,offset,length});if(!z.ok){if(["NOT_FOUND","FORBIDDEN"].includes(z.code))evict(id);if(["OUTCOME_UNKNOWN","TRANSFER_OUTCOME_UNKNOWN","PAYLOAD_TOO_LARGE","VALIDATION_ERROR","MAINTENANCE"].includes(z.code)&&length>2*1024*1024){limit=length>8*1024*1024?8*1024*1024:2*1024*1024;continue}return z}const {base64,offset:at,eof,...m}=z.data||{};
      if(m.id!==id||m.size!==k.size||m.mime!==k.mime||m.ext!==k.ext||m.name!==k.name||at!==offset||eof!==(offset+length===k.size)||typeof base64!=="string"||base64.length!==4*Math.ceil(length/3)||!/^[a-f0-9]{64}$/.test(m.sha256)||meta&&m.sha256!==meta.sha256)return no("INVALID_MEDIA");
-     let bytes;try{bytes=fromBase64(base64)}catch{return no("INVALID_MEDIA")}if(bytes.length!==length)return no("INVALID_MEDIA");if(e!==epoch)return no("CANCELLED");hash.update(bytes);parts.push(new Blob([bytes]));meta=m;offset+=length;
+     let bytes;try{bytes=fromBase64(base64)}catch{return no("INVALID_MEDIA")}if(bytes.length!==length)return no("INVALID_MEDIA");if(e!==epoch)return no("CANCELLED");hash.update(bytes);parts.push(new Blob([bytes]));meta=m;offset+=length;progress({n:offset,total:k.size});
     }
     if(!meta||hash.digest()!==meta.sha256||k.sha256&&k.sha256!==meta.sha256)return no("INTEGRITY_ERROR");
     const blob=new Blob(parts,{type:meta.mime});parts.length=0;rememberLarge(meta,blob);published.add(id);return {ok:true,code:"OK",data:meta}
