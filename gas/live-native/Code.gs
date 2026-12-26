@@ -1149,7 +1149,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
     if(r.action==="storage.auditStatus"){
      if(!exact(p,[]))return no("VALIDATION_ERROR");if(typeof backupControl!=="function")return no("NOT_IMPLEMENTED");return backupControl("auditStatus");
     }
-    const mediaLimits={maxFile:fileLimit,maxCommittedBytes:totalLimit,maxCommittedCount:countLimit,maxStageBytes:stageLimit,...(largeMedia?{largeUploads:true}:{}),...(binaryTransfer&&staging?.native&&journal.mediaLimits?.nativeOriginals?{nativeOriginals:true}:{})};
+    const mediaLimits={maxFile:fileLimit,maxCommittedBytes:totalLimit,maxCommittedCount:countLimit,maxStageBytes:stageLimit,...(largeMedia?{largeUploads:true,...(largeMedia.directUploads===true?{directUploads:true}:{})}:{}),...(binaryTransfer&&staging?.native&&journal.mediaLimits?.nativeOriginals?{nativeOriginals:true}:{})};
     // A matching committed generation requires no record/history reads.
     if(r.action==="view.load"&&deltaViews&&typeof journal.readGeneration==="function"&&p.includeDrafts===true&&revision(p.knownGeneration)&&(exact(p,["includeDrafts","knownGeneration"])||exact(p,["includeDrafts","knownGeneration","historyMode"])&&p.historyMode==="paged")){
      const g=journal.readGeneration();if(!g.ok)return g;if(g.data===p.knownGeneration)return ok({generation:g.data,actor,notModified:true,mediaLimits,...(p.historyMode==="paged"?{historyMode:"paged"}:{})});
@@ -5094,7 +5094,7 @@ function createDriveResumable({request}){
  function check(r,m){const x=json(r);assert(x.id===m.fileId&&x.name===m.name&&x.mimeType===m.mime&&String(x.size)===String(m.size)&&x.sha256Checksum===m.sha256&&x.trashed===false&&Array.isArray(x.parents)&&x.parents.length===1&&x.parents[0]===m.rootId,"ORIGINAL_INTEGRITY");return {key:x.id,bytes:m.size,sha256:m.sha256}}
  function result(r,m){if(r.status===200||r.status===201)return {complete:true,offset:m.size,raw:check(r,m)};if(r.status===308){const h=header(r,"range");let offset=0;if(h!==null){const z=/^bytes=0-([0-9]+)$/.exec(String(h));assert(z,"TRANSFER_OUTCOME_UNKNOWN");offset=Number(z[1])+1}assert(Number.isSafeInteger(offset)&&offset>=0&&offset<m.size,"TRANSFER_OUTCOME_UNKNOWN");return {complete:false,offset}}if(r.status===404||r.status===410)fail("UPLOAD_SESSION_EXPIRED");if(r.status===429||r.status>=500)fail("TRANSFER_OUTCOME_UNKNOWN");fail("DRIVE_TRANSFER_FAILED")}
  function reserve(){const r=call({method:"get",url:"https://www.googleapis.com/drive/v3/files/generateIds?count=1&space=drive",headers:{}});assert(r.status===200,"DRIVE_TRANSFER_FAILED");const x=json(r);assert(Array.isArray(x.ids)&&x.ids.length===1&&id(x.ids[0]),"TRANSFER_OUTCOME_UNKNOWN");return x.ids[0]}
- function start(m){spec(m);const r=call({method:"post",url:"https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields="+encodeURIComponent(fields),headers:{"Content-Type":"application/json","X-Upload-Content-Type":m.mime,"X-Upload-Content-Length":String(m.size)},text:JSON.stringify({id:m.fileId,name:m.name,mimeType:m.mime,parents:[m.rootId]})});assert(r.status===200,"DRIVE_TRANSFER_FAILED");return session(header(r,"location"))}
+ function start(m,origin=null){spec(m);assert(origin===null||typeof origin==="string"&&/^https:\/\/[A-Za-z0-9.-]+$/.test(origin));const r=call({method:"post",url:"https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields="+encodeURIComponent(fields),headers:{"Content-Type":"application/json","X-Upload-Content-Type":m.mime,"X-Upload-Content-Length":String(m.size),...(origin?{Origin:origin}:{})},text:JSON.stringify({id:m.fileId,name:m.name,mimeType:m.mime,parents:[m.rootId]})});assert(r.status===200,"DRIVE_TRANSFER_FAILED");return session(header(r,"location"))}
  function status(m,u){spec(m);return result(call({method:"put",url:session(u),headers:{"Content-Range":"bytes */"+m.size},bytes:new Uint8Array(0)}),m)}
  function chunk(m,u,offset,bytes){spec(m);assert(Number.isSafeInteger(offset)&&offset>=0&&offset<m.size&&bytes instanceof Uint8Array&&bytes.length>0&&bytes.length<=maxChunk&&bytes.length<=m.size-offset&&(offset+bytes.length===m.size||bytes.length%unit===0));const z=result(call({method:"put",url:session(u),headers:{"Content-Type":m.mime,"Content-Range":"bytes "+offset+"-"+(offset+bytes.length-1)+"/"+m.size},bytes}),m);assert(z.offset<=offset+bytes.length,"TRANSFER_OUTCOME_UNKNOWN");return z}
  function completed(m){spec(m);const r=call({method:"get",url:"https://www.googleapis.com/drive/v3/files/"+m.fileId+"?fields="+encodeURIComponent(fields),headers:{}});if(r.status===404)return null;assert(r.status===200,"DRIVE_TRANSFER_FAILED");return check(r,m)}
@@ -5120,16 +5120,18 @@ const nyanzLargeController_=(()=>{
 
 // Authenticated large-upload workflow, independent of UI and GAS adapter.
 // The caller must hold the existing authenticated request lock, pass the actor
-// from session.me, and validate the private Drive root. No session URL leaves
-// this module. Durable Firestore CAS state makes retry after response loss safe.
+// from session.me and validate the private Drive root. Only a direct upload's
+// actor receives its single-file resumable URI; never expose an OAuth token.
+// Durable Firestore CAS state makes retry after response loss safe.
 const ok=data=>({ok:true,code:"OK",data}),no=code=>({ok:false,code});
 const fail=code=>{throw Error(code)},assert=(x,code="VALIDATION_ERROR")=>{if(!x)fail(code)};
 const id=x=>typeof x==="string"&&/^[A-Za-z0-9_-]{1,70}$/.test(x);
 const sha=x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x),same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const types={"image/png":"png","image/jpeg":"jpg","image/gif":"gif","image/heic":"heic","image/heif":"heif","image/avif":"avif","application/pdf":"pdf","video/mp4":"mp4","video/quicktime":"mov","audio/mp4":"m4a"};
 const chunkBytes=2*1024*1024,actors=["fixture-admin","fixture-member"];
-function createLargeMediaController({store,transfer,rootId,now=()=>Date.now(),checkPrivate,verifyType,adopt,committed,decode}){
+function createLargeMediaController({store,transfer,rootId,now=()=>Date.now(),checkPrivate,verifyType,adopt,committed,decode,directOrigin=null}){
  assert(store&&transfer&&typeof rootId==="string"&&[store.get,store.commit,checkPrivate,verifyType,adopt,committed,decode].every(x=>typeof x==="function"),"INVALID_CONFIG");
+ const directUploads=typeof directOrigin==="string"&&/^https:\/\/[A-Za-z0-9.-]+$/.test(directOrigin);
  const exact=(x,ks)=>x&&typeof x==="object"&&!Array.isArray(x)&&Object.keys(x).length===ks.length&&ks.every(k=>Object.hasOwn(x,k));
  const key=(actor,uploadId)=>"large-"+actor+"-"+uploadId;
  const mediaId=(actor,uploadId)=>"local-"+actor+"-"+uploadId;
@@ -5142,7 +5144,7 @@ function createLargeMediaController({store,transfer,rootId,now=()=>Date.now(),ch
   // Reserved ID was committed before contacting Drive. A lost initiation
   // response can create an orphan session, but never a second file ID.
   const existing=transfer.completed(v.spec);if(existing)return saveStatus(d,{offset:v.size,complete:true,raw:existing});
-  return write(d,{...v,session:transfer.start(v.spec),touched:now()});
+  return write(d,{...v,session:transfer.start(v.spec,v.direct===true?directOrigin:null),touched:now()});
  }
  function current(d){
   let v=d.value;if(v.raw)return d;
@@ -5150,11 +5152,11 @@ function createLargeMediaController({store,transfer,rootId,now=()=>Date.now(),ch
   let z;try{z=transfer.status(v.spec,v.session)}catch(e){if(e.message!=="UPLOAD_SESSION_EXPIRED")throw e;const existing=transfer.completed(v.spec);if(existing)return saveStatus(d,{offset:v.size,complete:true,raw:existing});d=write(d,{...v,session:null,offset:0,touched:now()});return ensureSession(d)}
   return z.offset===v.offset&&!z.complete?d:saveStatus(d,z)
  }
- function view(d){const v=d.value;return {id:v.mediaId,offset:v.offset,size:v.size,chunkBytes,complete:!!v.raw,attached:v.adopted===true}}
+ function view(d){const v=d.value;return {id:v.mediaId,offset:v.offset,size:v.size,chunkBytes,complete:!!v.raw,attached:v.adopted===true,...(directUploads&&v.direct===true&&!v.raw&&v.session?{sessionUrl:v.session}:{})}}
  function begin(actor,p){
-  assert(exact(p,["uploadId","name","mime","size","sha256"])&&id(p.uploadId)&&Object.hasOwn(types,p.mime)&&typeof p.name==="string"&&p.name.length>0&&p.name.length<=180&&!/[\x00-\x1f\x7f\\/:*?"<>|]/.test(p.name)&&Number.isSafeInteger(p.size)&&p.size>0&&sha(p.sha256));
+  assert((exact(p,["uploadId","name","mime","size","sha256"])||directUploads&&exact(p,["uploadId","name","mime","size","sha256","direct"])&&p.direct===true)&&id(p.uploadId)&&Object.hasOwn(types,p.mime)&&typeof p.name==="string"&&p.name.length>0&&p.name.length<=180&&!/[\x00-\x1f\x7f\\/:*?"<>|]/.test(p.name)&&Number.isSafeInteger(p.size)&&p.size>0&&sha(p.sha256));
   const mid=mediaId(actor,p.uploadId);if(committed(mid))return no("ALREADY_COMMITTED");
-  let d=get(actor,p.uploadId);if(d){const v=d.value;assert(v.name===p.name&&v.mime===p.mime&&v.size===p.size&&v.sha256===p.sha256,"OPERATION_MISMATCH");return ok(view(current(d)))}
+  let d=get(actor,p.uploadId);if(d){const v=d.value;assert(v.name===p.name&&v.mime===p.mime&&v.size===p.size&&v.sha256===p.sha256&&(v.direct===true)===(p.direct===true),"OPERATION_MISMATCH");return ok(view(current(d)))}
   const fileId=transfer.reserve(),spec={fileId,rootId,name:"p03l-raw-"+fileId+"."+types[p.mime],mime:p.mime,size:p.size,sha256:p.sha256};
   d=write({id:key(actor,p.uploadId),version:null},{kind:"largeUpload",actor,mediaId:mid,...p,spec,session:null,offset:0,raw:null,adopted:false,touched:now()});
   return ok(view(ensureSession(d)))
@@ -5168,6 +5170,7 @@ function createLargeMediaController({store,transfer,rootId,now=()=>Date.now(),ch
    if(committed(v.mediaId))return no("ALREADY_COMMITTED");
    if(action==="media.large.status")return ok(view(current(d)));
    if(isChunk){
+    if(v.direct===true)return no("DIRECT_UPLOAD_REQUIRED");
     assert(Number.isSafeInteger(p.offset)&&p.offset>=0&&p.offset<v.size&&typeof p.base64==="string"&&p.base64.length<=4*Math.ceil(chunkBytes/3)&&/^[A-Za-z0-9+/]*={0,2}$/.test(p.base64));const bytes=decode(p.base64);
     assert(bytes instanceof Uint8Array&&bytes.length===Math.min(chunkBytes,v.size-p.offset));
     // Confirm provider state on unexpected offsets only. No polling or
@@ -5189,7 +5192,7 @@ function createLargeMediaController({store,transfer,rootId,now=()=>Date.now(),ch
    return no("NOT_IMPLEMENTED")
   }catch(e){const code=e?.message;return no(typeof code==="string"&&/^[A-Z_]{3,60}$/.test(code)?code:"MAINTENANCE")}
  }
- return {handle,chunkBytes}
+ return {handle,chunkBytes,directUploads}
 }
 return {createLargeMediaController};
 
@@ -5260,7 +5263,7 @@ function nfLargeFactory_(d,store,port){
   const checkPrivate=(root,raw,m)=>{const r=d.drive.folder(root);nfAssert_(root===rootId&&r.id===rootId&&r.name==="NyanzManager-P03l-LIVE"&&livePrivate_(r,d.ownerEmail),"UNSAFE_ROOT");if(raw)nfAssert_(port.verifyOriginal(raw,m)===true,"ORIGINAL_INTEGRITY")};
   const verifyType=(raw,m)=>{const end=Math.min(raw.bytes,256*1024),a=transfer.range(raw,0,end).bytes,b=end<raw.bytes?transfer.range(raw,Math.max(end,raw.bytes-2),Math.min(2,raw.bytes-end)).bytes:new Uint8Array(0),head=new Uint8Array(a.length+b.length);head.set(a);head.set(b,a.length);const t=p03gDetectMedia_(head);return t?.mime===m.mime&&t.ext===m.ext};
   const committed=key=>store.get("m-"+key)!==null;
-  return nyanzLargeController_.createLargeMediaController({store,transfer,rootId,now:d.nowMs,checkPrivate,verifyType,committed,decode:d.binaryTransfer.decode,adopt:m=>{
+  return nyanzLargeController_.createLargeMediaController({store,transfer,rootId,now:d.nowMs,checkPrivate,verifyType,committed,decode:d.binaryTransfer.decode,directOrigin:"https://chicken-nanban-96.github.io",adopt:m=>{
    const staged=staging.open();for(const [key,x] of staged.pending)if(key!==m.id&&(d.nowMs()-x.touched>3600000||committed(key)))staged.pending.delete(key);
    nfAssert_(staged.pending.has(m.id)||staged.pending.size<100,"MEDIA_LIMIT");staged.adoptVerified(m);staged.save()
   }})
