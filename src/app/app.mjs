@@ -529,6 +529,7 @@ function localFileInput(line=false){return attachmentPicker({line})}
 let mediaLoading=0;
 function attachmentFailure(result){
  const code=result?.code||"UPLOAD_FAILED",d=result?.detail;
+ if(code==="DIRECT_UPLOAD_FAILED"||code==="DIRECT_UPLOAD_UNAVAILABLE")return "Driveへの直接転送に失敗しました。添付を再選択してください。";
  if(code==="FILE_SIZE"&&Number.isSafeInteger(d?.fileBytes)&&Number.isSafeInteger(d?.maxFile))return code+"：選択 "+(d.fileBytes/1000000).toFixed(2)+" MB／サーバー上限 "+(d.maxFile/1000000).toFixed(2)+" MB"+(d.largeUploads===false?"（大容量機能が未反映）":"");
  if(code==="EMPTY_FILE")return code+"：端末から受け取ったファイルが0バイトです";
  if(code==="FILE_READ_UNSUPPORTED")return code+"：端末から原本を読み取れません";
