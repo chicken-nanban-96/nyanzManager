@@ -79,6 +79,8 @@ import {packetFromRows,editableDoc} from "./rich.mjs";
  const b=fresh();b.configure({nativeOriginals:true});b.install([small]);assert.ok((await b.preview(small.id)).ok);assert.equal(reads,1);assert.equal(puts,0);assert.equal(b.thumbnailNeedsSync(small.id),false);
  const c=fresh();c.configure({nativeOriginals:true});assert.ok((await c.add(new Blob([big],{type:"image/jpeg"}))).ok);c.install([meta]);assert.ok(c.thumbnailNeedsSync(meta.id));assert.ok((await c.preview(meta.id)).ok);assert.equal(puts,1);assert.equal(uploads,1);
  const d=fresh();d.configure({nativeOriginals:true});d.install([meta]);assert.ok((await d.preview(meta.id)).ok);assert.equal(reads,1);assert.equal(puts,1);
+ const retryCalls=[];const recovery=createConnectedMedia({uuid:()=>"x",makeURL:()=>"blob:recovered",revokeURL:()=>{},run:fn=>fn(async(action,p)=>{retryCalls.push(action);if(action==="media.preview.batch")return {ok:false,code:"OUTCOME_UNKNOWN"};return call(action,p)})});
+ recovery.configure({nativeOriginals:true,batchPreview:true});recovery.install([small,meta]);const recovered=await recovery.previewMany([small.id,meta.id]);assert.ok(recovered.get(small.id).ok);assert.ok(recovered.get(meta.id).ok);assert.deepEqual(retryCalls,["media.preview.batch","media.readNative","media.thumbnail.get"]);assert.equal(recovery.thumbnailUrl(small.id),recovery.url(small.id));
  console.log("Original small-image display, batched previews, no duplicate small-image fetch, larger-image thumbnail sync and reuse passed.");
 }
 
