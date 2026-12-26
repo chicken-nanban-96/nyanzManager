@@ -5350,6 +5350,28 @@ function nfPrepareOriginalSharing_(d){
  });
 }
 function prepareNyanzOriginalSharing(){return nfOwner_(nfPrepareOriginalSharing_)}
+// Owner-only cleanup of retired record trial v1 and legacy rename cursors.
+// Never delete live data, authentication, backup/recovery pointers or files.
+function nfCleanupRetiredProperties_(d,props,triggerNames){
+ return nfLock_(d.lock,()=>{
+  nfAssert_(nfRoute_(d)&&d.properties.get("P03L_INIT")==="COMPLETE","NOT_READY");
+  const prefix="P03L_RECORD_TRIAL_",state=props.getProperty(prefix+"STATE");
+  const trialKeys=["AUTH","ENABLE","HEAD","INITIALIZED","LEGACY_HEAD","MIGRATION","ROOT_ID","STAGE_HEAD","STAGE_INITIALIZED","STATE"].map(x=>prefix+x);
+  const keys=new Set(props.getKeys()),remove=[],skipped=[];
+  if(trialKeys.some(k=>keys.has(k))){
+   const root=props.getProperty(prefix+"ROOT_ID"),safeRoot=root&&root!==d.rootId&&root!==props.getProperty("P03L_FS_ARCHIVE_ROOT_ID")&&root!==props.getProperty("P03L_FS_RESTORE_ROOT_ID")&&root!==props.getProperty("P03L_BACKUP_ROOT_ID");
+   if(state&&JSON.parse(state).phase==="done"&&safeRoot&&!triggerNames.includes("tickNyanzRecordTrial")&&!triggerNames.includes("resumeNyanzRecordTrial"))remove.push(...trialKeys.filter(k=>keys.has(k)));
+   else skipped.push("RECORD_TRIAL_NOT_CONFIRMED_RETIRED");
+  }
+  if(!triggerNames.includes("tickNyanzOriginalNames"))remove.push(...["P03L_NAME_GENERATION","P03L_NAME_OFFSET"].filter(k=>keys.has(k)));
+  else skipped.push("LEGACY_NAME_TRIGGER_PRESENT");
+  for(const k of remove)props.deleteProperty(k);
+  return nfOk_({deleted:remove.length,keys:remove,remaining:props.getKeys().length,skipped});
+ });
+}
+function cleanupOldProperties(){
+ return nfOwner_(d=>nfCleanupRetiredProperties_(d,PropertiesService.getScriptProperties(),ScriptApp.getProjectTriggers().map(t=>t.getHandlerFunction())));
+}
 // Compatibility only: a ver.46 trigger, if installed, retires itself once.
 function tickNyanzDirectViewLeases(){
  const d=p03gLiveDeps_();return nfLock_(d.lock,()=>{
