@@ -28,3 +28,5 @@ const destMeta={...meta,id:dest.fileId,parents:[dest.rootId]};
 responses.push(reply(200,{},JSON.stringify(destMeta)));assert.equal(t.copyVerified(raw,dest).key,dest.fileId);assert.match(req.at(-1).url,/\/copy\?/);assert.equal(req.at(-1).bytes,undefined);
 responses.push(reply(409),reply(200,{},JSON.stringify(destMeta)));assert.equal(t.copyVerified(raw,dest).key,dest.fileId);
 responses.push(reply(200,{},JSON.stringify({...destMeta,sha256Checksum:"b".repeat(64)})));assert.throws(()=>t.copyVerified(raw,dest),/ORIGINAL_INTEGRITY/);
+
+const bigRaw={key:m.fileId,bytes:25*1024*1024,sha256:m.sha256};const bigRange=24*1024*1024;responses.push(reply(206,{"Content-Range":"bytes 0-"+(bigRange-1)+"/"+bigRaw.bytes},"",new Uint8Array(bigRange)));assert.equal(t.range(bigRaw,0,bigRange).bytes.length,bigRange);assert.throws(()=>t.range(bigRaw,0,bigRange+1),/INVALID_TRANSFER/);
