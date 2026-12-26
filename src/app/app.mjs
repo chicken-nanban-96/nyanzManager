@@ -596,16 +596,26 @@ async function loadMediaWithProgress(id){
  const progress=p=>{if(p?.total>0)notice.textContent="原本を取得中… "+Math.min(100,Math.floor(p.n/p.total*100))+"%（"+(p.n/1000000).toFixed(1)+" / "+(p.total/1000000).toFixed(1)+" MB）"};
  const z=await data.media.load(id,undefined,progress);if(z.ok)notice.textContent="原本を取得しました。";return z;
 }
+function driveViewerError(z){return z.code==="DIRECT_LOGIN_REQUIRED"?"直接表示を使うには、一度ログアウトしてGoogleでログインし直してください。":z.code==="DIRECT_PERMISSION_UNAVAILABLE"?"Google Driveの期限付き閲覧権限を設定できませんでした。":"Driveで開けません（"+z.code+"）。"}
+function driveViewerMarkup(z){return '<p><a class="external-link" href="'+E(z.data.view)+'" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Google Driveで開く・原本を保存</a></p><iframe title="Google Driveのプレビュー" class="inline-pdf" src="'+E(z.data.preview)+'" referrerpolicy="no-referrer" allow="autoplay; fullscreen" allowfullscreen></iframe>'}
+async function directViewer(id,target=null){
+ notice.textContent="Driveの閲覧権限を確認中…";
+ const z=await activeMedia.openDrive(id);if(!z.ok){notice.textContent=driveViewerError(z);return}
+ notice.textContent="Google Driveで直接表示しています。";
+ if(target){if(target.isConnected){target.innerHTML=driveViewerMarkup(z);delete target.dataset.lazyPreview}return}
+ const d=$("media-dialog");if(!d||typeof d.showModal!=="function"){location.assign(z.data.view);return}
+ d.innerHTML='<div class="section-head"><strong>'+E(mediaKind(activeMedia.get(id)))+'</strong>'+btn("閉じる","mediaClose")+'</div>'+driveViewerMarkup(z);if(!d.open)d.showModal();
+}
 async function inlineMedia(button,id){
  const card=button.closest(".native-attachment"),target=card?.querySelector(".attachment-content");if(!target)return;button.disabled=true;
- try{if(!activeMedia.url(id)){const z=await loadMediaWithProgress(id);if(!z.ok){notice.textContent="資料を取得できません（"+z.code+"）。";return}}if(!target.isConnected)return;const m=activeMedia.get(id),src=activeMedia.url(id);if(!m||!src)return;
+ try{if(connected&&!activeMedia.url(id)&&activeMedia.canOpenDrive?.(id)){await directViewer(id,target);return}if(!activeMedia.url(id)){const z=await loadMediaWithProgress(id);if(!z.ok){notice.textContent="資料を取得できません（"+z.code+"）。";return}}if(!target.isConnected)return;const m=activeMedia.get(id),src=activeMedia.url(id);if(!m||!src)return;
   if(m.mime==="application/pdf"){const frame=document.createElement("iframe");frame.title="PDFの本文内表示";frame.className="inline-pdf";frame.setAttribute("sandbox","");frame.src=src;target.replaceChildren(frame)}
   else{const tag=m.mime.startsWith("audio/")?"audio":"video",el=document.createElement(tag);el.controls=true;el.preload="metadata";if(tag==="video")el.playsInline=true;el.src=src;target.replaceChildren(el);if(connected&&tag==="video"&&!activeMedia.thumbnailUrl(id))await activeMedia.preview(id,{explicit:true})}
   delete target.dataset.lazyPreview;
  }finally{button.disabled=false}
 }
 function downloadMedia(id){const m=activeMedia.get(id),src=activeMedia.url(id);if(!m||!src){notice.textContent="原本を取得してください。";return}const a=document.createElement("a");a.href=src;a.download=m.name;document.body.appendChild(a);a.click();a.remove()}
-async function openMedia(id){if(!connected)return showMedia(id);if(!activeMedia.url(id)){const z=await loadMediaWithProgress(id);if(!z.ok){notice.textContent="原本を取得できません（"+z.code+"）。";return}}showMedia(id);const mime=activeMedia.get(id)?.mime||"";if((mime.startsWith("image/")||mime.startsWith("video/"))&&(!activeMedia.thumbnailUrl(id)||activeMedia.thumbnailNeedsSync(id)))await activeMedia.preview(id,{explicit:true}).catch(()=>{})}
+async function openMedia(id){if(!connected)return showMedia(id);if(!activeMedia.url(id)&&activeMedia.canOpenDrive?.(id))return directViewer(id);if(!activeMedia.url(id)){const z=await loadMediaWithProgress(id);if(!z.ok){notice.textContent="原本を取得できません（"+z.code+"）。";return}}showMedia(id);const mime=activeMedia.get(id)?.mime||"";if((mime.startsWith("image/")||mime.startsWith("video/"))&&(!activeMedia.thumbnailUrl(id)||activeMedia.thumbnailNeedsSync(id)))await activeMedia.preview(id,{explicit:true}).catch(()=>{})}
 function showMedia(id){const m=activeMedia.get(id);if(!m)return;const src=activeMedia.url(id);if(!src){notice.textContent="原本を取得してください。";return}const d=$("media-dialog");if(!d||typeof d.showModal!=="function"){notice.textContent="この端末では拡大表示に対応していません。";return}d.innerHTML='<div class="section-head"><strong>'+E(nativeAttachmentUI()?mediaKind(m):m.name)+'</strong>'+btn("原本を保存","mediaDownload",m.id)+btn("閉じる","mediaClose")+'</div>'+(m.mime==="application/pdf"?'<p>端末標準のPDFビューアで開きます。</p><a class="external-link" href="'+E(src)+'" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">PDFを開く</a>':m.mime.startsWith("image/")?'<img src="'+E(src)+'" alt="'+E(m.name)+'">':m.mime.startsWith("audio/")?'<audio src="'+E(src)+'" controls preload="metadata"></audio>':'<video src="'+E(src)+'" controls playsinline preload="metadata"></video>');if(!d.open)d.showModal()}
 function templateControls(){const ts=data.list("template").filter(t=>state.type!=="template"||t.id!==state.id);return ts.length?'<details class="template-picker"><summary>定型文を挿入</summary><label>定型文<select data-template-choice>'+ts.map(t=>'<option value="'+E(t.id)+'">'+E(t.name)+'</option>').join("")+'</select></label><div class="toolbar">'+btn("この段落の前へ","richTemplate","beforebegin")+btn("この段落の後へ","richTemplate","afterend")+'</div></details>':""}
 function templatePacket(id,uuid=()=>crypto.randomUUID()){
