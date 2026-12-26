@@ -10,7 +10,7 @@ function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSiz
  assert(mode==="SYNTHETIC_ONLY"&&store&&backend&&[store.get,store.getMany,store.query,store.commit,backend.withLock,hash,hashBytes,byteSize,detectMedia].every(f=>typeof f==="function"),"DISABLED");
  const native=typeof backend.putOriginal==="function"&&typeof backend.getOriginal==="function",maxFile=maxOriginalBytes;
  let scope=null,memo=null,headMemo=null,mediaMemo=null,scheduleMemo=null;const clearRequestCache=()=>{scope=null;memo=null;headMemo=null;mediaMemo=null;scheduleMemo=null};
- function locked(fn){try{return backend.withLock(()=>{const s=requestScope();if(!s||s!==scope){clearRequestCache();scope=s}try{return fn()}finally{if(!s)clearRequestCache()}})}catch(e){const code=e?.message;return no(["BUSY","INTEGRITY_ERROR","INVALID_REFERENCE","SCHEMA_MISMATCH","MEDIA_NOT_CONNECTED","SIZE_LIMIT","WRITE_FAILED","OUTCOME_UNKNOWN","CONFLICT","FIRESTORE_QUOTA","FIRESTORE_ACCESS","STALE_GENERATION","UNSAFE_ROOT","ALREADY_INITIALIZED","RESTORE_MISMATCH"].includes(code)?code:"MAINTENANCE")}}
+ function locked(fn){try{return backend.withLock(()=>{const s=requestScope();if(!s||s!==scope){clearRequestCache();scope=s}try{return fn()}finally{if(!s)clearRequestCache()}})}catch(e){const code=e?.message;return no(["BUSY","INTEGRITY_ERROR","INVALID_REFERENCE","SCHEMA_MISMATCH","MEDIA_NOT_CONNECTED","SIZE_LIMIT","WRITE_FAILED","OUTCOME_UNKNOWN","CONFLICT","FIRESTORE_QUOTA","FIRESTORE_ACCESS","STALE_GENERATION","UNSAFE_ROOT","ALREADY_INITIALIZED","RESTORE_MISMATCH","DIRECT_PERMISSION_UNAVAILABLE","DIRECT_LOGIN_REQUIRED"].includes(code)?code:"MAINTENANCE")}}
  const shapeOf=s=>({top:Object.keys(s),schemaVersion:s.schemaVersion,mode:s.mode,groups:Object.fromEntries(groups.map(g=>[g,{keys:Object.keys(s[g]),types:Object.keys(s[g][rowKey(g)]),generation:s[g].generation}])),notification:{keys:Object.keys(s.notifications),generation:s.notifications.generation,sequence:s.notifications.sequence,settings:Object.keys(s.notifications.settings),inbox:Object.keys(s.notifications.inbox)},drafts:s.drafts?{keys:Object.keys(s.drafts),generation:s.drafts.generation,owners:Object.keys(s.drafts.owners)}:null});
  function mediaRefs(s){const ids=new Set();function walk(v){if(!v||typeof v!=="object")return;if(Object.hasOwn(v,"attachmentId")&&!["sample-photo","sample-pdf","sample-video"].includes(v.attachmentId)){assert(id(v.attachmentId)&&v.attachmentId.startsWith("local-"),"INVALID_REFERENCE");ids.add(v.attachmentId)}for(const x of Object.values(v))walk(x)}walk(s);return ids}
  function access(s){const shared=mediaRefs({rows:groups.map(g=>s[g][rowKey(g)]),history:groups.map(g=>s[g].history),profiles:Object.values(s.notes.settings).map(x=>x.userProfile??null)}),out=Object.fromEntries(actors.map(a=>[a,new Set(shared)]));
@@ -135,12 +135,24 @@ function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSiz
  // confirm the intended changed rows only, rather than assuming equal counters
  // prove this request won. The successful path performs no additional reads.
  function publish(changes,previous,next){try{store.commit(changes);return ok(true)}catch(e){if(e.message==="SIZE_LIMIT")throw e;const actual=store.get("head");if(!actual||!same(actual.value,next)){if(actual&&previous&&same(actual.value,previous.value))return no(e.message==="CONFLICT"?"STALE_GENERATION":e.message==="WRITE_FAILED"?"WRITE_FAILED":"OUTCOME_UNKNOWN");return no("OUTCOME_UNKNOWN")}if(next.format==="native-v3"){const targets=changes.filter(c=>c.id!=="head");for(let i=0;i<targets.length;i+=100){const batch=targets.slice(i,i+100),rows=store.getMany(batch.map(c=>c.id));if(!batch.every((c,k)=>c.value===null?rows[k]===null:rows[k]&&same(rows[k].value,c.value)))return no("OUTCOME_UNKNOWN")}}return ok(true)}}
+ function shareChangedMedia(changes,prior){
+  if(typeof backend.shareOriginal!=="function")return;
+  for(const c of changes){
+   const old=prior.get(c.id)?.value,v=c.value;
+   if(v?.kind==="media"&&(!old||!same(old.access,v.access))){
+    backend.shareOriginal(checkRaw(v.value),v.value,v.access);
+   }else if(v===null&&old?.kind==="media"){
+    backend.shareOriginal(checkRaw(old.value),old.value,[]);
+   }
+  }
+ }
  function write(s,media,old,generation){
   const prior=old?.records??new Map(),p=plan(s,media,prior),changes=[];
   for(const [k,v] of p.rows){const before=prior.get(k);if(!before||!same(before.value,v))changes.push({id:k,version:before?.version??null,value:v})}
   for(const [k,v] of prior)if(!p.rows.has(k))changes.push({id:k,version:v.version,value:null});
   const h=nextHead(s,media,generation,p.shape,p.rows,old,changes);changes.push({id:"head",version:old?.head.version??null,value:h});
   assert(changes.length<=450,"SIZE_LIMIT");
+  shareChangedMedia(changes,prior);
   const published=publish(changes,old?.head??null,h);if(!published.ok)return published;
   // A Firestore atomic commit is the durability boundary. No reread of each
   // immutable row, no manifest graph, no second publication.
@@ -410,6 +422,7 @@ function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSiz
    const nextShape=copy(shape);nextShape.groups[g].generation=next[g].generation;nextShape.notification.generation=afterN.generation;nextShape.notification.sequence=afterN.sequence;
    const generation=h.value.generation+1,headNext={...h.value,generation,shape:nextShape,...quota,...changedStats(h.value,changes,new Map(current?[[key,current]]:[]))};
    // After an attempted atomic commit never switch to the full mutation path.
+   if(committedFresh.length&&typeof backend.shareOriginal==="function")for(const m of committedFresh)backend.shareOriginal(checkRaw(m),m,actors.slice());
    const published=publish([...changes,{id:"head",version:h.version,value:headNext}],h,headNext);if(!published.ok)return published;
    memo=null;headMemo=null;mediaMemo=null;
    if(committedFresh.length&&typeof backend.renameOriginal==="function")try{const names=originalNamePlan(next,committedFresh,hash);for(const m of committedFresh)backend.renameOriginal(m.raw,m,names.get(m.id))}catch{}
