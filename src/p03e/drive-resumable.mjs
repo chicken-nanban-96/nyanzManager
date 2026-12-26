@@ -2,7 +2,7 @@
 // Session URLs are credentials: keep them in private server-side state only.
 // Caller must authenticate actor, validate private root/file access, and persist
 // the reserved file ID and session before accepting chunks.
-const unit=256*1024, maxChunk=8*1024*1024;
+const unit=256*1024, maxChunk=8*1024*1024, maxRange=24*1024*1024;
 const fail=code=>{throw Error(code)},assert=(x,code="INVALID_TRANSFER")=>{if(!x)fail(code)};
 const id=x=>typeof x==="string"&&/^[A-Za-z0-9_-]{1,200}$/.test(x);
 const size=x=>Number.isSafeInteger(x)&&x>0,sha=x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
@@ -23,7 +23,7 @@ function createDriveResumable({request}){
  function completed(m){spec(m);const r=call({method:"get",url:"https://www.googleapis.com/drive/v3/files/"+m.fileId+"?fields="+encodeURIComponent(fields),headers:{}});if(r.status===404)return null;assert(r.status===200,"DRIVE_TRANSFER_FAILED");return check(r,m)}
  // The authenticated adapter must verify actor visibility and original metadata
  // before invoking range. Never read the whole file simply to return one chunk.
- function range(raw,offset,length){assert(raw&&id(raw.key)&&size(raw.bytes)&&sha(raw.sha256)&&Number.isSafeInteger(offset)&&offset>=0&&offset<raw.bytes&&Number.isSafeInteger(length)&&length>0&&length<=maxChunk);const end=Math.min(raw.bytes,offset+length)-1;const r=call({method:"get",url:"https://www.googleapis.com/drive/v3/files/"+raw.key+"?alt=media",headers:{Range:"bytes="+offset+"-"+end}});assert(r.status===206&&header(r,"content-range")==="bytes "+offset+"-"+end+"/"+raw.bytes&&r.bytes instanceof Uint8Array&&r.bytes.length===end-offset+1,"TRANSFER_OUTCOME_UNKNOWN");return {bytes:r.bytes,eof:end===raw.bytes-1}}
+ function range(raw,offset,length){assert(raw&&id(raw.key)&&size(raw.bytes)&&sha(raw.sha256)&&Number.isSafeInteger(offset)&&offset>=0&&offset<raw.bytes&&Number.isSafeInteger(length)&&length>0&&length<=maxRange);const end=Math.min(raw.bytes,offset+length)-1;const r=call({method:"get",url:"https://www.googleapis.com/drive/v3/files/"+raw.key+"?alt=media",headers:{Range:"bytes="+offset+"-"+end}});assert(r.status===206&&header(r,"content-range")==="bytes "+offset+"-"+end+"/"+raw.bytes&&r.bytes instanceof Uint8Array&&r.bytes.length===end-offset+1,"TRANSFER_OUTCOME_UNKNOWN");return {bytes:r.bytes,eof:end===raw.bytes-1}}
  // Copy on Google's servers, not through GAS binary memory. Caller must
  // validate source and destination privacy before copying; on ambiguous
  // outcomes inspect the reserved destination ID rather than making a new one.
