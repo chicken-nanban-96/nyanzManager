@@ -183,6 +183,8 @@ try{
   await g.ready("document.querySelectorAll("+JSON.stringify(field+" .plain-file") +").length===2&&!document.querySelector("+JSON.stringify(field+' input[type=file]')+").disabled");
   await g.click(field+' .attachment-source-trigger');
   assert.equal(await g.evaluate("document.querySelector("+JSON.stringify(field+' .attachment-source-menu')+").open"),true);
+  assert.deepEqual(await g.evaluate("Array.from(document.querySelectorAll("+JSON.stringify(field+' .attachment-source-options input[type=file]')+")).map(e=>[e.dataset.mediaSource,e.multiple])"),[["file",true],["photo",false],["video",false]]);
+  assert.equal(await g.evaluate("getComputedStyle(document.querySelector("+JSON.stringify(field+' [data-source-choice=file]')+")).gridColumn"),"1 / -1");
   for(const [source,filename,mime,bytes] of [["photo","capture-photo.jpg","image/jpeg",[255,216,255,0,255,217]],["video","capture-video.mp4","video/mp4",[0,0,0,20,102,116,121,112,105,115,111,109,0,0,0,0,105,115,111,109]]]){
    const selector=field+' [data-media-source="'+source+'"]';
    const attrs=await g.evaluate("(()=>{const e=document.querySelector("+JSON.stringify(selector)+");return [e.getAttribute('capture'),e.accept,e.multiple]})()");

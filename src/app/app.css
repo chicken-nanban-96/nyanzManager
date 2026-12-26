@@ -381,3 +381,8 @@ body[data-theme=dark] .calendar :is(.saturday .day-number,.weekday.saturday){col
 body[data-logged-out=true] #header,body[data-logged-out=true] #nav{display:none!important}
 .logout-panel .logout-message{font-weight:600;margin:18px 0 6px}
 .logout-panel .login-subtitle{margin:0 0 24px}
+
+/* One native selection entry; direct camera shortcuts on the second row. */
+.attachment-source-options>.attachment-source-choice[data-source-choice=file]{grid-column:1/-1;min-height:52px;justify-content:center;font-size:.92rem;font-weight:600}
+.attachment-source-options.image-only{grid-template-columns:1fr}
+.attachment-source-options.image-only>.attachment-source-choice[data-source-choice=photo]{justify-content:center}
