@@ -6,6 +6,7 @@ import {createNativeFirestoreTransport} from "../src/p03e/native-firestore-trans
 import {createLargeMediaController} from "../src/p03e/large-media-controller.mjs";
 import {createConnectedMedia} from "../src/app/connected-media.mjs";
 import {createCommandClient} from "../src/app/command-client.mjs";
+import {createGasTransport} from "../src/app/google-connected-auth.mjs";
 import {createDemoData} from "../src/app/data.mjs";
 import {detectMedia} from "../src/app/media.mjs";
 import {fakeNativeFirestore} from "./fake-native-firestore.mjs";
@@ -26,7 +27,8 @@ let z;for(let i=0;i<30;i++){z=j.initializeStep(snapshot,[],null,{emptyDestinatio
 const binaryTransfer={encode:b=>Buffer.from(b).toString("base64"),decode:b=>new Uint8Array(Buffer.from(b,"base64"))};
 const committed=id=>store.get("m-"+id)!==null;
 const {server}=createNativeFirestoreCandidate({...cfg,project,namespace,request:f.request,port,uuid,now,binaryTransfer,maxStageBytes:Number.MAX_SAFE_INTEGER,authEnv:{hash,equal:(a,b)=>a===b,derive:()=>tokens[0],exchange:()=>{throw Error("NO_AUTH")}},largeMediaFactory:({staging})=>createLargeMediaController({store,transfer,rootId:"private-root",now,checkPrivate:(root,r,m)=>{assert.equal(root,"private-root");if(r)check(r,m)},verifyType:(r,m)=>detectMedia(new Uint8Array(files.get(r.key).bytes),m.mime)?.mime===m.mime,committed,decode:binaryTransfer.decode,adopt:m=>{const x=staging.open();x.adoptVerified(m);x.save()}})});
-const api=t=>createCommandClient({send:async body=>server.handle(body),getToken:()=>t,requestId:uuid,byteSize});
+const apiUrl="https://script.google.com/macros/s/fixture/exec",send=createGasTransport({apiUrl,fetcher:async(url,opts)=>{assert.equal(url,apiUrl);assert.equal(opts.method,"POST");return {ok:true,url,headers:new Headers({"content-type":"application/json"}),text:async()=>server.handle(opts.body)}}});
+const api=t=>createCommandClient({send,getToken:()=>t,requestId:uuid,byteSize});
 const admin=api(tokens[0]),other=api(tokens[1]);
 let view=await admin.call("view.load",{includeDrafts:true,historyMode:"paged"});assert.ok(view.ok,view.code);assert.equal(view.data.mediaLimits.largeUploads,true);
 const makeMedia=client=>createConnectedMedia({run:fn=>fn(client.call),uuid,makeURL:()=> "blob:fixture",revokeURL:()=>{}});
