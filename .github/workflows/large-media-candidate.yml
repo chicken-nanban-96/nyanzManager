@@ -26,3 +26,4 @@ jobs:
       - run: node tests/connected-large-media-checks.mjs
       - run: node tests/provider-large-archive-checks.mjs
       - run: node tests/firestore-logical-archive-checks.mjs
+      - run: node tests/native-large-media-integration-checks.mjs
