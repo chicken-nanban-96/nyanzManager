@@ -4,8 +4,8 @@ import {createIncrementalSHA256} from "./incremental-sha256.mjs";
 const no=code=>({ok:false,code}),legacyMax=12*1024*1024,hardMax=24*1024*1024,chunk=65536,smallImageLimit=1024*1024;
 const smallImage=m=>m?.mime?.startsWith("image/")&&m.size<=smallImageLimit;
 const hex=b=>Array.from(b,x=>x.toString(16).padStart(2,"0")).join("");
-const toBase64=b=>{const parts=[];for(let i=0;i<b.length;i+=32768)parts.push(String.fromCharCode(...b.subarray(i,i+32768)));return btoa(parts.join(""))};
-const fromBase64=s=>{const raw=atob(s),b=new Uint8Array(raw.length);for(let i=0;i<raw.length;i++)b[i]=raw.charCodeAt(i);return b};
+const toBase64=b=>{if(typeof b.toBase64==="function")return b.toBase64();const parts=[];for(let i=0;i<b.length;i+=32768)parts.push(String.fromCharCode(...b.subarray(i,i+32768)));return btoa(parts.join(""))};
+const fromBase64=s=>{if(typeof Uint8Array.fromBase64==="function")return Uint8Array.fromBase64(s);const raw=atob(s),b=new Uint8Array(raw.length);for(let i=0;i<raw.length;i++)b[i]=raw.charCodeAt(i);return b};
 // The native image decoder is optional on iOS. Use the ordinary image
 // element as a fallback, without changing or compressing the original.
 async function resizeImage(bytes,mime){
@@ -49,7 +49,7 @@ async function resizeVideo(source,mime){
   return null;
  }catch{return null}finally{try{v.pause();v.removeAttribute("src");v.load()}catch{}if(owned)URL.revokeObjectURL(url)}
 }
-function createConnectedMedia({run,previewRun=run,refreshLimits=null,sendDirect,makeThumbnail=resizeImage,makeVideoThumbnail=resizeVideo,uuid,makeURL=(b,mime)=>URL.createObjectURL(new Blob([b],{type:mime})),revokeURL=u=>URL.revokeObjectURL(u),cacheLimit=24*1024*1024}){
+function createConnectedMedia({run,previewRun=run,refreshLimits=null,sendDirect,retryDelay=ms=>new Promise(resolve=>setTimeout(resolve,ms)),makeThumbnail=resizeImage,makeVideoThumbnail=resizeVideo,uuid,makeURL=(b,mime)=>URL.createObjectURL(new Blob([b],{type:mime})),revokeURL=u=>URL.revokeObjectURL(u),cacheLimit=24*1024*1024}){
  const known=new Map(),cache=new Map(),urls=new Map(),published=new Set(),thumbnails=new Map(),thumbBytes=new Map(),thumbSynced=new Set(),thumbAttempted=new Set();let epoch=0,cachedBytes=0,max=legacyMax,sharedThumbs=true,nativeOriginals=false,largeUploads=false,directUploads=false,directView=false,batchPreview=false,rangeReadLimit=2*1024*1024,largeUrlId=null;
  if(!Number.isSafeInteger(cacheLimit)||cacheLimit<legacyMax)throw Error("INVALID_CACHE_LIMIT");
  function configure(limits){const n=limits?.maxFile??legacyMax;const large=limits?.largeUploads===true;if(!Number.isSafeInteger(n)||n<1||(!large&&(n>hardMax||n>cacheLimit)))throw Error("INVALID_MEDIA_LIMIT");max=n;nativeOriginals=limits?.nativeOriginals===true;largeUploads=large;directUploads=large&&limits?.directUploads===true;directView=limits?.directView===true;batchPreview=limits?.batchPreview===true;rangeReadLimit=large&&[2,8,16,24].map(n=>n*1024*1024).includes(limits?.rangeReadLimit)?limits.rangeReadLimit:2*1024*1024;}
@@ -113,22 +113,39 @@ function createConnectedMedia({run,previewRun=run,refreshLimits=null,sendDirect,
   const existing=bytes(knownId);if(e!==epoch||!existing||existing.length!==b.length||old.data.name!==name||old.data.mime!==t.mime||existing.some((v,i)=>v!==b[i]))return no("OPERATION_MISMATCH");
   return old;
  }
- async function acceptNative(id,r,e){if(!r.data||typeof r.data!=="object")return no("INVALID_MEDIA");const {base64,...m}=r.data;const prior=known.get(id);if(prior&&(m.size!==prior.size||m.mime!==prior.mime||m.ext!==prior.ext||prior.sha256&&m.sha256!==prior.sha256))return no("INVALID_MEDIA");if(m.id!==id||!Number.isSafeInteger(m.size)||m.size<1||m.size>max||typeof base64!=="string"||base64.length!==4*Math.ceil(m.size/3)||!/^[a-f0-9]{64}$/.test(m.sha256)||!globalThis.crypto?.subtle)return no("INVALID_MEDIA");let b;try{b=fromBase64(base64)}catch{return no("INVALID_MEDIA")}const t=detectMedia(b,m.mime),h=hex(new Uint8Array(await crypto.subtle.digest("SHA-256",b)));if(b.length!==m.size||!t||t.mime!==m.mime||t.ext!==m.ext||h!==m.sha256||e!==epoch)return no("INTEGRITY_ERROR");remember(m,b);published.add(id);return {ok:true,code:"OK",data:m}}
+ async function acceptNative(id,r,e){if(!r.data||typeof r.data!=="object")return no("INVALID_MEDIA");const {base64,...m}=r.data;const prior=known.get(id);if(prior&&(m.size!==prior.size||m.mime!==prior.mime||m.ext!==prior.ext||prior.sha256&&m.sha256!==prior.sha256))return no("INVALID_MEDIA");if(m.id!==id||!Number.isSafeInteger(m.size)||m.size<1||m.size>max||typeof base64!=="string"||base64.length!==4*Math.ceil(m.size/3)||!/^[a-f0-9]{64}$/.test(m.sha256)||!globalThis.crypto?.subtle)return no("INVALID_MEDIA");let b;try{b=fromBase64(base64)}catch{return no("INVALID_MEDIA")}const t=detectMedia(b,m.mime);if(b.length!==m.size||!t||t.mime!==m.mime||t.ext!==m.ext||e!==epoch)return no("INTEGRITY_ERROR");const h=hex(new Uint8Array(await crypto.subtle.digest("SHA-256",b)));if(h!==m.sha256||e!==epoch)return no("INTEGRITY_ERROR");remember(m,b);published.add(id);return {ok:true,code:"OK",data:m}}
  async function load(id,runner=run,progress=()=>{}){
   const e=epoch;
   return runner(async call=>{
-   const k=known.get(id);
+   const k=known.get(id);if(k&&url(id)){progress({n:k.size,total:k.size});return {ok:true,code:"OK",data:{...k}}}
    if(largeUploads&&k?.size>Math.min(hardMax,cacheLimit)){
     const hash=createIncrementalSHA256(),parts=[];let meta=null,limit=rangeReadLimit;
     progress({n:0,total:k.size});
-    for(let offset=0;offset<k.size;){if(e!==epoch)return no("CANCELLED");const length=Math.min(limit,k.size-offset),z=await call("media.readLarge",{id,offset,length});if(!z.ok){if(["NOT_FOUND","FORBIDDEN"].includes(z.code))evict(id);if(["OUTCOME_UNKNOWN","TRANSFER_OUTCOME_UNKNOWN","PAYLOAD_TOO_LARGE","VALIDATION_ERROR","MAINTENANCE"].includes(z.code)&&length>2*1024*1024){limit=length>8*1024*1024?8*1024*1024:2*1024*1024;continue}return z}const {base64,offset:at,eof,...m}=z.data||{};
-     if(m.id!==id||m.size!==k.size||m.mime!==k.mime||m.ext!==k.ext||m.name!==k.name||at!==offset||eof!==(offset+length===k.size)||typeof base64!=="string"||base64.length!==4*Math.ceil(length/3)||!/^[a-f0-9]{64}$/.test(m.sha256)||meta&&m.sha256!==meta.sha256)return no("INVALID_MEDIA");
-     let bytes;try{bytes=fromBase64(base64)}catch{return no("INVALID_MEDIA")}if(bytes.length!==length)return no("INVALID_MEDIA");if(e!==epoch)return no("CANCELLED");hash.update(bytes);parts.push(new Blob([bytes]));meta=m;offset+=length;progress({n:offset,total:k.size});
+    // A transient failure must not discard ranges already verified and received.
+    // Keep the server-advertised maximum, step down on a failed large response,
+    // and retry the same offset a bounded number of times at the minimum size.
+    const transient=new Set(["OUTCOME_UNKNOWN","TRANSFER_OUTCOME_UNKNOWN","PAYLOAD_TOO_LARGE","VALIDATION_ERROR","MAINTENANCE","BUSY","RESPONSE_LIMIT"]);
+    for(let offset=0,failures=0;offset<k.size;){
+     if(e!==epoch)return no("CANCELLED");
+     const length=Math.min(limit,k.size-offset);
+     let z;try{z=await call("media.readLarge",{id,offset,length})}catch{z=no("OUTCOME_UNKNOWN")}
+     if(!z.ok){
+      if(["NOT_FOUND","FORBIDDEN"].includes(z.code))evict(id);
+      if(transient.has(z.code)){
+       if(length>2*1024*1024){limit=length>8*1024*1024?8*1024*1024:2*1024*1024;continue}
+       if(++failures<=2){await retryDelay(500*2**(failures-1));continue}
+      }
+      return z;
+     }
+     const {base64,offset:at,eof,...m}=z.data||{};
+     if(m.id!==id||m.size!==k.size||m.mime!==k.mime||m.ext!==k.ext||m.name!==k.name||at!==offset||eof!==(offset+length===k.size)||typeof base64!=="string"||base64.length!==4*Math.ceil(length/3)||!/^[a-f0-9]{64}$/.test(m.sha256)||meta&&m.sha256!==meta.sha256||k.sha256&&m.sha256!==k.sha256)return no("INVALID_MEDIA");
+     let bytes;try{bytes=fromBase64(base64)}catch{return no("INVALID_MEDIA")}if(bytes.length!==length)return no("INVALID_MEDIA");if(e!==epoch)return no("CANCELLED");
+     hash.update(bytes);parts.push(new Blob([bytes]));meta=m;offset+=length;failures=0;progress({n:offset,total:k.size});
     }
     if(!meta||hash.digest()!==meta.sha256||k.sha256&&k.sha256!==meta.sha256)return no("INTEGRITY_ERROR");
-    const blob=new Blob(parts,{type:meta.mime});parts.length=0;rememberLarge(meta,blob);published.add(id);return {ok:true,code:"OK",data:meta}
+    if(e!==epoch)return no("CANCELLED");const blob=new Blob(parts,{type:meta.mime});parts.length=0;if(blob.size!==meta.size)return no("INTEGRITY_ERROR");rememberLarge(meta,blob);published.add(id);return {ok:true,code:"OK",data:meta}
    }
-   if(nativeOriginals){const r=await call("media.readNative",{id});if(!r.ok){if(["NOT_FOUND","FORBIDDEN"].includes(r.code))evict(id);return r}return acceptNative(id,r,e)}
+   if(nativeOriginals){let r=await call("media.readNative",{id});if(r.code==="OUTCOME_UNKNOWN"&&e===epoch){await retryDelay(500);if(e!==epoch)return no("CANCELLED");r=await call("media.readNative",{id})}if(!r.ok){if(["NOT_FOUND","FORBIDDEN"].includes(r.code))evict(id);return r}const z=await acceptNative(id,r,e);if(z.ok)progress({n:z.data.size,total:z.data.size});return z}
    const info=await call("media.info",{id});if(!info.ok){if(["NOT_FOUND","FORBIDDEN"].includes(info.code))evict(id);return info}
    const m=info.data;if(m.id!==id||!Number.isSafeInteger(m.size)||m.size<1||m.size>max)return no("INVALID_MEDIA");
    const b=new Uint8Array(m.size),readChunk=m.readChunkLimit===131072?131072:chunk;
@@ -139,7 +156,7 @@ function createConnectedMedia({run,previewRun=run,refreshLimits=null,sendDirect,
    remember(m,b);published.add(id);return info;
   });
  }
- function thumbnailUrl(id){if(smallImage(known.get(id))&&url(id))return url(id);const u=thumbnails.get(id);if(!u)return null;thumbnails.delete(id);thumbnails.set(id,u);return u}
+ function thumbnailUrl(id){const u=thumbnails.get(id);if(u){thumbnails.delete(id);thumbnails.set(id,u);return u}if(smallImage(known.get(id))&&cache.has(id)){while(thumbnails.size>=64)dropThumbnail(thumbnails.keys().next().value);const original=makeURL(cache.get(id),known.get(id).mime);thumbnails.set(id,original);return original}return null}
  function thumbnailNeedsSync(id){return !smallImage(known.get(id))&&sharedThumbs&&published.has(id)&&thumbBytes.has(id)&&!thumbSynced.has(id)&&!thumbAttempted.has(id)}
  function storeThumb(id,b,synced=false,mime="image/jpeg"){if(!(b instanceof Uint8Array)||b.length<1||b.length>(synced?128:48)*1024||!["image/jpeg","image/png"].includes(mime)||detectMedia(b)?.mime!==mime)return no("THUMBNAIL_UNAVAILABLE");const old=thumbnailUrl(id);if(old)dropThumbnail(id);while(thumbnails.size>=64)dropThumbnail(thumbnails.keys().next().value);const u=makeURL(b,mime);thumbnails.set(id,u);thumbBytes.set(id,b);if(synced)thumbSynced.add(id);return {ok:true,data:{url:u}}}
  async function makeLocalThumb(id,b,mime,e){if(smallImage(known.get(id)))return url(id)?{ok:true,data:{url:url(id)}}:no("ORIGINAL_REQUIRED");if(thumbnailUrl(id))return {ok:true,data:{url:thumbnailUrl(id)}};let thumb;try{thumb=await (mime.startsWith("video/")?makeVideoThumbnail:makeThumbnail)(b,mime)}catch{return no("THUMBNAIL_UNAVAILABLE")}if(e!==epoch||!known.has(id))return no("CANCELLED");return storeThumb(id,thumb)}
@@ -165,7 +182,7 @@ function createConnectedMedia({run,previewRun=run,refreshLimits=null,sendDirect,
  async function preview(id,{explicit=false}={}){
   const e=epoch,m=known.get(id);if(!m||(!m.mime.startsWith("image/")&&m.mime!=="application/pdf"&&!m.mime.startsWith("video/")))return no("MEDIA_TYPE");
   const isImage=m.mime.startsWith("image/"),isVideo=m.mime.startsWith("video/"),runner=explicit?run:previewRun;
-  if(smallImage(m)){if(url(id))return {ok:true,data:{url:url(id)}};const z=await load(id,runner);return z.ok&&url(id)?{ok:true,data:{url:url(id)}}:z}
+  if(smallImage(m)){const cached=thumbnailUrl(id);if(cached)return {ok:true,data:{url:cached}};const z=await load(id,runner);if(z.ok&&thumbnailUrl(id))return {ok:true,data:{url:thumbnailUrl(id)}};if(!z.ok&&!["BUSY","CANCELLED","UNAUTHENTICATED","SESSION_EXPIRED","FORBIDDEN","NOT_FOUND"].includes(z.code)){const fallback=await sharedPreview(id,false,runner);if(fallback.ok)return fallback}return z.ok?no("THUMBNAIL_UNAVAILABLE"):z}
   let prior=thumbnailUrl(id);
   // Prefer bytes already in memory. Never fetch the original again just to
   // create its thumbnail, and don't block the foreground to sync a preview.
@@ -209,13 +226,13 @@ function createConnectedMedia({run,previewRun=run,refreshLimits=null,sendDirect,
    if(e!==epoch)return new Map(ids.map(id=>[id,no("CANCELLED")]));
    if(!z.ok){if(["NOT_IMPLEMENTED","OUTCOME_UNKNOWN","PAYLOAD_TOO_LARGE","VALIDATION_ERROR"].includes(z.code)){batchPreview=false;local.push(...keys)}else for(const id of keys)out.set(id,z);continue}
    const items=z.data?.items;
-   if(!Array.isArray(items)||items.length!==keys.length||items.some((v,j)=>v?.id!==keys[j])){for(const id of keys)out.set(id,no("INVALID_MEDIA"));continue}
+   if(!Array.isArray(items)||items.length!==keys.length||items.some((v,j)=>v?.id!==keys[j])){batchPreview=false;local.push(...keys);continue}
    for(const item of items){
     const id=item.id,m=known.get(id);if(!m){out.set(id,no("CANCELLED"));continue}
-    if(!item.ok){if(["THUMBNAIL_NOT_FOUND","THUMBNAIL_UNAVAILABLE","NOT_IMPLEMENTED"].includes(item.code)&&m.mime.startsWith("image/")&&m.size<=cacheLimit){local.push(id)}else out.set(id,item);continue}
-    if(item.original!==smallImage(m)){out.set(id,no("INVALID_MEDIA"));continue}
-    if(item.original){const r=await acceptNative(id,item,e);out.set(id,r.ok?{ok:true,data:{url:url(id)}}:r)}
-    else out.set(id,await acceptThumb(id,item,e));
+    if(!item.ok){if(!["BUSY","CANCELLED","UNAUTHENTICATED","SESSION_EXPIRED","FORBIDDEN","NOT_FOUND"].includes(item.code)&&m.mime.startsWith("image/")&&m.size<=cacheLimit){local.push(id)}else out.set(id,item);continue}
+    if(item.original!==smallImage(m)){local.push(id);continue}
+    if(item.original){const r=await acceptNative(id,item,e);if(r.ok&&thumbnailUrl(id))out.set(id,{ok:true,data:{url:thumbnailUrl(id)}});else if(m.mime.startsWith("image/")&&m.size<=cacheLimit)local.push(id);else out.set(id,r.ok?no("THUMBNAIL_UNAVAILABLE"):r)}
+    else{const r=await acceptThumb(id,item,e);if(!r.ok&&m.mime.startsWith("image/")&&m.size<=cacheLimit)local.push(id);else out.set(id,r)}
    }
   }
   for(const id of local){if(e!==epoch){out.set(id,no("CANCELLED"));continue}out.set(id,await preview(id))}
