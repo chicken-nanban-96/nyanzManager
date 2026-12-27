@@ -11,7 +11,7 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
  const state=()=>({phase,lastCode,generation:projection?.generation??null,actor:projection?.actor??null,historyMode:projection?.historyMode??"full",pending:pending?{action:pending.action,operationId:pending.payload.operationId??null}:null});
  function notify(){try{onChange(state())}catch{}}
  function status(p,code=null){phase=p;lastCode=code;notify()}
- function disconnect(){epoch++;media.clear();localSearchCache.clear();model=null;projection=null;pending=null;draftRows=[];status("disconnected")}
+ function disconnect(){epoch++;previewQuotaBlocked=false;media.clear();localSearchCache.clear();model=null;projection=null;pending=null;draftRows=[];status("disconnected")}
  function requireModel(){if(!model)throw Error("NOT_CONNECTED");return model}
  function install(v){
   if(!plain(v)||!actorIds.includes(v.actor)||!Number.isSafeInteger(v.generation)||v.generation<0||!plain(v.shared)||!plain(v.settings)||!plain(v.notification)||!Array.isArray(v.media))throw Error("INVALID_VIEW");
@@ -40,7 +40,7 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
   const call=async(a,p)=>{if(e!==epoch)return no("CANCELLED");const z=typeof a==="string"&&a.startsWith("media.")?await callBusy(a,p,{},e):await client.call(a,p);if(e!==epoch)return no("CANCELLED");if(await confirmSessionLost(z,e))disconnect();return e===epoch||expired(z)?z:no("CANCELLED")};
   try{if(!await waitPreview(e))return no("CANCELLED");return await fn(call)}catch{return no("OUTCOME_UNKNOWN")}finally{held=false}
  }
- let previewHeld=false,previewRequest=null;
+ let previewHeld=false,previewRequest=null,previewQuotaBlocked=false;
  // Reserve foreground access before awaiting the last already-issued thumbnail request.
  // Do not wait for an entire thumbnail queue, and do not start another preview while held.
  async function waitPreview(e){const p=previewRequest;if(p)try{await p}catch{}return e===epoch}
@@ -56,8 +56,9 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
  }
 
  async function previewRead(fn){
+  if(previewQuotaBlocked)return no("FIRESTORE_QUOTA");
   if(previewHeld||held||phase!=="ready"||pending)return no("BUSY");previewHeld=true;const e=epoch;
-  const call=async(action,p)=>{if(!["media.info","media.read","media.readNative","media.thumbnail.get","media.thumbnail.put","media.preview.batch"].includes(action)||held||phase!=="ready"||pending||e!==epoch)return no("CANCELLED");let z;for(let i=0;i<3;i++){if(e!==epoch||held||phase!=="ready"||pending)return no("CANCELLED");const request=Promise.resolve().then(()=>client.call(action,p));previewRequest=request;try{z=await request}finally{if(previewRequest===request)previewRequest=null}if(e!==epoch||held||phase!=="ready"||pending)return no("CANCELLED");if(invalidSession(z)){disconnect();return z}if(z.code!=="BUSY"||i===2)return z;await busyDelay(1000*2**i)}return z};
+  const call=async(action,p)=>{if(previewQuotaBlocked)return no("FIRESTORE_QUOTA");if(!["media.info","media.read","media.readNative","media.thumbnail.get","media.thumbnail.put","media.preview.batch"].includes(action)||held||phase!=="ready"||pending||e!==epoch)return no("CANCELLED");let z;for(let i=0;i<3;i++){if(e!==epoch||held||phase!=="ready"||pending)return no("CANCELLED");const request=Promise.resolve().then(()=>client.call(action,p));previewRequest=request;try{z=await request}finally{if(previewRequest===request)previewRequest=null}if(e!==epoch||held||phase!=="ready"||pending)return no("CANCELLED");if(invalidSession(z)){disconnect();return z}if(z.code==="FIRESTORE_QUOTA"||z.data?.items?.some?.(item=>item?.code==="FIRESTORE_QUOTA"))previewQuotaBlocked=true;if(z.code!=="BUSY"||i===2)return z;await busyDelay(1000*2**i)}return z};
   try{return await fn(call)}catch{return no("OUTCOME_UNKNOWN")}finally{previewHeld=false}
  }
  // Capacity-only refresh: retain the user's current inputs and record base,
@@ -132,6 +133,7 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
   const params={includeDrafts:true,...(wantPaged?{historyMode:"paged"}:{}),...(!forceFull&&deltaView&&projection&&model&&(projection.historyMode==="paged")===wantPaged?{knownGeneration:projection.generation}:{})};
   const z=await callBusy("view.load",params,{},e);
   if(e!==epoch)return no("CANCELLED");
+  if(z.ok)previewQuotaBlocked=false;
   if(!z.ok){if(expired(z)){disconnect();return z}status("stale",z.code);return z}
   if(z.data?.notModified===true){
    if(!deltaView||!projection||!model||z.data.actor!==projection.actor||z.data.generation!==projection.generation||(z.data.historyMode??"full")!==(projection.historyMode??"full")){status("stale","INVALID_VIEW");return no("INVALID_VIEW")}
