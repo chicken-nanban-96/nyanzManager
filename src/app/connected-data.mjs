@@ -161,6 +161,9 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
    // Re-read on known success or conflict. A failed refresh never converts a
    // confirmed mutation into a retryable failure.
    if(z.ok||["CONFLICT","STALE_REVISION","STALE_NOTIFICATION_GENERATION","STALE_GENERATION"].includes(z.code)){
+    // The server already attempted this projection and hit the provider quota.
+    // Do not repeat the same expensive read; the mutation result stays confirmed.
+    if(z.viewCode==="FIRESTORE_QUOTA"&&!Object.hasOwn(z,"view")&&!Object.hasOwn(z,"viewDelta")){status("stale","FIRESTORE_QUOTA");return {...z,refreshRequired:true,refreshCode:"FIRESTORE_QUOTA"}}
     const inlineTrash=trashWrite&&Object.hasOwn(z,"view");
     let r=trashWrite?(inlineTrash?acceptInline(z.view):await refreshInner(e,true)):Object.hasOwn(z,"viewDelta")?acceptDelta(z.viewDelta):Object.hasOwn(z,"view")?acceptInline(z.view):await refreshInner(e);
     if(trashWrite&&!r.ok&&inlineTrash&&e===epoch)r=await refreshInner(e,true);
