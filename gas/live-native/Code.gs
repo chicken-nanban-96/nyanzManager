@@ -2406,10 +2406,10 @@ function createNotifications({members=["fixture-admin","fixture-member"],now=()=
  function setMany(user,patches){if(!settings.has(user))return fail("FORBIDDEN");if(!patches||typeof patches!=="object"||Array.isArray(patches)||Object.keys(patches).some(k=>!has(kinds,k)))return fail("INVALID_SETTING");const before=clone(settings.get(user)),g=generation;for(const [k,p] of Object.entries(patches)){const r=set(user,k,p);if(!r.ok){settings.set(user,before);generation=g;return r}}return getSettings(user)}
  function reset(user){if(!settings.has(user))return fail("FORBIDDEN");if(JSON.stringify(settings.get(user))!==JSON.stringify(defaults())){settings.set(user,defaults());generation++}return getSettings(user)}
  // Internal scheduler only. Input is synthetic, already-authorized event candidates.
- function generate(events){if(!Array.isArray(events))return fail("INVALID_EVENTS");const t=now();if(!Number.isFinite(t))return fail("INVALID_TIME");
+ function generate(events,{daily=false}={}){if(!Array.isArray(events))return fail("INVALID_EVENTS");const t=now();if(!Number.isFinite(t))return fail("INVALID_TIME");
  for(const e of events){if(!e||!has(kinds,e.kind)||!valid(e.occurrenceId)||!Number.isSafeInteger(e.at)||Math.abs(e.at)>8640000000000000||!Array.isArray(e.recipients)||e.recipients.some(m=>!settings.has(m))||(e.kind==="other_update"&&!settings.has(e.actor))||(e.target!=null&&(!valid(e.target.id)||!valid(e.target.type))))return fail("INVALID_EVENT")}
  let count=0;for(const e of events){for(const user of new Set(e.recipients)){if(e.kind==="other_update"&&user===e.actor)continue;const s=settings.get(user)[e.kind],due=e.at-s.leadMinutes*60000,key=e.kind+":"+e.occurrenceId;
- if(!s.app&&!s.push||t<due||inbox.get(user).has(key))continue;
+ if(!s.app&&!s.push||(daily&&timed.has(e.kind)?Math.floor((t+9*3600000)/86400000)<Math.floor((due+9*3600000)/86400000):t<due)||inbox.get(user).has(key))continue;
  inbox.get(user).set(key,{id:"notification-"+ ++sequence,userId:user,kind:e.kind,dedupeKey:key,target:e.target?{id:e.target.id,type:e.target.type}:null,createdAt:new Date(t).toISOString(),scheduledAt:new Date(due).toISOString(),readAt:null,delivery:{appState:s.app?"available":"disabled",pushState:s.push?"not_connected":"disabled"},summary:summaries[e.kind]});count++}}
  if(count)generation++;return ok({count})}
  function list(user,unreadOnly=false){if(!inbox.has(user))return fail("FORBIDDEN");const all=[...inbox.get(user).values()].filter(n=>n.delivery.appState==="available");return ok({items:clone(all.filter(n=>!unreadOnly||!n.readAt).reverse()),unreadCount:all.filter(n=>!n.readAt).length})}
@@ -2542,14 +2542,14 @@ function createAppData({createP03,seedP03,createMedical,seedMedical,createNotes,
  function exportCalendar(r,duration=60){if(!r||!["appointment","calendarEvent","examinationPlan"].includes(r.type))return {ok:false,code:"INVALID_EVENT"};const day=date(r);if(!/^\d{4}-\d{2}-\d{2}$/.test(day)||!Number.isFinite(Date.parse(day+"T00:00:00Z")))return {ok:false,code:"DATE_REQUIRED"};const clock=r.scheduled?.time??r.time??null;let start=day,end=new Date(Date.parse(day+"T00:00:00Z")+86400000).toISOString().slice(0,10);
  if(clock){if(!Number.isInteger(duration)||duration<1||duration>1440)return {ok:false,code:"INVALID_DURATION"};start=day+"T"+clock+":00+09:00";if(!Number.isFinite(Date.parse(start)))return {ok:false,code:"INVALID_DATE"};end=new Date(Date.parse(start)+duration*60000).toISOString().replace(/\.\d{3}Z$/,"Z")}
  return calendarIcs({id:r.type+"-"+r.id,title:"にゃんまね（架空） "+title(r),start,end,allDay:!clock,stamp:now().replace(/\.\d{3}Z$/,"Z")})}
- function notificationPreview(){
+ function notificationPreview({daily=false}={}){
  const t=Date.parse(now()),due=[],dayTime=d=>Date.parse(d+"T09:00:00+09:00");
  const add=(kind,r,at,key)=>{if(!Number.isFinite(at)||at<t-86400000)return;const safe=String(key).replace(/[^A-Za-z0-9_-]/g,"-");if(safe.length>100)return;due.push({kind,occurrenceId:safe,at,recipients:[A,B],target:{type:r.type,id:r.id}})};
  for(const r of list("appointment").filter(r=>!relations(r).some(x=>x.kind==="appointment_visit")))add("appointment",r,Date.parse(r.scheduled.date+"T"+r.scheduled.time+":00+09:00"),r.id+"-"+r.scheduled.date+"-"+r.scheduled.time);
  for(const r of list("examinationPlan"))if(r.plannedDate?.precision==="day"&&planStatus(r)!=="実施済み")add("examination_plan",r,dayTime(r.plannedDate.value),r.id+"-"+r.plannedDate.value);
  for(const r of list("membership"))if(r.expiryDate?.precision==="day"){const at=dayTime(r.expiryDate.value);add("membership_expiry",r,at,r.id+"-"+r.expiryDate.value);if(medical.remaining(r.id).some(b=>b.remaining>0))add("unused_benefit",r,at,r.id+"-"+r.expiryDate.value)}
  const localYear=Number(new Date(t+9*3600000).toISOString().slice(0,4));for(const y of [localYear,localYear+1])for(let m=1;m<=12;m++)for(const e of anniversaries(y+"-"+String(m).padStart(2,"0")))add("anniversary",get("cat",e.id),dayTime(e.date),e.id+"-"+e.occurrenceKey+"-"+e.date);
- return notifications.generate(due)}
+ return notifications.generate(due,{daily})}
  function catAppearance(r,fields,operationId=uuid()){if(!r||r.type!=="cat")return {ok:false,code:"INVALID_CAT"};const z=domain.catAppearance({id:r.id,revision:r.revision,operationId,...fields});if(z.ok){sync();syncRefs()}return z}
  const relationKinds={appointment_visit:["appointment","visit"],visit_examination:["visit","examination"],visit_concern:["visit","concern"],plan_appointment:["examinationPlan","appointment"],plan_examination:["examinationPlan","examination"],benefit_examination:["benefitUse","examination"]};
  function relations(r){return medical.list("relation").filter(x=>(x.from.type===r.type&&x.from.id===r.id)||(x.to.type===r.type&&x.to.id===r.id))}
@@ -2706,12 +2706,12 @@ function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,n
  // Owner-only method. Never exposed through the request router.
  function initializeFixtures(){try{return withRequest(()=>{checkAuth(port.readAuth());const data=createDemoData({uuid,now:()=>new Date(now()).toISOString()});return journal.initialize(data.snapshot())})}catch(e){return no(e.message==="BUSY"?"BUSY":"MAINTENANCE")}}
  // Owner-only tick, suitable for a time-driven GAS trigger. No HTTP route.
- function runScheduledNotifications(){
+ function runScheduledNotifications({daily=false}={}){
   try{return withRequest(()=>{
    checkAuth(port.readAuth());let bounded=false,current;if(typeof journal.readScheduledCurrent==="function"&&typeof journal.commitScheduledNotifications==="function"){current=journal.readScheduledCurrent();bounded=current.ok;if(!bounded&&current.code!=="NOT_IMPLEMENTED")return current}if(!bounded)current=journal.readCurrent({metadataOnly:deferMedia});if(!current.ok)return current;
    const {snapshot,generation,media,mediaQuota=null}=current.data,originals=new Map(media.map(m=>[m.id,m]));
    const model=createDemoData({initialState:snapshot,actor:"fixture-admin",mediaLookup:id=>originals.get(id),uuid,now:()=>new Date(now()).toISOString()});
-   const z=model.notificationPreview();if(!z.ok)return z;
+   const z=model.notificationPreview({daily});if(!z.ok)return z;
    // Operational alerts use the same per-recipient preferences and daily JST deduplication.
    // Optional quota/status failures must not interrupt appointment notifications.
    const at=now(),dayKey=t=>Number.isSafeInteger(t)&&t>=0&&t<=at?new Date(t+9*3600000).toISOString().slice(0,10):null,day=dayKey(at),events=[];
@@ -5442,7 +5442,7 @@ function nfBackupState_(p){const raw=p.get("P03L_FS_BACKUP_STATE");if(raw!==null
 function nfBackupDue_(s,now){const days={off:0,daily:1,weekly:7,monthly:30}[s.schedule];return !!(s.active?!s.active.paused:s.requestedAt!==null||days&&(s.lastCheckedAt===null||now-s.lastCheckedAt>=days*86400000))}
 function nfBackupContinuation_(d){const s=nfBackupState_(d.properties);liveReconcileMaintenanceTrigger_("tickNyanzBackupContinuation",!!(s.active?!s.active.paused:s.requestedAt!==null),5)}
 function nfDailyMaintenance_(d,force=false){return nfLock_(d.lock,()=>{const p=d.properties;if(!force&&p.get("P03L_DAILY_MAINTENANCE")==="v1")return nfOk_({unchanged:true});const daily=["tickNyanzDailyNotifications","tickNyanzDailyBackup"],obsolete=new Set(["runP03gNotifications","tickNyanzLiveBackup","tickNyanzLiveImport","tickNyanzOriginalNames","tickNyanzPortableBackup","tickNyanzPortableRestore","tickNyanzRecordTrial","tickNyanzRecordMigration","tickNyanzFreshBackup","tickNyanzThumbnailWarmup","tickNyanzLiveStorageOptimization","resumeNyanzRecordTrial","tickNyanzFirestoreMigration"]),rows=ScriptApp.getProjectTriggers();/* Keep old triggers until both replacements have been created successfully. */for(const name of daily){const found=rows.filter(t=>t.getHandlerFunction()===name);if(!found.length)ScriptApp.newTrigger(name).timeBased().atHour(name==="tickNyanzDailyNotifications"?8:9).everyDays(1).inTimezone("Asia/Tokyo").create();for(const t of found.slice(1))ScriptApp.deleteTrigger(t)}for(const t of rows)if(obsolete.has(t.getHandlerFunction()))ScriptApp.deleteTrigger(t);nfBackupContinuation_(d);p.set("P03L_DAILY_MAINTENANCE","v1");return nfOk_({notificationChecksPerDay:1,backupChecksPerDay:1})})}
-function nfNotificationTick_(d){try{nfAssert_(nfRoute_(d)&&p03gHttpEnabled_(d.properties),"DISABLED");nfDailyMaintenance_(d);return nfLock_(LockService.getUserLock(),()=>{const p=d.properties,day=new Date(d.nowMs()+9*3600000).toISOString().slice(0,10),key="P03L_NOTIFICATION_DAILY_ATTEMPT";if(p.get(key)===day)return {ok:true,code:"ALREADY_CHECKED_TODAY"};p.set(key,day);const r=nfServer_(d,{http:true}).runScheduledNotifications();if(r.code==="BUSY")p.remove(key);return r})}catch(e){return nfError_(e)}}
+function nfNotificationTick_(d){try{nfAssert_(nfRoute_(d)&&p03gHttpEnabled_(d.properties),"DISABLED");nfDailyMaintenance_(d);return nfLock_(LockService.getUserLock(),()=>{const p=d.properties,day=new Date(d.nowMs()+9*3600000).toISOString().slice(0,10),key="P03L_NOTIFICATION_DAILY_ATTEMPT";if(p.get(key)===day)return {ok:true,code:"ALREADY_CHECKED_TODAY"};p.set(key,day);const r=nfServer_(d,{http:true}).runScheduledNotifications({daily:true});if(r.code==="BUSY")p.remove(key);return r})}catch(e){return nfError_(e)}}
 function tickNyanzDailyNotifications(){const r=nfNotificationTick_(p03gLiveDeps_());console.log(JSON.stringify(r));return r}
 function tickNyanzDailyBackup(){const r=nfBackupTick_(p03gLiveDeps_());console.log(JSON.stringify(r));return r}
 function tickNyanzBackupContinuation(){return tickNyanzDailyBackup()}
