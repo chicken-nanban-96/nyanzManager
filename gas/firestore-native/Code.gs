@@ -210,7 +210,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
        if(!v&&!put&&typeof journal.readOriginalThumbnail==="function"){const z=journal.readOriginalThumbnail(original.id,generation);if(z.ok){const h=hex(z.data.bytes),sha256=thumbnailStore.hash(h),proposed={schema:2,originalId:original.id,originalSha:original.sha256,mime:z.data.mime,hex:h,sha256};if(thumbnailStore.cacheProvider===true)try{save(proposed)}catch{}return ok({id:original.id,mime:z.data.mime,hex:h,sha256})}if(!["THUMBNAIL_NOT_FOUND","NOT_IMPLEMENTED"].includes(z.code))return z}
        if(!v)return no("THUMBNAIL_NOT_FOUND");
        return ok({id:original.id,mime:v.mime??"image/jpeg",hex:v.hex,sha256:v.sha256});
-      }catch(e){return no(e.message==="NOT_IMPLEMENTED"?"NOT_IMPLEMENTED":"THUMBNAIL_UNAVAILABLE")}
+      }catch(e){return no(["NOT_IMPLEMENTED","FIRESTORE_QUOTA","FIRESTORE_ACCESS"].includes(e.message)?e.message:"THUMBNAIL_UNAVAILABLE")}
      }
      if(action==="media.readLarge"){
       if(!largeMedia||!binaryTransfer||!exact(p,["id","offset","length"])||!revision(p.offset)||!Number.isSafeInteger(p.length)||p.length<1||p.length>(journal.mediaLimits?.rangeReadLimit??2*1024*1024))return no("VALIDATION_ERROR");
@@ -738,7 +738,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
     const write=journal.commit(next,generation,lookup);if(!write.ok)return no(write.code||"MAINTENANCE");
     return resultOf(entry.entry);
    })
-  }catch(e){return no(["BUSY","INTEGRITY_ERROR","WRITE_FAILED","OUTCOME_UNKNOWN","SIZE_LIMIT","STALE_GENERATION"].includes(e.message)?e.message:"MAINTENANCE")}
+  }catch(e){return no(["BUSY","INTEGRITY_ERROR","WRITE_FAILED","OUTCOME_UNKNOWN","SIZE_LIMIT","STALE_GENERATION","FIRESTORE_QUOTA","FIRESTORE_ACCESS"].includes(e.message)?e.message:"MAINTENANCE")}
  }
  return {dispatch};
 }
@@ -2077,10 +2077,12 @@ const fail=code=>{throw Error(code)},assert=(x,code="INTEGRITY_ERROR")=>{if(!x)f
 function createNativeFirestoreTransport({project,namespace,request,allowLab=false,byteSize}){
  assert((/^nyanz-fs-[a-z0-9][a-z0-9-]{2,17}$/.test(project||"")||allowLab===true&&/^nyanz-lab-[a-z0-9][a-z0-9-]{2,17}$/.test(project||""))&&!project.endsWith("-")&&/^native_[a-z0-9]{12,32}$/.test(namespace||"")&&typeof request==="function"&&typeof byteSize==="function","INVALID_CONFIG");
  const base="projects/"+project+"/databases/(default)/documents",prefix=base+"/"+namespace+"/",name=id=>{assert(valid(id));return prefix+id};
+ let quotaRejected=false;
  function call(method,path,body,missing=false){
+  if(quotaRejected)fail("FIRESTORE_QUOTA");
   const r=request({method,url:"https://firestore.googleapis.com/v1/"+path,body});assert(r&&Number.isInteger(r.status),"FIRESTORE_TRANSPORT");
   if(missing&&r.status===404)return null;
-  if(r.status<200||r.status>=300){let code;try{code=JSON.parse(r.text).error.status}catch{}if(["ABORTED","FAILED_PRECONDITION","ALREADY_EXISTS"].includes(code))fail("CONFLICT");if(r.status===429||code==="RESOURCE_EXHAUSTED")fail("FIRESTORE_QUOTA");if(r.status===403||r.status===401)fail("FIRESTORE_ACCESS");fail("WRITE_FAILED")}
+  if(r.status<200||r.status>=300){let code;try{code=JSON.parse(r.text).error.status}catch{}if(["ABORTED","FAILED_PRECONDITION","ALREADY_EXISTS"].includes(code))fail("CONFLICT");if(r.status===429||code==="RESOURCE_EXHAUSTED"){quotaRejected=true;fail("FIRESTORE_QUOTA")}if(r.status===403||r.status===401)fail("FIRESTORE_ACCESS");fail("WRITE_FAILED")}
   try{return JSON.parse(r.text)}catch{try{return r.text.trim().split(/\n+/).map(JSON.parse)}catch{fail("FIRESTORE_RESPONSE")}}
  }
  function unpack(d){assert(typeof d?.name==="string"&&d.name.startsWith(prefix)&&typeof d.updateTime==="string");const id=d.name.slice(prefix.length),f=d.fields;assert(valid(id)&&typeof f?.kind?.stringValue==="string"&&typeof f?.value?.stringValue==="string");let value;try{value=JSON.parse(f.value.stringValue)}catch{fail("INTEGRITY_ERROR")}assert(value&&value.kind===f.kind.stringValue&&(!f.target||f.target.stringValue===value.target));return {id,version:d.updateTime,value}}
@@ -2262,7 +2264,7 @@ function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSiz
  // v3 counters are not a unique commit receipt. On ambiguous transport failure,
  // confirm the intended changed rows only, rather than assuming equal counters
  // prove this request won. The successful path performs no additional reads.
- function publish(changes,previous,next){try{store.commit(changes);return ok(true)}catch(e){if(e.message==="SIZE_LIMIT")throw e;const actual=store.get("head");if(!actual||!same(actual.value,next)){if(actual&&previous&&same(actual.value,previous.value))return no(e.message==="CONFLICT"?"STALE_GENERATION":e.message==="WRITE_FAILED"?"WRITE_FAILED":"OUTCOME_UNKNOWN");return no("OUTCOME_UNKNOWN")}if(next.format==="native-v3"){const targets=changes.filter(c=>c.id!=="head");for(let i=0;i<targets.length;i+=100){const batch=targets.slice(i,i+100),rows=store.getMany(batch.map(c=>c.id));if(!batch.every((c,k)=>c.value===null?rows[k]===null:rows[k]&&same(rows[k].value,c.value)))return no("OUTCOME_UNKNOWN")}}return ok(true)}}
+ function publish(changes,previous,next){try{store.commit(changes);return ok(true)}catch(e){if(e.message==="SIZE_LIMIT"||e.message==="FIRESTORE_QUOTA"||e.message==="FIRESTORE_ACCESS")throw e;const actual=store.get("head");if(!actual||!same(actual.value,next)){if(actual&&previous&&same(actual.value,previous.value))return no(e.message==="CONFLICT"?"STALE_GENERATION":e.message==="WRITE_FAILED"?"WRITE_FAILED":"OUTCOME_UNKNOWN");return no("OUTCOME_UNKNOWN")}if(next.format==="native-v3"){const targets=changes.filter(c=>c.id!=="head");for(let i=0;i<targets.length;i+=100){const batch=targets.slice(i,i+100),rows=store.getMany(batch.map(c=>c.id));if(!batch.every((c,k)=>c.value===null?rows[k]===null:rows[k]&&same(rows[k].value,c.value)))return no("OUTCOME_UNKNOWN")}}return ok(true)}}
  function shareChangedMedia(changes,prior){
   if(typeof backend.shareOriginal!=="function")return;
   for(const c of changes){
