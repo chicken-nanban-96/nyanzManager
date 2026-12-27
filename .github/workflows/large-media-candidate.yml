@@ -33,3 +33,4 @@ jobs:
       - run: node scripts/build-live-pages.mjs --check
       - run: node src/app/run-ui-checks.mjs
       - run: node src/app/run-media-checks.mjs
+      - run: node tests/real-media-browser-checks.mjs
