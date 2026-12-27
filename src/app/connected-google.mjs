@@ -48,7 +48,7 @@ if(!allowed||!cleaned||!validGoogleConfig(config)){
  if(callback)run(async()=>{
   msg("");const r=await flow.complete(search);
   if(!r.ok){msg("ログインが拒否されたか、認証の有効期限が切れました。");return}
-  if(leaving)return;token=r.session;tab.save(r);await connect(r.view??null);
+  if(leaving)return;token=r.session;tab.save(r);if(r.viewCode==="FIRESTORE_QUOTA"){token=null;msg("Firestoreの利用制限に達しました（FIRESTORE_QUOTA）。認証は保存しました。時間をおいて画面を更新してください。");return}await connect(r.view??null);
  });
  else{flow.clear();const saved=tab.read();if(saved){token=saved.session;run(()=>connect())}else{login.disabled=false;msg("")}}
 }
