@@ -47,7 +47,7 @@ for(const x of items.slice(7))assert.equal((await p.preview(x.id)).ok,true);
 assert.equal(p.url(first),null);assert.equal(p.thumbnailUrl(first),preview);assert.equal(revoked.has(preview),false);p.clear();assert.ok(revoked.has(preview));
 console.log("JPEG/PNG/HEIC/MOV/MP4/PDF byte signatures and metadata, malformed batch fallback, independent preview lifetime passed.");
 let cached="{broken",repairs=0,provider=0,allowed=true;
-const journal={mediaLimits:{nativeOriginals:true},readMediaItemCurrent:()=>ok({generation:1,media:allowed?[meta]:[]}),readOriginalThumbnail:()=>{provider++;return ok({bytes:png,mime:"image/png"})}};
+const journal={mediaLimits:{nativeOriginals:true},readMediaCurrent:()=>{throw Error("FULL_MEDIA_SCAN")},readMediaItemCurrent:()=>ok({generation:1,media:allowed?[meta]:[]}),readOriginalThumbnail:()=>{provider++;return ok({bytes:png,mime:"image/png"})}};
 const gateway=createCommandGateway({mode:"SYNTHETIC_ONLY",auth:{dispatch:()=>ok({user:{userId:"fixture-admin",role:"admin"}})},journal,withRequestLock:fn=>fn(),byteSize:s=>new TextEncoder().encode(s).length,detectMedia,deferMedia:true,thumbnailStore:{hash,read:()=>cached,write:(_k,v)=>{cached=v;return v},repair:(_k,v)=>{repairs++;cached=v;return v},cacheProvider:true}});
 const get=()=>gateway.dispatch({apiVersion:1,requestId:"fixture",auth:"t".repeat(43),action:"media.thumbnail.get",payload:{id:meta.id}});
 assert.equal(get().data.mime,"image/png");assert.equal(repairs,1);assert.equal(provider,1);assert.equal(get().ok,true);assert.equal(provider,1);
