@@ -11,3 +11,11 @@ assert.equal(n.generate([today,tomorrow],{daily:true}).data.count,0);
 assert.equal(n.list(a).data.items.length,1);
 n=make();assert.ok(n.set(a,"appointment",{leadMinutes:1440}).ok);assert.equal(n.generate([tomorrow],{daily:true}).data.count,1);assert.equal(n.list(b).data.items.length,0);
 console.log("Daily reminder date/lead-time and duplicate prevention: passed.");
+
+let providerCalls=0;
+const store=createNativeFirestoreTransport({project:"nyanz-fs-fixture",namespace:"native_123456789abc",byteSize:s=>Buffer.byteLength(s),request:()=>{providerCalls++;return {status:429,text:JSON.stringify({error:{status:"RESOURCE_EXHAUSTED"}})}}});
+assert.throws(()=>store.get("head"),/FIRESTORE_QUOTA/);
+for(let i=0;i<20;i++)assert.throws(()=>store.get("head"),/FIRESTORE_QUOTA/);
+assert.throws(()=>store.query({kinds:["record"]}),/FIRESTORE_QUOTA/);
+assert.equal(providerCalls,1);
+console.log("Provider quota rejection: one request per transport instance, no rejected retry.");
