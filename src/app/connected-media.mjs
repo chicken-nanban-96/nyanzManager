@@ -182,7 +182,7 @@ function createConnectedMedia({run,previewRun=run,refreshLimits=null,sendDirect,
  async function preview(id,{explicit=false}={}){
   const e=epoch,m=known.get(id);if(!m||(!m.mime.startsWith("image/")&&m.mime!=="application/pdf"&&!m.mime.startsWith("video/")))return no("MEDIA_TYPE");
   const isImage=m.mime.startsWith("image/"),isVideo=m.mime.startsWith("video/"),runner=explicit?run:previewRun;
-  if(smallImage(m)){const cached=thumbnailUrl(id);if(cached)return {ok:true,data:{url:cached}};const z=await load(id,runner);if(z.ok&&thumbnailUrl(id))return {ok:true,data:{url:thumbnailUrl(id)}};if(!z.ok&&!["BUSY","CANCELLED","UNAUTHENTICATED","SESSION_EXPIRED","FORBIDDEN","NOT_FOUND"].includes(z.code)){const fallback=await sharedPreview(id,false,runner);if(fallback.ok)return fallback}return z.ok?no("THUMBNAIL_UNAVAILABLE"):z}
+  if(smallImage(m)){const cached=thumbnailUrl(id);if(cached)return {ok:true,data:{url:cached}};const z=await load(id,runner);if(z.ok&&thumbnailUrl(id))return {ok:true,data:{url:thumbnailUrl(id)}};if(!z.ok&&!["BUSY","CANCELLED","UNAUTHENTICATED","SESSION_EXPIRED","FORBIDDEN","NOT_FOUND","FIRESTORE_QUOTA"].includes(z.code)){const fallback=await sharedPreview(id,false,runner);if(fallback.ok)return fallback}return z.ok?no("THUMBNAIL_UNAVAILABLE"):z}
   let prior=thumbnailUrl(id);
   // Prefer bytes already in memory. Never fetch the original again just to
   // create its thumbnail, and don't block the foreground to sync a preview.
@@ -191,7 +191,7 @@ function createConnectedMedia({run,previewRun=run,refreshLimits=null,sendDirect,
   if(!prior&&!thumbAttempted.has(id)&&sharedThumbs&&published.has(id)){
    const remote=await sharedPreview(id,false,runner);
    if(remote.ok)return remote;if(e!==epoch)return no("CANCELLED");
-   if(["BUSY","CANCELLED","UNAUTHENTICATED","SESSION_EXPIRED","FORBIDDEN","NOT_FOUND"].includes(remote.code))return remote;
+   if(["BUSY","CANCELLED","UNAUTHENTICATED","SESSION_EXPIRED","FORBIDDEN","NOT_FOUND","FIRESTORE_QUOTA"].includes(remote.code))return remote;
   }
   if(!prior){
    if(!isImage)return no("THUMBNAIL_NOT_FOUND");
@@ -229,7 +229,7 @@ function createConnectedMedia({run,previewRun=run,refreshLimits=null,sendDirect,
    if(!Array.isArray(items)||items.length!==keys.length||items.some((v,j)=>v?.id!==keys[j])){batchPreview=false;local.push(...keys);continue}
    for(const item of items){
     const id=item.id,m=known.get(id);if(!m){out.set(id,no("CANCELLED"));continue}
-    if(!item.ok){if(!["BUSY","CANCELLED","UNAUTHENTICATED","SESSION_EXPIRED","FORBIDDEN","NOT_FOUND"].includes(item.code)&&m.mime.startsWith("image/")&&m.size<=cacheLimit){local.push(id)}else out.set(id,item);continue}
+    if(!item.ok){if(!["BUSY","CANCELLED","UNAUTHENTICATED","SESSION_EXPIRED","FORBIDDEN","NOT_FOUND","FIRESTORE_QUOTA"].includes(item.code)&&m.mime.startsWith("image/")&&m.size<=cacheLimit){local.push(id)}else out.set(id,item);continue}
     if(item.original!==smallImage(m)){local.push(id);continue}
     if(item.original){const r=await acceptNative(id,item,e);if(r.ok&&thumbnailUrl(id))out.set(id,{ok:true,data:{url:thumbnailUrl(id)}});else if(m.mime.startsWith("image/")&&m.size<=cacheLimit)local.push(id);else out.set(id,r.ok?no("THUMBNAIL_UNAVAILABLE"):r)}
     else{const r=await acceptThumb(id,item,e);if(!r.ok&&m.mime.startsWith("image/")&&m.size<=cacheLimit)local.push(id);else out.set(id,r)}
