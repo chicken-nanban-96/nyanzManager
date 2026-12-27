@@ -72,15 +72,15 @@ import {packetFromRows,editableDoc} from "./rich.mjs";
   if(action==="media.preview.batch"){batches++;return {ok:true,data:{items:p.ids.map(id=>id===small.id?{id,original:true,ok:true,data:payload(small)}:{id,original:false,ok:true,data:thumb})}}}
   throw Error(action);
  };
- const fresh=()=>createConnectedMedia({uuid:()=>"x",makeThumbnail:async()=>jpg,makeURL:()=> "blob:preview",revokeURL:()=>{},run:fn=>fn(call)});
+ let previewUrls=0;const fresh=()=>createConnectedMedia({uuid:()=>"x",makeThumbnail:async()=>jpg,makeURL:()=> "blob:preview-"+(++previewUrls),revokeURL:()=>{},run:fn=>fn(call)});
  const a=fresh();a.configure({nativeOriginals:true,batchPreview:true});a.install([small,meta]);
  const batch=await a.previewMany([small.id,meta.id]);assert.ok(batch.get(small.id).ok);assert.ok(batch.get(meta.id).ok);assert.equal(batches,1);assert.equal(reads,0);assert.equal(puts,0);assert.deepEqual(a.bytes(small.id),jpg);assert.equal(a.bytes(meta.id),null);
- assert.equal((await a.previewMany([small.id,meta.id])).get(small.id).ok,true);assert.equal(batches,1);assert.equal(a.thumbnailUrl(small.id),a.url(small.id));
+ assert.equal((await a.previewMany([small.id,meta.id])).get(small.id).ok,true);assert.equal(batches,1);assert.ok(a.thumbnailUrl(small.id));assert.ok(a.url(small.id));assert.notEqual(a.thumbnailUrl(small.id),a.url(small.id));
  const b=fresh();b.configure({nativeOriginals:true});b.install([small]);assert.ok((await b.preview(small.id)).ok);assert.equal(reads,1);assert.equal(puts,0);assert.equal(b.thumbnailNeedsSync(small.id),false);
  const c=fresh();c.configure({nativeOriginals:true});assert.ok((await c.add(new Blob([big],{type:"image/jpeg"}))).ok);c.install([meta]);assert.ok(c.thumbnailNeedsSync(meta.id));assert.ok((await c.preview(meta.id)).ok);assert.equal(puts,1);assert.equal(uploads,1);
  const d=fresh();d.configure({nativeOriginals:true});d.install([meta]);assert.ok((await d.preview(meta.id)).ok);assert.equal(reads,1);assert.equal(puts,1);
- const retryCalls=[];const recovery=createConnectedMedia({uuid:()=>"x",makeURL:()=>"blob:recovered",revokeURL:()=>{},run:fn=>fn(async(action,p)=>{retryCalls.push(action);if(action==="media.preview.batch")return {ok:false,code:"OUTCOME_UNKNOWN"};return call(action,p)})});
- recovery.configure({nativeOriginals:true,batchPreview:true});recovery.install([small,meta]);const recovered=await recovery.previewMany([small.id,meta.id]);assert.ok(recovered.get(small.id).ok);assert.ok(recovered.get(meta.id).ok);assert.deepEqual(retryCalls,["media.preview.batch","media.readNative","media.thumbnail.get"]);assert.equal(recovery.thumbnailUrl(small.id),recovery.url(small.id));
+ const retryCalls=[];let recoveryUrls=0;const recovery=createConnectedMedia({uuid:()=>"x",makeURL:()=>"blob:recovered-"+(++recoveryUrls),revokeURL:()=>{},run:fn=>fn(async(action,p)=>{retryCalls.push(action);if(action==="media.preview.batch")return {ok:false,code:"OUTCOME_UNKNOWN"};return call(action,p)})});
+ recovery.configure({nativeOriginals:true,batchPreview:true});recovery.install([small,meta]);const recovered=await recovery.previewMany([small.id,meta.id]);assert.ok(recovered.get(small.id).ok);assert.ok(recovered.get(meta.id).ok);assert.deepEqual(retryCalls,["media.preview.batch","media.readNative","media.thumbnail.get"]);assert.ok(recovery.thumbnailUrl(small.id));assert.ok(recovery.url(small.id));assert.notEqual(recovery.thumbnailUrl(small.id),recovery.url(small.id));
  console.log("Original small-image display, batched previews, no duplicate small-image fetch, larger-image thumbnail sync and reuse passed.");
 }
 
