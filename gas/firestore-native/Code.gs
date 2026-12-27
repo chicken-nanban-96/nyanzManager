@@ -1864,7 +1864,7 @@ function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,n
  // Owner-only tick, suitable for a time-driven GAS trigger. No HTTP route.
  function runScheduledNotifications({daily=false}={}){
   try{return withRequest(()=>{
-   checkAuth(port.readAuth());let bounded=false,current;if(typeof journal.readScheduledCurrent==="function"&&typeof journal.commitScheduledNotifications==="function"){current=journal.readScheduledCurrent();bounded=current.ok;if(!bounded&&current.code!=="NOT_IMPLEMENTED")return current}if(!bounded)current=journal.readCurrent({metadataOnly:deferMedia});if(!current.ok)return current;
+   checkAuth(port.readAuth());let bounded=false,current;if(typeof journal.readScheduledCurrent==="function"&&typeof journal.commitScheduledNotifications==="function"){current=journal.readScheduledCurrent({daily});bounded=current.ok;if(!bounded&&current.code!=="NOT_IMPLEMENTED")return current}if(!bounded)current=journal.readCurrent({metadataOnly:deferMedia});if(!current.ok)return current;
    const {snapshot,generation,media,mediaQuota=null}=current.data,originals=new Map(media.map(m=>[m.id,m]));
    const model=createDemoData({initialState:snapshot,actor:"fixture-admin",mediaLookup:id=>originals.get(id),uuid,now:()=>new Date(now()).toISOString()});
    const z=model.notificationPreview({daily});if(!z.ok)return z;
@@ -1888,7 +1888,7 @@ function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,n
    const count=z.data.count+extra.data.count;
    if(!count)return {ok:true,code:"OK",data:{created:0,generation}};
    const next=model.snapshot(),write=bounded?journal.commitScheduledNotifications(next.notifications,generation):journal.commit(next,generation);
-   return write.ok?{ok:true,code:"OK",data:{created:count,generation:write.data.generation}}:write;
+   return write.ok?{ok:true,code:"OK",data:{created:write.data.created??count,generation:write.data.generation}}:write;
   })}catch(e){return no(["BUSY","DISABLED","INTEGRITY_ERROR","SIZE_LIMIT"].includes(e.message)?e.message:"MAINTENANCE")}
  }
  // Deltas only compare two authorized projections inside the same request lock.
@@ -2295,27 +2295,31 @@ function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSiz
  function initialize(s,lookup=()=>null){return locked(()=>{if(head()||store.get("restore"))return no("ALREADY_INITIALIZED");return write(s,collect(s,[],lookup),null,0)})}
  // The owner scheduler depends on cats, reservations, plans, memberships,
  // benefit uses, relations and notification state. It never needs old ledgers.
- function readScheduledCurrent(){return locked(()=>{
-  const h=head();assert(validHead(h));if(!isIndexedHead(h.value)||!scope)return no("NOT_IMPLEMENTED");const compact=h.value.format==="native-v3",docs=store.query({kinds:["notification","aux","setting",...(!compact?["media"]:[])]});
+ function readScheduledCurrent({daily=false}={}){return locked(()=>{
+  const h=head();assert(validHead(h));if(!isIndexedHead(h.value)||!scope)return no("NOT_IMPLEMENTED");const compact=h.value.format==="native-v3",targeted=compact&&daily,docs=store.query({kinds:[...(!targeted?["notification"]:[]),"aux","setting",...(!compact?["media"]:[])]});
   const types=["cat","appointment","examinationPlan","membership","benefitUse","relation"],rows=store.query({lookups:types.map(t=>"type:"+t)});
   for(const type of types)if(rows.filter(d=>d.value.type===type).length!==(h.value.recordCounts[type]??0))return no("NOT_IMPLEMENTED");
   assert(rows.every(d=>d.value.kind==="record"&&types.includes(d.value.type)&&d.id===recordId(d.value.type,d.value.value.id)&&d.value.value.type===d.value.type));
   const data=reconstruct(h.value.shape,[...docs,...rows],{paged:true}),media=data.media.map(m=>{checkRaw(m);return clean(m)});
   if(!compact)verifyMediaHead(h.value,media);
-  scheduleMemo={head:h,before:copy(data.snapshot.notifications)};return ok({generation:h.value.generation,snapshot:data.snapshot,media,...(compact?{mediaQuota:{count:h.value.mediaCount,bytes:h.value.mediaBytes}}:{})})
+  scheduleMemo={head:h,before:copy(data.snapshot.notifications),targeted};return ok({generation:h.value.generation,snapshot:data.snapshot,media,...(compact?{mediaQuota:{count:h.value.mediaCount,bytes:h.value.mediaBytes}}:{})})
  })}
  function commitScheduledNotifications(next,expected){return locked(()=>{
   const m=scheduleMemo;scheduleMemo=null;if(!m||m.head.value.generation!==expected)return no("STALE_GENERATION");
   const h=m.head,before=m.before;assert(same(next.settings,before.settings)&&gen(next.sequence)&&gen(next.generation));
-  const additions=[];for(const a of actors){assert(next.inbox[a].length>=before.inbox[a].length&&same(next.inbox[a].slice(0,before.inbox[a].length),before.inbox[a]));for(const n of next.inbox[a].slice(before.inbox[a].length)){assert(n.userId===a&&/^notification-[1-9][0-9]*$/.test(n.id));additions.push(n)}}
+  let additions=[];for(const a of actors){assert(next.inbox[a].length>=before.inbox[a].length&&same(next.inbox[a].slice(0,before.inbox[a].length),before.inbox[a]));for(const n of next.inbox[a].slice(before.inbox[a].length)){assert(n.userId===a&&/^notification-[1-9][0-9]*$/.test(n.id));additions.push(n)}}
   if(!additions.length){assert(same(next,before));return ok({generation:expected})}
   additions.sort((a,b)=>Number(a.id.slice(13))-Number(b.id.slice(13)));assert(next.sequence===before.sequence+additions.length&&next.generation>before.generation&&additions.every((n,i)=>Number(n.id.slice(13))===before.sequence+i+1));
+  // A daily native-v3 scan does not load old notifications. Check only the
+  // dedupe keys of due candidates under the same request lock, then assign
+  // contiguous IDs to genuinely new notifications. No new index or data migration.
+  if(m.targeted){const lookup=n=>"notify:"+n.userId+":"+n.dedupeKey,keys=additions.map(lookup),existing=new Set();assert(new Set(keys).size===keys.length);for(let i=0;i<keys.length;i+=30){const batch=keys.slice(i,i+30),rows=store.query({lookups:batch});for(const d of rows){const n=d.value.value,k=lookup(n);assert(d.value.kind==="notification"&&d.value.actor===n.userId&&actors.includes(n.userId)&&d.id==="n-"+n.userId+"-"+n.id&&batch.includes(k)&&!existing.has(k));existing.add(k)}}additions=additions.filter(n=>!existing.has(lookup(n))).map((n,i)=>({...n,id:"notification-"+(before.sequence+i+1)}));if(!additions.length)return ok({generation:expected,created:0})}
   assert(additions.length<450,"SIZE_LIMIT");let order=h.value.maxOrder;
   const changes=additions.map(n=>{order+=1024;assert(gen(order));return {id:"n-"+n.userId+"-"+n.id,version:null,value:{kind:"notification",actor:n.userId,value:n,order}}});
-  const generation=expected+1,shape=copy(h.value.shape);shape.notification.generation=next.generation;shape.notification.sequence=next.sequence;
+  const generation=expected+1,shape=copy(h.value.shape);shape.notification.generation=m.targeted?before.generation+1:next.generation;shape.notification.sequence=m.targeted?before.sequence+additions.length:next.sequence;
   const headNext={...h.value,generation,shape,...changedStats(h.value,changes,new Map())};
   const published=publish([...changes,{id:"head",version:h.version,value:headNext}],h,headNext);if(!published.ok)return published;
-  memo=null;headMemo=null;mediaMemo=null;return ok({generation})
+  memo=null;headMemo=null;mediaMemo=null;return ok({generation,...(m.targeted?{created:additions.length}:{})})
  })}
  // Notifications need their own preferences/inbox only; never rebuild medical records or old ledgers.
  function tryNotificationCommand({actor,action,deltaBase=null,prepare}){
