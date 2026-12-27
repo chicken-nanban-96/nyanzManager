@@ -1003,16 +1003,20 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
       if(put&&!original.mime.startsWith("image/")&&!original.mime.startsWith("video/"))return no("MEDIA_TYPE");
       if(!thumbnailStore||!original.sha256)return no("NOT_IMPLEMENTED");
       const validHex=v=>typeof v==="string"&&v.length>=12&&v.length<=98304&&v.length%2===0&&/^[a-f0-9]+$/.test(v);
-      const jpeg=v=>{if(!validHex(v))return false;const b=new Uint8Array(v.length/2);for(let i=0;i<b.length;i++)b[i]=parseInt(v.slice(i*2,i*2+2),16);return detectMedia(b)?.mime==="image/jpeg"};
+      const previewType=v=>{const sample=v.length>70?v.slice(0,66)+v.slice(-4):v,b=new Uint8Array(sample.length/2);for(let i=0;i<b.length;i++)b[i]=parseInt(sample.slice(i*2,i*2+2),16);return detectMedia(b)?.mime};
+      const jpeg=v=>validHex(v)&&previewType(v)==="image/jpeg";
       try{
        const key=thumbnailStore.hash(JSON.stringify([original.id,original.sha256])),parse=raw=>{
         if(raw===null)return null;const v=JSON.parse(raw);
-        if(v?.schema===2){if(!exact(v,["schema","originalId","originalSha","mime","hex","sha256"])||!["image/jpeg","image/png"].includes(v.mime)||typeof v.hex!=="string"||v.hex.length<12||v.hex.length>262144||v.hex.length%2||!/^[a-f0-9]+$/.test(v.hex))throw Error("INTEGRITY_ERROR")}else if(!exact(v,["schema","originalId","originalSha","hex","sha256"])||v.schema!==1||!jpeg(v.hex))throw Error("INTEGRITY_ERROR");if(v.originalId!==original.id||v.originalSha!==original.sha256||thumbnailStore.hash(v.hex)!==v.sha256)throw Error("INTEGRITY_ERROR");
+        if(v?.schema===2){if(!exact(v,["schema","originalId","originalSha","mime","hex","sha256"])||!["image/jpeg","image/png"].includes(v.mime)||typeof v.hex!=="string"||v.hex.length<12||v.hex.length>262144||v.hex.length%2||!/^[a-f0-9]+$/.test(v.hex))throw Error("INTEGRITY_ERROR")}else if(!exact(v,["schema","originalId","originalSha","hex","sha256"])||v.schema!==1||!jpeg(v.hex))throw Error("INTEGRITY_ERROR");if(v.originalId!==original.id||v.originalSha!==original.sha256||previewType(v.hex)!==(v.mime??"image/jpeg")||thumbnailStore.hash(v.hex)!==v.sha256)throw Error("INTEGRITY_ERROR");
         return v;
        };
-       let v=parse(thumbnailStore.read(key));
-       if(!v&&put){if(!jpeg(p.hex))return no("MEDIA_TYPE");const proposed={schema:1,originalId:original.id,originalSha:original.sha256,hex:p.hex,sha256:thumbnailStore.hash(p.hex)};v=parse(thumbnailStore.write(key,JSON.stringify(proposed)))}
-       if(!v&&!put&&typeof journal.readOriginalThumbnail==="function"){const z=journal.readOriginalThumbnail(original.id,generation);if(z.ok){const h=hex(z.data.bytes),sha256=thumbnailStore.hash(h),proposed={schema:2,originalId:original.id,originalSha:original.sha256,mime:z.data.mime,hex:h,sha256};if(thumbnailStore.cacheProvider===true)try{thumbnailStore.write(key,JSON.stringify(proposed))}catch{}return ok({id:original.id,mime:z.data.mime,hex:h,sha256})}if(!["THUMBNAIL_NOT_FOUND","NOT_IMPLEMENTED"].includes(z.code))return z}
+       let raw=null,v=null,repair=false;
+       try{raw=thumbnailStore.read(key)}catch(e){if(e.message!=="INTEGRITY_ERROR"||typeof thumbnailStore.repair!=="function")throw e;repair=true}
+       if(!repair)try{v=parse(raw)}catch(e){if(typeof thumbnailStore.repair!=="function")throw e;repair=true}
+       const save=proposed=>parse((repair?thumbnailStore.repair:thumbnailStore.write)(key,JSON.stringify(proposed)));
+       if(!v&&put){if(!jpeg(p.hex))return no("MEDIA_TYPE");const proposed={schema:1,originalId:original.id,originalSha:original.sha256,hex:p.hex,sha256:thumbnailStore.hash(p.hex)};v=save(proposed)}
+       if(!v&&!put&&typeof journal.readOriginalThumbnail==="function"){const z=journal.readOriginalThumbnail(original.id,generation);if(z.ok){const h=hex(z.data.bytes),sha256=thumbnailStore.hash(h),proposed={schema:2,originalId:original.id,originalSha:original.sha256,mime:z.data.mime,hex:h,sha256};if(thumbnailStore.cacheProvider===true)try{save(proposed)}catch{}return ok({id:original.id,mime:z.data.mime,hex:h,sha256})}if(!["THUMBNAIL_NOT_FOUND","NOT_IMPLEMENTED"].includes(z.code))return z}
        if(!v)return no("THUMBNAIL_NOT_FOUND");
        return ok({id:original.id,mime:v.mime??"image/jpeg",hex:v.hex,sha256:v.sha256});
       }catch(e){return no(e.message==="NOT_IMPLEMENTED"?"NOT_IMPLEMENTED":"THUMBNAIL_UNAVAILABLE")}
@@ -2698,7 +2702,7 @@ function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,n
   return entry?{ok:true,snapshot:next,entry}:no("INTEGRITY_ERROR");
  }
  const largeMedia=typeof largeMediaFactory==="function"?largeMediaFactory({staging,journal}):null;
- const gateway=createCommandGateway({auth,journal,largeMedia,maxStageBytes,prepareVisit,makeNotifications:initialState=>createNotifications({initialState,now}),mode,byteSize,detectMedia,staging,now,hashBytes,binaryTransfer,deferMedia,storageQuota,deltaViews,backupControl,thumbnailStore:deferMedia&&typeof port.readDerived==="function"&&typeof port.writeDerived==="function"?{hash,read:port.readDerived,write:port.writeDerived,cacheProvider:port.cacheProvider===true}:null,withRequestLock(fn){requireRequest();return fn()},makeData:(initialState,actor,mediaLookup,recordCounts)=>createDemoData({initialState,actor,mediaLookup,recordCounts,uuid,now:()=>new Date(now()).toISOString()})});
+ const gateway=createCommandGateway({auth,journal,largeMedia,maxStageBytes,prepareVisit,makeNotifications:initialState=>createNotifications({initialState,now}),mode,byteSize,detectMedia,staging,now,hashBytes,binaryTransfer,deferMedia,storageQuota,deltaViews,backupControl,thumbnailStore:deferMedia&&typeof port.readDerived==="function"&&typeof port.writeDerived==="function"?{hash,read:port.readDerived,write:port.writeDerived,...(typeof port.repairDerived==="function"?{repair:port.repairDerived}:{}),cacheProvider:port.cacheProvider===true}:null,withRequestLock(fn){requireRequest();return fn()},makeData:(initialState,actor,mediaLookup,recordCounts)=>createDemoData({initialState,actor,mediaLookup,recordCounts,uuid,now:()=>new Date(now()).toISOString()})});
  // Owner-only method. Never exposed through the request router.
  function initializeFixtures(){try{return withRequest(()=>{checkAuth(port.readAuth());const data=createDemoData({uuid,now:()=>new Date(now()).toISOString()});return journal.initialize(data.snapshot())})}catch(e){return no(e.message==="BUSY"?"BUSY":"MAINTENANCE")}}
  // Owner-only tick, suitable for a time-driven GAS trigger. No HTTP route.
