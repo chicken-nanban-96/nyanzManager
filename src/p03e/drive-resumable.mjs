@@ -10,7 +10,7 @@ const fields="id,name,mimeType,size,sha256Checksum,parents,trashed";
 function createDriveResumable({request}){
  assert(typeof request==="function");
  const call=p=>{let r;try{r=request(p)}catch{fail("TRANSFER_OUTCOME_UNKNOWN")}assert(r&&Number.isInteger(r.status),"TRANSFER_OUTCOME_UNKNOWN");return r};
- const header=(r,k)=>Object.entries(r.headers||{}).find(([n])=>n.toLowerCase()===k)?.[1]??null;
+ const header=(r,k)=>{const v=Object.entries(r.headers||{}).find(([n])=>n.toLowerCase()===k)?.[1]??null;return Array.isArray(v)?v.length===1?String(v[0]):null:v===null?null:String(v)};
  const session=u=>{assert(typeof u==="string"&&/^https:\/\/(?:www\.googleapis\.com|upload\.googleapis\.com)\/upload\/drive\/v3\/files(?:\?[^#\s]+)$/.test(u)&&u.length<=2048,"INVALID_UPLOAD_SESSION");return u};
  const json=r=>{try{return JSON.parse(r.text)}catch{fail("TRANSFER_OUTCOME_UNKNOWN")}};
  function spec(m){assert(m&&id(m.fileId)&&id(m.rootId)&&typeof m.name==="string"&&m.name.length>0&&m.name.length<=180&&!/[\x00-\x1f\x7f\\/]/.test(m.name)&&typeof m.mime==="string"&&/^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(m.mime)&&size(m.size)&&sha(m.sha256));return m}
