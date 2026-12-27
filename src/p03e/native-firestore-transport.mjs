@@ -4,10 +4,12 @@ const fail=code=>{throw Error(code)},assert=(x,code="INTEGRITY_ERROR")=>{if(!x)f
 function createNativeFirestoreTransport({project,namespace,request,allowLab=false,byteSize}){
  assert((/^nyanz-fs-[a-z0-9][a-z0-9-]{2,17}$/.test(project||"")||allowLab===true&&/^nyanz-lab-[a-z0-9][a-z0-9-]{2,17}$/.test(project||""))&&!project.endsWith("-")&&/^native_[a-z0-9]{12,32}$/.test(namespace||"")&&typeof request==="function"&&typeof byteSize==="function","INVALID_CONFIG");
  const base="projects/"+project+"/databases/(default)/documents",prefix=base+"/"+namespace+"/",name=id=>{assert(valid(id));return prefix+id};
+ let quotaRejected=false;
  function call(method,path,body,missing=false){
+  if(quotaRejected)fail("FIRESTORE_QUOTA");
   const r=request({method,url:"https://firestore.googleapis.com/v1/"+path,body});assert(r&&Number.isInteger(r.status),"FIRESTORE_TRANSPORT");
   if(missing&&r.status===404)return null;
-  if(r.status<200||r.status>=300){let code;try{code=JSON.parse(r.text).error.status}catch{}if(["ABORTED","FAILED_PRECONDITION","ALREADY_EXISTS"].includes(code))fail("CONFLICT");if(r.status===429||code==="RESOURCE_EXHAUSTED")fail("FIRESTORE_QUOTA");if(r.status===403||r.status===401)fail("FIRESTORE_ACCESS");fail("WRITE_FAILED")}
+  if(r.status<200||r.status>=300){let code;try{code=JSON.parse(r.text).error.status}catch{}if(["ABORTED","FAILED_PRECONDITION","ALREADY_EXISTS"].includes(code))fail("CONFLICT");if(r.status===429||code==="RESOURCE_EXHAUSTED"){quotaRejected=true;fail("FIRESTORE_QUOTA")}if(r.status===403||r.status===401)fail("FIRESTORE_ACCESS");fail("WRITE_FAILED")}
   try{return JSON.parse(r.text)}catch{try{return r.text.trim().split(/\n+/).map(JSON.parse)}catch{fail("FIRESTORE_RESPONSE")}}
  }
  function unpack(d){assert(typeof d?.name==="string"&&d.name.startsWith(prefix)&&typeof d.updateTime==="string");const id=d.name.slice(prefix.length),f=d.fields;assert(valid(id)&&typeof f?.kind?.stringValue==="string"&&typeof f?.value?.stringValue==="string");let value;try{value=JSON.parse(f.value.stringValue)}catch{fail("INTEGRITY_ERROR")}assert(value&&value.kind===f.kind.stringValue&&(!f.target||f.target.stringValue===value.target));return {id,version:d.updateTime,value}}
