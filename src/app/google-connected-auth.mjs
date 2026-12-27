@@ -65,7 +65,7 @@ function createGoogleFlow({config,client,storage,continuityStorage=null,random=(
    const r=await client.call("session.login",{state,code,verifier:p.verifier},p.inlineView===true?{includeView:true,...(p.pagedHistory===true?{historyMode:"paged"}:{})}:{});if(!r.ok)return r;
    const d=r.data,u=d?.user;
    if(!opaque(d?.session)||!Number.isSafeInteger(d.expiresAt)||d.expiresAt<=t||!((u?.userId==="fixture-admin"&&u.role==="admin")||(u?.userId==="fixture-member"&&u.role==="member")))return no("INVALID_SESSION");
-   return {ok:true,session:d.session,expiresAt:d.expiresAt,user:{userId:u.userId,role:u.role},...(p.inlineView===true&&r.view?.actor===u.userId?{view:r.view}:{})};
+   return {ok:true,session:d.session,expiresAt:d.expiresAt,user:{userId:u.userId,role:u.role},...(p.inlineView===true&&r.view?.actor===u.userId?{view:r.view}:p.inlineView===true&&r.viewCode==="FIRESTORE_QUOTA"?{viewCode:r.viewCode}:{})};
   }catch{return no("LOGIN_FAILED")}
  }
  return {begin,complete,clear};
