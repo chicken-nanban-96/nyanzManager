@@ -19,6 +19,7 @@ jobs:
       - run: node tests/incremental-sha256-checks.mjs
       - run: bash -n scripts/prepare-gcs-test.sh
       - run: bash -n scripts/prepare-gcs-production.sh
+      - run: python3 tests/direct-gcs-migration-checks.py
       - run: bash -n scripts/prepare-gcs-benchmark.sh
       - run: bash -n scripts/download-gcs-benchmark-ticket.sh
       - run: bash -n scripts/gcs-initial-setup.sh

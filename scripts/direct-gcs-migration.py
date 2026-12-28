@@ -1,0 +1,199 @@
+#!/usr/bin/env python3
+"""Owner-operated direct migration. No app deployment, original deletion or live reference writes."""
+import argparse, datetime, hashlib, json, os, re, subprocess, tempfile, time, uuid
+from urllib.parse import urlsplit, parse_qs
+import requests
+
+FS = "nyanz-fs-20261226"
+GCS = "nyanz-gcs-20261229"
+BUCKET = "nyanz-live-671424795102-asia-northeast1"
+SIGNER = "nyanz-gcs-live@" + GCS + ".iam.gserviceaccount.com"
+OWNER = "nyanzmanager@gmail.com"
+BASE = "https://firestore.googleapis.com/v1/projects/" + FS + "/databases/(default)/documents"
+NAME = "projects/" + FS + "/databases/(default)/documents/"
+OBJECT = "https://storage.googleapis.com/storage/v1/b/" + BUCKET + "/o/"
+UPLOAD = "https://storage.googleapis.com/upload/storage/v1/b/" + BUCKET + "/o"
+DRIVE = "https://www.googleapis.com/drive/v3"
+GIB = 1024**3
+
+class Stop(Exception): pass
+def need(condition, code):
+    if not condition: raise Stop(code)
+def compact(x):
+    return json.dumps(x, ensure_ascii=False, separators=(",", ":"))
+def cmd(*args):
+    p = subprocess.run(args, capture_output=True, text=True)
+    need(p.returncode == 0, "GCLOUD_COMMAND_FAILED")
+    return p.stdout.strip()
+def sha(x): return hashlib.sha256(x.encode("utf-8")).hexdigest()
+def validkey(x): return isinstance(x,str) and re.fullmatch(r"gcs-[a-f0-9]{64}",x) is not None
+def validid(x): return isinstance(x,str) and re.fullmatch(r"[A-Za-z0-9_-]{1,200}",x) is not None
+
+class API:
+    def __init__(self):
+        self.session = requests.Session()
+        self.token = None
+        self.issued = 0
+    def request(self, method, url, *, expected=(200,), auth=True, **kw):
+        u=urlsplit(url)
+        need(u.scheme=="https" and u.hostname in ("firestore.googleapis.com","storage.googleapis.com","www.googleapis.com") and not u.username and not u.password and not u.fragment and u.port in (None,443), "UNSAFE_URL")
+        h=dict(kw.pop("headers",{}))
+        if auth:
+            if self.token is None or time.monotonic()-self.issued>2100:
+                self.token=cmd("gcloud","auth","print-access-token","--account="+OWNER)
+                self.issued=time.monotonic()
+            h["Authorization"]="Bearer "+self.token
+        try:
+            r=self.session.request(method,url,headers=h,timeout=(20,180),allow_redirects=False,**kw)
+        except requests.RequestException:
+            raise Stop("NETWORK_ERROR") from None
+        if r.status_code not in expected:
+            status=r.status_code; r.close()
+            service="DRIVE" if u.hostname=="www.googleapis.com" else "FIRESTORE" if u.hostname=="firestore.googleapis.com" else "GCS"
+            raise Stop(service+"_HTTP_"+str(status))
+        return r
+    def get(self,url,**kw):
+        with self.request("GET",url,**kw) as r:
+            return r.json() if r.status_code!=404 else None
+
+class Store:
+    def __init__(self,api,ns): self.api,self.ns=api,ns
+    def get(self,id):
+        x=self.api.get(BASE+"/"+self.ns+"/"+id,expected=(200,404))
+        if x is None:return None
+        v=json.loads(x["fields"]["value"]["stringValue"])
+        need(x["name"]==NAME+self.ns+"/"+id and v["kind"]==x["fields"]["kind"]["stringValue"],"DOCUMENT_MISMATCH")
+        return (x["updateTime"],v)
+    def commit(self,rows,checks=()):
+        writes=[]
+        for id,old,value in rows:
+            writes.append({"update":{"name":NAME+self.ns+"/"+id,"fields":{"kind":{"stringValue":value["kind"]},"value":{"stringValue":compact(value)}}},"currentDocument":{"updateTime":old[0]} if old else {"exists":False}})
+        for id,old in checks:
+            writes.append({"verify":NAME+self.ns+"/"+id,"currentDocument":{"updateTime":old[0]} if old else {"exists":False}})
+        with self.api.request("POST",BASE+":commit",json={"writes":writes}) as r:
+            need(len(r.json()["writeResults"])==len(writes),"COMMIT_UNKNOWN")
+
+def locate(api):
+    candidates=[]; token=None
+    while True:
+        body={"pageSize":100}
+        if token:body["pageToken"]=token
+        with api.request("POST",BASE+":listCollectionIds",json=body) as r: page=r.json()
+        for ns in page.get("collectionIds",[]):
+            if not re.fullmatch(r"native_[a-z0-9]{12,32}",ns):continue
+            st=Store(api,ns); row=st.get("gcs-migration-plan")
+            if row and row[1].get("config")=={"bucket":BUCKET,"signer":SIGNER}:candidates.append(st)
+        token=page.get("nextPageToken")
+        if not token:break
+    need(len(candidates)==1,"MIGRATION_PLAN_NOT_UNIQUE")
+    return candidates[0]
+
+def validate_plan(st):
+    need(not st.get("gcs-cutover-receipt"),"ALREADY_CUT_OVER")
+    row=st.get("gcs-migration-plan"); need(row is not None,"NO_PLAN")
+    v=row[1]; p=v["plan"]; es=p["entries"]
+    need(v["kind"]=="gcsMigrationPlan" and v["config"]=={"bucket":BUCKET,"signer":SIGNER} and type(v["cursor"]) is int and 0<=v["cursor"]<=p["count"]==len(es)<=448,"INVALID_PLAN")
+    need(p["bytes"]==sum(e["size"] for e in es)<=20*GIB,"INVALID_PLAN_SIZE")
+    h=st.get("head")
+    need(h and h[1]["format"]=="native-v3" and h[1]["mediaCount"]==p["count"] and h[1]["mediaBytes"]==p["bytes"],"INVENTORY_CHANGED")
+    seen=set()
+    for e in es:
+        need(validid(e["id"]) and e["rowId"]=="m-"+e["id"] and validid(e["source"]["key"]) and not e["source"]["key"].startswith("gcs-") and validkey(e["key"]) and e["key"] not in seen and e["key"]=="gcs-"+sha(compact([e["id"],e["source"]["key"],e["sha256"]])) and re.fullmatch(r"[a-f0-9]{64}",e["sha256"]) and e["source"]["sha256"]==e["sha256"] and e["source"]["bytes"]==e["size"] and type(e["size"]) is int and 0<e["size"]<=20*GIB and re.fullmatch(r"[a-z0-9.+-]+/[a-z0-9.+-]+",e["mime"]),"INVALID_ENTRY")
+        seen.add(e["key"])
+    return row
+
+def media(st,e):
+    r=st.get(e["rowId"]); need(r is not None,"SOURCE_CHANGED")
+    m=r[1]["value"]
+    need(r[1]["kind"]=="media" and m["id"]==e["id"] and m["raw"]==e["source"] and m["size"]==e["size"] and m["sha256"]==e["sha256"] and m["mime"]==e["mime"],"SOURCE_CHANGED")
+    return r
+def object_info(api,e):
+    m=api.get(OBJECT+e["key"],expected=(200,404))
+    if m is None:return None
+    need(m["bucket"]==BUCKET and m["name"]==e["key"] and int(m["size"])==e["size"] and m["contentType"]==e["mime"] and m.get("metadata",{}).get("nyanzSha256")==e["sha256"] and re.fullmatch(r"[0-9]+",m["generation"]) and re.fullmatch(r"[A-Za-z0-9+/]{6}==",m["crc32c"]) and not m.get("contentEncoding"),"OBJECT_MISMATCH")
+    return {"key":e["key"],"bytes":e["size"],"sha256":e["sha256"],"generation":m["generation"],"crc32c":m["crc32c"]}
+def ready(e,o):
+    return {"schema":1,"key":e["key"],"phase":"ready","session":None,"offset":e["size"],"object":o,"checkpoint":None}
+def proof(e,o):
+    return {"kind":"gcsProof","entry":e,"state":ready(e,o)}
+def reserve(st,plan,kind,n):
+    month=datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m")
+    id="gcs-usage-"+month; old=st.get(id)
+    usage=old[1]["usage"] if old else {"month":month,"counts":{}}
+    need(usage["month"]==month and all(type(x) is int and x>=0 for x in usage["counts"].values()),"BUDGET_STATE")
+    c=usage["counts"]; c[kind]=c.get(kind,0)+n
+    need(c[kind]<=4*GIB and sum(c.get(k,0) for k in ("serve","backup","verify"))<=12*GIB,"TRANSFER_BUDGET")
+    st.commit([(id,old,{"kind":"gcsUsage","usage":usage,"reservation":str(uuid.uuid4())})],checks=[("gcs-migration-plan",plan),("gcs-cutover-receipt",None)])
+
+def stream_hash(api,url,e,fp=None,params=None):
+    h=hashlib.sha256(); n=0
+    with api.request("GET",url,stream=True,params=params,headers={"Accept-Encoding":"identity"}) as r:
+        for b in r.iter_content(1024*1024):
+            n+=len(b);need(n<=e["size"],"SIZE_MISMATCH");h.update(b)
+            if fp:fp.write(b)
+    need(n==e["size"] and h.hexdigest()==e["sha256"],"SHA256_MISMATCH")
+
+def upload(api,e,path):
+    meta={"name":e["key"],"contentType":e["mime"],"cacheControl":"private, no-store","metadata":{"nyanzSha256":e["sha256"]}}
+    with api.request("POST",UPLOAD,params={"uploadType":"resumable","ifGenerationMatch":"0"},json=meta,headers={"X-Upload-Content-Type":e["mime"],"X-Upload-Content-Length":str(e["size"])},expected=(200,201)) as r:
+        loc=r.headers.get("Location","")
+    u=urlsplit(loc)
+    need(u.scheme=="https" and u.netloc=="storage.googleapis.com" and u.path==urlsplit(UPLOAD).path and parse_qs(u.query).get("upload_id") and not u.fragment,"UNSAFE_UPLOAD_SESSION")
+    with open(path,"rb") as f:
+        with api.request("PUT",loc,auth=False,data=f,headers={"Content-Type":e["mime"],"Content-Length":str(e["size"]),"Content-Range":"bytes 0-"+str(e["size"]-1)+"/"+str(e["size"])},expected=(200,201)):pass
+
+def source_meta(api,e):
+    m=api.get(DRIVE+"/files/"+e["source"]["key"],params={"fields":"id,size,sha256Checksum,mimeType,trashed,parents,owners(emailAddress)"})
+    need(m["id"]==e["source"]["key"] and int(m["size"])==e["size"] and m["sha256Checksum"]==e["sha256"] and m["mimeType"]==e["mime"] and m["trashed"] is False and len(m["parents"])==1 and any(x.get("emailAddress")==OWNER for x in m["owners"]),"DRIVE_SOURCE_MISMATCH")
+
+def preflight(api):
+    need(cmd("gcloud","config","get-value","account")==OWNER,"ACCOUNT_MISMATCH")
+    need(cmd("gcloud","billing","projects","describe",FS,"--format=value(billingEnabled)")=="False","FIRESTORE_BILLING_CHANGED")
+    need(cmd("gcloud","billing","projects","describe",GCS,"--format=value(billingEnabled)")=="True","GCS_BILLING_DISABLED")
+    user=api.get(DRIVE+"/about",params={"fields":"user(emailAddress)"})
+    need(user["user"]["emailAddress"]==OWNER,"DRIVE_ACCOUNT_MISMATCH")
+    b=api.get("https://storage.googleapis.com/storage/v1/b/"+BUCKET)
+    need(b["name"]==BUCKET and b["projectNumber"]=="671424795102" and b["location"].upper()=="ASIA-NORTHEAST1" and b["storageClass"]=="STANDARD" and b["iamConfiguration"]["publicAccessPrevention"]=="enforced" and b["iamConfiguration"]["uniformBucketLevelAccess"]["enabled"] is True and not b.get("lifecycle",{}).get("rule",[]),"BUCKET_MISMATCH")
+
+def run(api,apply):
+    preflight(api); st=locate(api); row=validate_plan(st); v=row[1]; p=v["plan"]
+    print("PREFLIGHT_OK: verified="+str(v["cursor"])+"/"+str(p["count"])+" bytes="+str(p["bytes"]),flush=True)
+    if not apply:return
+    for i,e in enumerate(p["entries"]):
+        row=st.get("gcs-migration-plan"); v=row[1]
+        need(v["plan"]==p and v["config"]=={"bucket":BUCKET,"signer":SIGNER},"PLAN_CHANGED")
+        src=media(st,e); proofid="gcs-proof-"+e["key"]; old=st.get(proofid); o=object_info(api,e)
+        if old:
+            need(o is not None and old[1]==proof(e,o),"PREVIOUS_PROOF_MISMATCH")
+        else:
+            need(v["cursor"]==i,"CURSOR_MISMATCH")
+            if o is None:
+                source_meta(api,e)
+                reserve(st,row,"copy",e["size"])
+                with tempfile.TemporaryDirectory(prefix="nyanz-direct-") as d:
+                    path=os.path.join(d,"original")
+                    with open(path,"wb") as f:stream_hash(api,DRIVE+"/files/"+e["source"]["key"],e,f,{"alt":"media"})
+                    source_meta(api,e)
+                    upload(api,e,path)
+                o=object_info(api,e);need(o is not None,"MISSING_OBJECT")
+            reserve(st,row,"verify",e["size"])
+            stream_hash(api,OBJECT+e["key"],e,params={"alt":"media","generation":o["generation"]})
+            need(object_info(api,e)==o,"OBJECT_CHANGED")
+        if i<v["cursor"]:
+            need(old is not None,"MISSING_PROOF");continue
+        need(v["cursor"]==i,"CURSOR_MISMATCH")
+        nextv=dict(v,cursor=i+1,active=None)
+        rows=[("gcs-migration-plan",row,nextv)]
+        if old is None: rows.append((proofid,None,proof(e,o)))
+        st.commit(rows,checks=[(e["rowId"],src),("gcs-cutover-receipt",None)])
+        print("VERIFIED "+str(i+1)+"/"+str(p["count"]),flush=True)
+    final=validate_plan(st)[1];need(final["cursor"]==p["count"],"INCOMPLETE")
+    print("DIRECT_MIGRATION_OK: "+str(p["count"])+" verified; no cutover",flush=True)
+
+def main():
+    p=argparse.ArgumentParser();p.add_argument("--apply-after-gas-paused",action="store_true");a=p.parse_args()
+    os.umask(0o077)
+    try: run(API(),a.apply_after_gas_paused)
+    except Stop as e: print("STOP: "+str(e),flush=True);raise SystemExit(1) from None
+    except (KeyError,ValueError,TypeError,AttributeError,requests.RequestException,OSError):print("STOP: UNEXPECTED_RESPONSE_OR_IO",flush=True);raise SystemExit(1) from None
+if __name__=="__main__":main()
