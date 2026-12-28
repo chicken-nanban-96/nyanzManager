@@ -18,6 +18,8 @@ jobs:
       - run: node tests/gcs-candidate-checks.mjs
       - run: node tests/incremental-sha256-checks.mjs
       - run: bash -n scripts/prepare-gcs-test.sh
+      - run: node scripts/build-gcs-owner-candidate.mjs --out "$RUNNER_TEMP/gcs-owner-candidate"
+      - run: node tests/gcs-owner-candidate-checks.mjs
       - run: node tests/native-firestore-checks.mjs
       - run: node tests/firestore-logical-archive-checks.mjs
       - run: node tests/direct-drive-read-checks.mjs
