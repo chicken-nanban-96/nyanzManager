@@ -279,7 +279,7 @@ function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSiz
   const docs=[...prior.values()].filter(Boolean),snapshot=reconstruct(h.value.shape,docs,{paged:true}).snapshot;
   return ok({generation:h.value.generation,snapshot,media:[],scoped:{head:h,prior,snapshot:copy(snapshot),writeTypes,action,operationId:p.operationId,actor}})
  })}
- function commitScopedCommand(next,expected,c){return locked(()=>{
+ function commitScopedCommand(next,expected,c,deltaBase=null){return locked(()=>{
   if(!c||c.head.value.format!=="native-v3"||c.head.value.generation!==expected)return no("STALE_GENERATION");
   const h=c.head,before=c.snapshot,prior=c.prior,changes=[],changedRecords=new Map(),createdIds=[],writeTypes=new Set(c.writeTypes);let cursor=h.value.maxOrder;const pos=()=>{cursor+=1024;assert(gen(cursor));return cursor};
   const known=mediaRefs(before);if([...mediaRefs(next)].some(k=>!known.has(k)))return no("MEDIA_NOT_CONNECTED");
@@ -294,7 +294,11 @@ function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSiz
   const a=before.notifications,b=next.notifications,other=actors.find(x=>x!==c.actor),added=b.inbox[other].slice(a.inbox[other].length);assert(same(a.settings,b.settings)&&same(a.inbox[c.actor],b.inbox[c.actor])&&same(a.inbox[other],b.inbox[other].slice(0,a.inbox[other].length))&&added.length<=1&&b.generation===a.generation+added.length&&b.sequence===a.sequence+added.length&&added.every(n=>n.userId===other&&n.dedupeKey==="other_update:"+c.operationId));
   for(const n of added)changes.push({id:"n-"+other+"-"+n.id,version:null,value:{kind:"notification",actor:other,value:n,order:pos()}});
   assert(changes.filter(x=>x.value.kind==="operation").length===1&&changes.length<450,"SIZE_LIMIT");const shape=copy(h.value.shape);for(const g of groups)shape.groups[g].generation=next[g].generation;shape.notification.generation=b.generation;shape.notification.sequence=b.sequence;const generation=expected+1,headNext={...h.value,generation,shape,...changedStats(h.value,changes,prior)};
-  const published=publish([...changes,{id:"head",version:h.version,value:headNext}],h,headNext);if(!published.ok)return published;memo=null;headMemo=null;mediaMemo=null;return ok({generation})
+  const published=publish([...changes,{id:"head",version:h.version,value:headNext}],h,headNext);if(!published.ok)return published;memo=null;headMemo=null;mediaMemo=null;
+  // Scoped reads contain the complete affected types. Return their changed rows
+  // and exact order only if the client has the matching base and media refs stay unchanged.
+  const deltaSafe=deltaBase===expected&&same([...mediaRefs(before)].sort(),[...mediaRefs(next)].sort())&&!changes.some(x=>x.value.kind==="concernHistory");
+  if(!deltaSafe)return ok({generation});const shared={};for(const g of groups){const a=before[g],b=next[g],rows={};for(const t of shape.groups[g].types){const x=a[rowKey(g)][t],y=b[rowKey(g)][t];if(same(x,y))continue;const priorRows=new Map(x.map(r=>[r.id,r]));rows[t]={upsert:y.filter(r=>!same(priorRows.get(r.id),r)),remove:[],order:y.map(r=>r.id)}}if(Object.keys(rows).length||a.generation!==b.generation)shared[g]={generation:b.generation,rows,history:{unchanged:true}}}const delta={baseGeneration:expected,generation,actor:c.actor,shared,...(!same(before.notes.settings[c.actor],next.notes.settings[c.actor])?{settings:next.notes.settings[c.actor]}:{}),...(added.length?{notificationMeta:{generation:b.generation,sequence:b.sequence}}:{})};return ok({generation,delta})
  })}
  function tryTrashWrite({actor,type,key,revision,operationId,restore,prepare,deltaBase=null}){return locked(()=>{
   const allowed=["visit","chartNumber","examination","concern","appointment","examinationPlan","calendarEvent","medicine","benefitUse","note"];

@@ -183,7 +183,7 @@ function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,n
     if(delta){if(!compactReply)try{const authorized=auth.dispatch({apiVersion:1,action:"session.me",auth:r.auth,payload:{}});if(!authorized.ok)return no(authorized.code||"UNAUTHENTICATED");if(typeof journal.prefetchForDelta==="function")journal.prefetchForDelta();const a=gateway.dispatch({apiVersion:1,requestId:r.requestId,action:"view.load",auth:r.auth,payload:{includeDrafts:true,...(paged?{historyMode:"paged"}:{})}});if(a.ok&&a.data.generation===deltaBase)base=a.data}catch{}}
     if(authActions.includes(r.action))z=auth.dispatch(r);
     else if(!staging&&!allowVolatileMedia&&volatileMedia.includes(r.action)){const a=auth.dispatch({apiVersion:1,action:"session.me",auth:r.auth,payload:{}});return a.ok?no("STAGING_NOT_CONNECTED"):a}
-    else z=gateway.dispatch(r,compactReply&&["trash.delete","trash.restore"].includes(r.action)?{deltaBase}:{});
+    else z=gateway.dispatch(r,compactReply?{deltaBase}:{});
     // Announce optional protocol only after a successful request.
     if(r.action==="session.challenge"&&z.ok)z={...z,data:{...z.data,inlineView:true,pagedHistory:true}};
     if(compactReply&&z.viewDelta?.baseGeneration===deltaBase)return z;

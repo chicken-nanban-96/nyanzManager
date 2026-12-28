@@ -463,7 +463,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
      // Bind the compound operation to the source reservation and prevent
      // its internal link ID from being replayed as an independent command.
      entry.entry.signature=signature;link.entry.signature=JSON.stringify({actor,internalFor:op});
-     consumeDraft(next,result);const write=read.data.scoped?journal.commitScopedCommand(next,generation,read.data.scoped):journal.commit(next,generation,lookup);return write.ok?resultOf(entry.entry):no(write.code||"MAINTENANCE");
+     consumeDraft(next,result);const write=read.data.scoped?journal.commitScopedCommand(next,generation,read.data.scoped,options.deltaBase??null):journal.commit(next,generation,lookup);return write.ok?{...resultOf(entry.entry),...(write.data?.delta?{viewDelta:write.data.delta}:{})}:no(write.code||"MAINTENANCE");
     }
     if(!["record.create","record.update","settings.update"].includes(r.action)){
      if(!id(p.operationId))return no("VALIDATION_ERROR");
@@ -548,7 +548,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
      }
      const next=api.snapshot(),entry=locate(next,op);
      if(!entry||entry.kind!==kind||entry.entry.signature!==signature)return no("INTEGRITY_ERROR");
-     consumeDraft(next,result);const write=read.data.scoped?journal.commitScopedCommand(next,generation,read.data.scoped):journal.commit(next,generation,lookup);return write.ok?resultOf(entry.entry):no(write.code||"MAINTENANCE");
+     consumeDraft(next,result);const write=read.data.scoped?journal.commitScopedCommand(next,generation,read.data.scoped,options.deltaBase??null):journal.commit(next,generation,lookup);return write.ok?{...resultOf(entry.entry),...(write.data?.delta?{viewDelta:write.data.delta}:{})}:no(write.code||"MAINTENANCE");
     }
     let req,kind,old=null,initialTags=null;
     if(r.action==="settings.update"){
