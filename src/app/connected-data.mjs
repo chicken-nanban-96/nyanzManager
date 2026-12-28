@@ -65,7 +65,7 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
  // even if a concurrent edit has changed the shared record generation.
  async function refreshMediaLimits(){
   return auxiliary(async call=>{
-   const z=await call("view.load",{includeDrafts:true,...(wantPaged?{historyMode:"paged"}:{}),...(deltaView&&projection?{knownGeneration:projection.generation}:{})});
+   const z=projection?.mediaLimits?.limitsOnly===true?await call("media.limits",{}):await call("view.load",{includeDrafts:true,...(wantPaged?{historyMode:"paged"}:{}),...(deltaView&&projection?{knownGeneration:projection.generation}:{})});
    if(!z.ok)return z;
    const v=z.data,l=v?.mediaLimits;
    if(!projection||v?.actor!==projection.actor||!plain(l)||!Number.isSafeInteger(l.maxFile)||l.maxFile<1)return no("INVALID_MEDIA_LIMIT");
@@ -153,9 +153,9 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
   try{
    const trashWrite=["trash.delete","trash.restore","trash.purge"].includes(action);
    if(!await waitPreview(e))return no("CANCELLED");
-   // Trash needs a full projection, not a delta. Obtain it with the mutation
-   // under the same server lock when the advertised protocol supports it.
-   const options=inlineView?{includeView:true,...(projection.historyMode==="paged"?{historyMode:"paged"}:{}),...(!trashWrite&&deltaView?{deltaBase:projection.generation,...(projection.compactDelta===true&&projection.historyMode==="paged"?{compactDelta:true}:{})}:{})}:{};
+   // Soft delete/restore can use a verified compact delta. Purge and older
+   // backends still require a complete projection.
+   const options=inlineView?{includeView:true,...(projection.historyMode==="paged"?{historyMode:"paged"}:{}),...((!trashWrite||action!=="trash.purge"&&projection.mediaLimits?.trashDelta===true&&projection.compactDelta===true&&projection.historyMode==="paged")&&deltaView?{deltaBase:projection.generation,...(projection.compactDelta===true&&projection.historyMode==="paged"?{compactDelta:true}:{})}:{})}:{};
    // Only ledger-backed record writes retry a definitive BUSY, with identical payload/revision/operationId.
    const z=await callBusy(action,payload,options,e,["record.create","record.update","settings.update"].includes(action)&&typeof payload.operationId==="string");if(e!==epoch)return no("CANCELLED");
    if(await confirmSessionLost(z,e)){disconnect();return z}if(e!==epoch)return no("CANCELLED");
@@ -167,8 +167,8 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
     // Do not repeat the same expensive read; the mutation result stays confirmed.
     if(z.viewCode==="FIRESTORE_QUOTA"&&!Object.hasOwn(z,"view")&&!Object.hasOwn(z,"viewDelta")){status("stale","FIRESTORE_QUOTA");return {...z,refreshRequired:true,refreshCode:"FIRESTORE_QUOTA"}}
     const inlineTrash=trashWrite&&Object.hasOwn(z,"view");
-    let r=trashWrite?(inlineTrash?acceptInline(z.view):await refreshInner(e,true)):Object.hasOwn(z,"viewDelta")?acceptDelta(z.viewDelta):Object.hasOwn(z,"view")?acceptInline(z.view):await refreshInner(e);
-    if(trashWrite&&!r.ok&&inlineTrash&&e===epoch)r=await refreshInner(e,true);
+    let r=Object.hasOwn(z,"viewDelta")?acceptDelta(z.viewDelta):trashWrite?(inlineTrash?acceptInline(z.view):await refreshInner(e,true)):Object.hasOwn(z,"view")?acceptInline(z.view):await refreshInner(e);
+    if(trashWrite&&!r.ok&&r.code!=="FIRESTORE_QUOTA"&&(inlineTrash||Object.hasOwn(z,"viewDelta"))&&e===epoch)r=await refreshInner(e,true);
     if(z.ok&&trashWrite){
      const targets=action==="trash.purge"?payload.targets:[payload.target],matches=()=>!!model&&targets.every(t=>{const inTrash=model.trash().some(x=>x.type===t.type&&x.id===t.id),active=!!model.get(t.type,t.id);return action==="trash.delete"?inTrash&&!active:action==="trash.restore"?!inTrash&&active:!inTrash&&!active});
      // A stale or inconsistent response cannot silently finish the operation.
