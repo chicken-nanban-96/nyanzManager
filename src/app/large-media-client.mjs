@@ -5,14 +5,14 @@ const no=code=>({ok:false,code}),unit=2*1024*1024;
 function encode(bytes){let s="";for(let i=0;i<bytes.length;i+=8192)s+=String.fromCharCode(...bytes.subarray(i,i+8192));return btoa(s)}
 // A single-file resumable URI is a credential. Keep it in memory only.
 // Never send the app session token or an OAuth token to this endpoint.
-function validSessionUrl(s){try{const u=new URL(s);return typeof s==="string"&&s.length<=2048&&["https://www.googleapis.com","https://upload.googleapis.com"].includes(u.origin)&&u.pathname==="/upload/drive/v3/files"&&!u.username&&!u.password&&!u.hash&&!!u.searchParams.get("upload_id")}catch{return false}}
+function validSessionUrl(s){try{const u=new URL(s);return typeof s==="string"&&s.length<=4096&&!u.username&&!u.password&&!u.hash&&!!u.searchParams.get("upload_id")&&(["https://www.googleapis.com","https://upload.googleapis.com"].includes(u.origin)&&u.pathname==="/upload/drive/v3/files"||u.origin==="https://storage.googleapis.com"&&/^\/upload\/storage\/v1\/b\/[a-z0-9][a-z0-9-]{1,61}[a-z0-9]\/o$/.test(u.pathname))}catch{return false}}
 function sendToDrive(url,file,{offset,mime,progress,cancelled}){
  return new Promise(resolve=>{
   if(!validSessionUrl(url)||cancelled()){resolve(0);return}
   let xhr;try{
    xhr=new XMLHttpRequest();xhr.open("PUT",url);xhr.withCredentials=false;
    xhr.setRequestHeader("Content-Type",mime);
-   if(offset>0)xhr.setRequestHeader("Content-Range","bytes "+offset+"-"+(file.size-1)+"/"+file.size);
+   if(offset>0||new URL(url).origin==="https://storage.googleapis.com")xhr.setRequestHeader("Content-Range","bytes "+offset+"-"+(file.size-1)+"/"+file.size);
    xhr.upload.onprogress=e=>{if(cancelled()){xhr.abort();return}progress(Math.min(file.size,offset+e.loaded))};
    xhr.onload=()=>resolve(xhr.status);xhr.onerror=xhr.onabort=xhr.ontimeout=()=>resolve(0);
    // Let the browser stream the original File; no Base64 or whole-file buffer.
@@ -36,6 +36,21 @@ async function directTransfer(file,{invoke,status,initial,mime,progress,cancelle
   // identity, private root, checksum, type and size at the authenticated GAS.
   let final=await invoke("media.large.finish",{uploadId:initial.uploadId});
   if(final.ok)return final;
+  // GCS has no provider SHA-256 metadata. The server verifies the immutable
+  // generation in bounded steps before adopting the upload. Never reupload
+  // merely because verification is incomplete.
+  if(final.code==="GCS_VERIFY_PENDING"){
+   let verified=0;
+   for(let i=0;i<Math.ceil(file.size/(8*1024*1024))+2;i++){
+    if(cancelled())return no("CANCELLED");
+    const n=final.data?.verifiedBytes;
+    if(!Number.isSafeInteger(n)||n<=verified||n>=file.size||final.data?.size!==file.size)return no("INVALID_RESPONSE");
+    verified=n;progress({phase:"verify",n,total:file.size});
+    final=await invoke("media.large.finish",{uploadId:initial.uploadId});
+    if(final.ok)return final;if(final.code!=="GCS_VERIFY_PENDING")return final;
+   }
+   return no("GCS_VERIFY_STALLED");
+  }
   if(!["UPLOAD_INCOMPLETE","OUTCOME_UNKNOWN","TRANSFER_OUTCOME_UNKNOWN","BUSY","UPLOAD_SESSION_EXPIRED"].includes(final.code))return final;
   z=await status();
  }

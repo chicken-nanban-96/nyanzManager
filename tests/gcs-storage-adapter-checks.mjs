@@ -9,7 +9,7 @@ const reserve=(k,n)=>reserved[k]=(reserved[k]??0)+n,copy=x=>JSON.parse(JSON.stri
 const object=(s,b)=>{const o={key:s.key,bytes:s.size,sha256:s.sha256,generation:"1",crc32c:"AAAAAA=="};objects.set(s.key,{o,b});return o};
 let uploads=0;
 const gcs={completed:s=>objects.get(s.key)?.o??null,start:s=>{const u="session-"+ ++uploads;sessions.set(u,{s,b:new Uint8Array(s.size),offset:0});return u},status:(s,u)=>objects.has(s.key)?{complete:true,offset:s.size,object:objects.get(s.key).o}:{complete:false,offset:sessions.get(u).offset},chunk:(s,u,o,b)=>{const x=sessions.get(u);assert.equal(x.offset,o);x.b.set(b,o);x.offset+=b.length;return x.offset===s.size?{complete:true,offset:x.offset,object:object(s,x.b)}:{complete:false,offset:x.offset}},range:(s,o,at,n)=>{assert.equal(o.generation,"1");return objects.get(s.key).b.slice(at,at+n)},signedGet:()=>({url:"fixture",expiresAt:1})};
-const drive={verifyOriginal:()=>{legacy++;return true},getOriginalRange:()=>bytes.slice(0,1),openOriginal:()=>({ok:true,data:{driveId:"old"}})},detectMedia:()=>({mime:m.mime,ext:m.ext});
+const drive={verifyOriginal:()=>{legacy++;return true},getOriginalRange:()=>bytes.slice(0,1),openOriginal:()=>({ok:true,data:{driveId:"old"}})},detectMedia=()=>({mime:m.mime,ext:m.ext});
 const port=createVerifiedGcsPort({gcs,drive,getReceipt:k=>receipts.get(k),saveReceipt:(k,v)=>receipts.set(k,copy(v)),reserve,hash,hashBytes:hash,detectMedia});
 const upload=createGcsUploadController({store,gcs,port,hash,reserve,committed:()=>false,adopt:x=>adopted.push(x),detectMedia});
 const p={uploadId:"upload",name:m.name,mime:m.mime,size:m.size,sha256,direct:true};

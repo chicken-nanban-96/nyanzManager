@@ -58,7 +58,7 @@ function cutoverChanges(head,rows,proofs,hash){
 // Conservative reservations, not a billing hard cap. Retries consume quota
 // before any byte request. Signed URL replay cannot be capped by this ledger.
 function reserveUsage(state,{month,kind,bytes,limit}){
- assert(/^\d{4}-\d{2}$/.test(month)&&["test","copy","verify","serve","backup"].includes(kind)&&int(bytes)&&bytes>0&&int(limit)&&limit>0);
+ assert(/^\d{4}-\d{2}$/.test(month)&&["test","copy","verify","serve","backup","store"].includes(kind)&&int(bytes)&&bytes>0&&int(limit)&&limit>0);
  const v=state?.month===month?clone(state):{month,counts:{}};const old=v.counts[kind]??0;assert(int(old)&&old+bytes<=limit,"GCS_BUDGET_LIMIT");v.counts[kind]=old+bytes;return v;
 }
 const limits={testTransfer:5*GiB,testStorage:GiB,liveStorage:20*GiB,liveServe:80*GiB};
