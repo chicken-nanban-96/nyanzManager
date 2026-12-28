@@ -43,22 +43,39 @@ async function measure(input,{fetcher=fetch,clock=()=>performance.now(),signal,r
 }
 export {validate,measure,SIZE};
 if(typeof document!=="undefined"){
- const input=document.getElementById("ticket"),run=document.getElementById("run"),stop=document.getElementById("stop"),out=document.getElementById("output"),status=document.getElementById("status");
- const ticketFile=document.getElementById("ticketFile");
- let started=false,controller=null;
- ticketFile?.addEventListener("change",async()=>{
-  if(started)return;const file=ticketFile.files?.[0];if(!file)return;
-  try{if(file.size>32768)throw Error("TEST_INPUT");const value=await file.text();validate(value);input.value=value;status.textContent="試験情報を読み込みました。測定開始を押してください。"}catch{input.value="";status.textContent="試験用ファイルを確認してください。"}
-  ticketFile.value="";
- });
+ const input=document.getElementById("ticket"),run=document.getElementById("run"),stop=document.getElementById("stop"),out=document.getElementById("output"),status=document.getElementById("status"),ticketFile=document.getElementById("ticketFile");
+ let started=false,controller=null,reading=false;
+ const setStatus=s=>{status.textContent=s};
+ const readFile=file=>new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(String(reader.result));reader.onerror=()=>reject(Error("FILE_READ"));reader.onabort=()=>reject(Error("FILE_READ"));reader.readAsText(file)});
+ function checkTicket(value){
+  const ticket=validate(value);
+  for(const r of REGIONS)for(const k of ["read","write"]){
+   const u=new URL(ticket[r][k]),d=u.searchParams.get("X-Goog-Date"),expires=Number(u.searchParams.get("X-Goog-Expires"));
+   const t=Date.UTC(+d.slice(0,4),+d.slice(4,6)-1,+d.slice(6,8),+d.slice(9,11),+d.slice(11,13),+d.slice(13,15));
+   if(Date.now()>=t+expires*1000)throw Error("EXPIRED");
+  }
+  return ticket;
+ }
+ const errorText=e=>e?.message==="EXPIRED"?"試験情報の有効期限が切れています。再発行が必要です。":e?.message==="FILE_READ"?"ファイルを読み取れませんでした。":"試験情報が正しくありません。JSONファイルを選択してください。";
+ async function loadFile(file){
+  if(!file||started||reading)return;
+  reading=true;run.disabled=true;setStatus("試験情報を読み込み中…");
+  try{if(file.size>32768)throw Error("TEST_INPUT");const value=await readFile(file);checkTicket(value);input.value=value;setStatus("読み込み完了。測定開始を押してください。")}
+  catch(e){input.value="";setStatus(errorText(e))}
+  finally{reading=false;run.disabled=false}
+ }
+ ticketFile.addEventListener("change",()=>loadFile(ticketFile.files?.[0]));
  run.addEventListener("click",async()=>{
-  if(started)return;let payload;try{payload=validate(input.value)}catch{status.textContent="試験用情報を確認してください。";return}
-  started=true;run.disabled=true;if(ticketFile)ticketFile.disabled=true;input.value="";input.disabled=true;controller=new AbortController();stop.disabled=false;
-  const timeout=setTimeout(()=>controller.abort(),120000);
-  try{const result=await measure(payload,{signal:controller.signal,report:(r,p)=>{status.textContent=(r==="us-west1"?"オレゴン":"東京")+"："+({range:"部分取得",download:"全体取得",upload:"送信"})[p]}});
-   out.textContent=JSON.stringify(result,null,2);status.textContent="測定終了。結果の数字だけを共有してください。";
-  }catch{status.textContent="測定できませんでした。"}
+  if(started||reading)return;
+  setStatus("試験情報を確認中…");
+  let payload;try{payload=checkTicket(input.value)}catch(e){setStatus(input.value.trim()?errorText(e):"先に試験情報ファイルを選択してください。");return}
+  started=true;run.disabled=true;ticketFile.disabled=true;input.value="";input.disabled=true;ticketFile.value="";controller=new AbortController();stop.disabled=false;
+  setStatus("測定を開始しました。");const timeout=setTimeout(()=>controller.abort(),120000);
+  try{const result=await measure(payload,{signal:controller.signal,report:(r,p)=>{setStatus((r==="us-west1"?"オレゴン":"東京")+"："+({range:"部分取得",download:"全体取得",upload:"送信"})[p]+" 中…")}});
+   out.textContent=JSON.stringify(result,null,2);setStatus("測定終了。結果をスクリーンショットで共有できます。");
+  }catch{setStatus("測定できませんでした。")}
   finally{clearTimeout(timeout);stop.disabled=true;payload=null}
  });
  stop.addEventListener("click",()=>controller?.abort());
+ run.disabled=false;ticketFile.disabled=false;setStatus("準備完了。試験情報ファイルを選択してください。");
 }

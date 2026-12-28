@@ -23,6 +23,7 @@ jobs:
       - run: bash -n scripts/download-gcs-benchmark-ticket.sh
       - run: bash -n scripts/gcs-initial-setup.sh
       - run: node tests/gcs-benchmark-checks.mjs
+      - run: node tests/gcs-benchmark-ui-checks.mjs
       - run: node scripts/build-gcs-owner-candidate.mjs --out "$RUNNER_TEMP/gcs-owner-candidate"
       - name: Verify single-replacement GAS package matches source
         run: |
