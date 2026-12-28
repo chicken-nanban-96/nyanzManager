@@ -44,10 +44,16 @@ async function measure(input,{fetcher=fetch,clock=()=>performance.now(),signal,r
 export {validate,measure,SIZE};
 if(typeof document!=="undefined"){
  const input=document.getElementById("ticket"),run=document.getElementById("run"),stop=document.getElementById("stop"),out=document.getElementById("output"),status=document.getElementById("status");
+ const ticketFile=document.getElementById("ticketFile");
  let started=false,controller=null;
+ ticketFile?.addEventListener("change",async()=>{
+  if(started)return;const file=ticketFile.files?.[0];if(!file)return;
+  try{if(file.size>32768)throw Error("TEST_INPUT");const value=await file.text();validate(value);input.value=value;status.textContent="試験情報を読み込みました。測定開始を押してください。"}catch{input.value="";status.textContent="試験用ファイルを確認してください。"}
+  ticketFile.value="";
+ });
  run.addEventListener("click",async()=>{
   if(started)return;let payload;try{payload=validate(input.value)}catch{status.textContent="試験用情報を確認してください。";return}
-  started=true;run.disabled=true;input.value="";input.disabled=true;controller=new AbortController();stop.disabled=false;
+  started=true;run.disabled=true;if(ticketFile)ticketFile.disabled=true;input.value="";input.disabled=true;controller=new AbortController();stop.disabled=false;
   const timeout=setTimeout(()=>controller.abort(),120000);
   try{const result=await measure(payload,{signal:controller.signal,report:(r,p)=>{status.textContent=(r==="us-west1"?"オレゴン":"東京")+"："+({range:"部分取得",download:"全体取得",upload:"送信"})[p]}});
    out.textContent=JSON.stringify(result,null,2);status.textContent="測定終了。結果の数字だけを共有してください。";
