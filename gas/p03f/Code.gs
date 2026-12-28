@@ -1055,7 +1055,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
     if(options.nativeNotificationOnly||r.action.startsWith("notification.")&&["notification.list","notification.settings.get"].includes(r.action)){
      if(typeof journal.tryNotificationCommand==="function"&&typeof makeNotifications==="function"){
       const read=r.action==="notification.list"||r.action==="notification.settings.get";
-      const fast=journal.tryNotificationCommand({actor,action:r.action,deltaBase:options.deltaBase??null,prepare:state=>{
+      const fast=journal.tryNotificationCommand({actor,action:r.action,payload:p,deltaBase:options.deltaBase??null,prepare:state=>{
        const n=makeNotifications(state),result=notificationCommand(n,actor,r.action,p,state.generation);if(!result.ok)return result;return {ok:true,result:result.data,...(read?{}:{snapshot:n.snapshot()})}
       }});
       if(fast.ok){const x=fast.data,data={generation:x.generation,notificationGeneration:x.notificationGeneration,...(read?(r.action==="notification.list"?x.result:{settings:x.result}):{result:x.result})};return {...ok(data),...(options.deltaBase!==null&&options.deltaBase!==undefined&&x.delta?{viewDelta:x.delta}:{})}}

@@ -92,7 +92,7 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
  function acceptDelta(p){
   try{
    if(!plain(p)||!projection||!deltaView||p.actor!==projection.actor||p.baseGeneration!==projection.generation||!Number.isSafeInteger(p.generation)||p.generation<p.baseGeneration||!plain(p.shared))throw Error("INVALID_DELTA");
-   if(Object.keys(p).some(k=>!["baseGeneration","generation","actor","shared","settings","notification","notificationMeta","drafts","media","mediaPrune","mediaLimits","publicProfiles"].includes(k)))throw Error("INVALID_DELTA");
+   if(Object.keys(p).some(k=>!["baseGeneration","generation","actor","shared","settings","notification","notificationMeta","notificationPatch","drafts","media","mediaPrune","mediaLimits","publicProfiles"].includes(k)))throw Error("INVALID_DELTA");
    function patchRows(rows,patch){
     if(!Array.isArray(rows)||!plain(patch)||!Array.isArray(patch.upsert)||!Array.isArray(patch.remove)||Object.keys(patch).some(k=>!["upsert","remove","order","append"].includes(k)))throw Error("INVALID_DELTA");
     const map=new Map(rows.map(r=>[r.id,r])),ids=new Set();
@@ -115,6 +115,7 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
     else{if(patch.history.baseLength!==group.history.length||!Array.isArray(patch.history.append))throw Error("INVALID_DELTA");group.history.push(...patch.history.append)}
    }
    for(const k of ["settings","notification","drafts","mediaLimits","publicProfiles"])if(Object.hasOwn(p,k))v[k]=p[k];
+   if(Object.hasOwn(p,"notificationPatch")){const n=p.notificationPatch;if(projection.compactDelta!==true||Object.hasOwn(p,"notification")||Object.hasOwn(p,"notificationMeta")||!plain(n)||Object.keys(n).some(k=>!["generation","sequence","settings","upsert"].includes(k))||!Number.isSafeInteger(n.generation)||n.generation<v.notification.generation||n.sequence!==v.notification.sequence)throw Error("INVALID_DELTA");const inbox=v.notification.inbox.slice();if(Object.hasOwn(n,"upsert")){if(!Array.isArray(n.upsert)||n.upsert.length>1)throw Error("INVALID_DELTA");for(const row of n.upsert){const i=inbox.findIndex(x=>x.id===row?.id);if(i<0||row.userId!==projection.actor||JSON.stringify({...inbox[i],readAt:row.readAt})!==JSON.stringify(row))throw Error("INVALID_DELTA");inbox[i]=row}}v.notification={...v.notification,generation:n.generation,sequence:n.sequence,...(Object.hasOwn(n,"settings")?{settings:n.settings}:{}),inbox}}
    if(Object.hasOwn(p,"notificationMeta")){const n=p.notificationMeta;if(projection.compactDelta!==true||Object.hasOwn(p,"notification")||!plain(n)||Object.keys(n).length!==2||!Number.isSafeInteger(n.generation)||n.generation<v.notification.generation||!Number.isSafeInteger(n.sequence)||n.sequence<v.notification.sequence)throw Error("INVALID_DELTA");v.notification={...v.notification,generation:n.generation,sequence:n.sequence}}
    if(Object.hasOwn(p,"media"))v.media=patchRows(v.media,p.media);
    if(Object.hasOwn(p,"mediaPrune")){

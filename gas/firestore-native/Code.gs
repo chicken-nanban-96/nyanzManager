@@ -246,7 +246,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
     if(options.nativeNotificationOnly||r.action.startsWith("notification.")&&["notification.list","notification.settings.get"].includes(r.action)){
      if(typeof journal.tryNotificationCommand==="function"&&typeof makeNotifications==="function"){
       const read=r.action==="notification.list"||r.action==="notification.settings.get";
-      const fast=journal.tryNotificationCommand({actor,action:r.action,deltaBase:options.deltaBase??null,prepare:state=>{
+      const fast=journal.tryNotificationCommand({actor,action:r.action,payload:p,deltaBase:options.deltaBase??null,prepare:state=>{
        const n=makeNotifications(state),result=notificationCommand(n,actor,r.action,p,state.generation);if(!result.ok)return result;return {ok:true,result:result.data,...(read?{}:{snapshot:n.snapshot()})}
       }});
       if(fast.ok){const x=fast.data,data={generation:x.generation,notificationGeneration:x.notificationGeneration,...(read?(r.action==="notification.list"?x.result:{settings:x.result}):{result:x.result})};return {...ok(data),...(options.deltaBase!==null&&options.deltaBase!==undefined&&x.delta?{viewDelta:x.delta}:{})}}
@@ -2326,11 +2326,13 @@ function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSiz
   memo=null;headMemo=null;mediaMemo=null;return ok({generation,...(m.targeted?{created:additions.length}:{})})
  })}
  // Notifications need their own preferences/inbox only; never rebuild medical records or old ledgers.
- function tryNotificationCommand({actor,action,deltaBase=null,prepare}){
+ function tryNotificationCommand({actor,action,payload={},deltaBase=null,prepare}){
   return locked(()=>{
    assert(actors.includes(actor)&&typeof prepare==="function","INVALID_REFERENCE");
    if(action==="notification.settings.get"){const [h,...prefs]=store.getMany(["head",...actors.map(a=>"ns-"+a)]);assert(validHead(h));const settings={};for(let i=0;i<actors.length;i++){const a=actors[i],d=prefs[i];assert(d?.value.kind==="aux"&&d.value.slot==="notification-setting"&&d.value.actor===a);settings[a]=copy(d.value.value)}const shape=h.value.shape.notification,before={generation:shape.generation,sequence:shape.sequence,settings,inbox:Object.fromEntries(actors.map(a=>[a,[]]))},prepared=prepare(before);if(!prepared?.ok)return prepared??no("INTEGRITY_ERROR");return ok({result:prepared.result,generation:h.value.generation,notificationGeneration:shape.generation})}
-   const docs=store.query({kinds:["head","notification","aux"]}),h=docs.find(d=>d.id==="head");assert(validHead(h));
+   const narrow=leanHead&&["notification.mark","notification.settings.update","notification.settings.reset"].includes(action),markId=payload.id;
+   if(narrow&&action==="notification.mark"&&!/^notification-[1-9][0-9]*$/.test(markId??""))return no("VALIDATION_ERROR");
+   const docs=(narrow?store.getMany(["head",...actors.map(a=>"ns-"+a),...(action==="notification.mark"?["n-"+actor+"-"+markId]:[])]):store.query({kinds:["head","notification","aux"]})).filter(Boolean),h=docs.find(d=>d.id==="head");assert(validHead(h));
    if(!isIndexedHead(h.value)||h.value.format!=="native-v3"&&deltaBase!==null&&deltaBase!==h.value.generation)return no("NOT_IMPLEMENTED");
    const shape=h.value.shape.notification,settings={},inbox={};
    const prior=new Map(docs.filter(d=>d.id!=="head").map(d=>[d.id,d]));
@@ -2354,7 +2356,7 @@ function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSiz
    const headNext={...h.value,generation,shape:nextShape,...changedStats(h.value,changes,prior)};
    const published=publish([...changes,{id:"head",version:h.version,value:headNext}],h,headNext);if(!published.ok)return published;
    memo=null;headMemo=null;mediaMemo=null;
-   return ok({result:prepared.result,generation,notificationGeneration:next.generation,delta:{baseGeneration:h.value.generation,generation,actor,shared:{},notification:{generation:next.generation,sequence:next.sequence,settings:next.settings[actor],inbox:next.inbox[actor]}}})
+   return ok({result:prepared.result,generation,notificationGeneration:next.generation,delta:{baseGeneration:h.value.generation,generation,actor,shared:{},...(narrow?{notificationPatch:{generation:next.generation,sequence:next.sequence,...(!same(before.settings[actor],next.settings[actor])?{settings:next.settings[actor]}:{}),...(action==="notification.mark"?{upsert:next.inbox[actor]}:{})}}:{notification:{generation:next.generation,sequence:next.sequence,settings:next.settings[actor],inbox:next.inbox[actor]}})}})
   })
  }
  // Personal preferences are independent of medical history. The same
