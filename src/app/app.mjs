@@ -592,7 +592,7 @@ function setAttachmentSize(button,size){
  const row=card.closest(".rich-file"),field=row?.querySelector("[data-file-size]");if(field){field.value=size;dirty=true;recordHistoryEdit(row.closest("[data-rich]"));}else{if(attachmentViewSizes.size>500)attachmentViewSizes.clear();attachmentViewSizes.set(card.dataset.previewUse,size)}
 }
 function driveViewerError(z){
- const messages={DIRECT_AUTH_REQUIRED:"高速取得の許可が切れました。もう一度開いて許可してください。",DIRECT_AUTH_LOADING:"Googleの許可機能を読み込み中です。もう一度押してください。",DIRECT_AUTH_LOAD_FAILED:"Googleの許可機能を読み込めません。",DIRECT_AUTH_DENIED:"Googleの読み取り許可が完了していません。",DIRECT_AUTH_FAILED:"Googleの許可を開始できません。",DIRECT_AUTH_TIMEOUT:"Googleの許可を確認できませんでした。",DIRECT_ACCESS_DENIED:"選択したGoogleアカウントに原本の閲覧権限がありません。",DIRECT_NETWORK:"Driveからの直接取得に失敗しました。",DIRECT_RANGE_UNAVAILABLE:"Driveが途中再開に対応しなかったため、次の取得は最初からになります。",DIRECT_LOGIN_REQUIRED:"ログアウトしてGoogleでログインし直してください。",DIRECT_PERMISSION_UNAVAILABLE:"Driveの閲覧権限を設定できませんでした。",INTEGRITY_ERROR:"原本を取得できませんでした。通信や保存先の確認が必要です。",UNSAFE_PERMISSION:"Driveの共有設定を確認できませんでした。"};
+ const messages={DIRECT_AUTH_REQUIRED:"高速取得の認可が切れました。もう一度開いてください。",DIRECT_AUTH_LOADING:"Googleの許可機能を読み込み中です。もう一度押してください。",DIRECT_AUTH_LOAD_FAILED:"Googleの許可機能を読み込めません。",DIRECT_AUTH_DENIED:"Googleの読み取り許可が完了していません。",DIRECT_AUTH_FAILED:"Googleの許可を開始できません。",DIRECT_AUTH_TIMEOUT:"Googleの許可を確認できませんでした。",DIRECT_ACCESS_DENIED:"選択したGoogleアカウントに原本の閲覧権限がありません。",DIRECT_NETWORK:"Driveからの直接取得に失敗しました。",DIRECT_RANGE_UNAVAILABLE:"Driveが途中再開に対応しなかったため、次の取得は最初からになります。",DIRECT_LOGIN_REQUIRED:"高速取得の認可がありません。通常のログイン画面からGoogleでログインし直してください。",DIRECT_AUTH_UNAVAILABLE:"高速取得の認可を確認できません。再試行してください。",DIRECT_PERMISSION_UNAVAILABLE:"Driveの閲覧権限を設定できませんでした。",INTEGRITY_ERROR:"原本を取得できませんでした。通信や保存先の確認が必要です。",UNSAFE_PERMISSION:"Driveの共有設定を確認できませんでした。"};
  const detail={NOT_FOUND:"登録された原本が見つかりません。",FORBIDDEN:"原本の閲覧権限を確認できません。",INVALID_MEDIA:"原本の管理情報と取得結果が一致しません。",BUSY:"別の処理が実行中です。",OUTCOME_UNKNOWN:"通信が完了しませんでした。",THUMBNAIL_NOT_FOUND:"プレビューは未生成です。",FILE_SIZE:"原本が現在の取得上限を超えています。",CANCELLED:"処理が中断されました。"};const code=typeof z?.code==="string"&&/^[A-Z_0-9]{1,80}$/.test(z.code)?z.code:"UNKNOWN";return (messages[code]||detail[code]||"資料を開けませんでした。")+"（"+code+"）";
 }
 function mediaOperationError(id,message,target=null){
@@ -608,13 +608,13 @@ function mediaTransferError(id,z,target=null){
  if(!activeMedia.directAvailable?.(id)||!String(z.code).startsWith("DIRECT_"))return;
  const host=target?.isConnected?(target.closest(".native-attachment")||target):$("media-dialog");if(!host)return;
  host.querySelector("[data-media-recovery]")?.remove();const controls=document.createElement("div");controls.className="toolbar";controls.dataset.mediaRecovery="1";
- controls.innerHTML=btn("Googleアカウントを選び直す","mediaDirectReset",id)+btn("従来方式で原本を開く","mediaLegacy",id);host.append(controls);
+ controls.innerHTML=(activeMedia.directSessionManaged?.()?"":btn("Googleアカウントを選び直す","mediaDirectReset",id))+btn("従来方式で原本を開く","mediaLegacy",id);host.append(controls);
 }
 function mediaProgress(target){return ({n,total})=>{if(!target?.isConnected||!Number.isFinite(n)||!Number.isFinite(total)||total<=0)return;target.textContent="原本を取得中 "+Math.min(100,Math.floor(100*n/total))+"%（"+(n/1048576).toFixed(1)+" / "+(total/1048576).toFixed(1)+" MB）"}}
 async function loadMediaWithDialog(id,{legacyOnly=false}={}){
  const d=$("media-dialog"),controller=new AbortController(),stop=()=>controller.abort();let target=null,legacy=legacyOnly;
  if(d&&typeof d.showModal==="function"){
-  if(!legacy&&activeMedia.directAvailable?.(id)&&!activeMedia.directAuthorized?.()){
+  if(!legacy&&activeMedia.directAvailable?.(id)&&!activeMedia.directSessionManaged?.()&&!activeMedia.directAuthorized?.()){
    d.innerHTML='<div class="section-head"><strong>'+E(mediaKind(activeMedia.get(id)))+'</strong><button type="button" data-media-cancel>キャンセル</button></div><p>高速取得はGoogle Driveから原本を直接読み込みます。Googleの許可画面ではDrive全体の読み取り権限を求めますが、にゃんまねが取得するのは閲覧権限のある添付のみです。編集・削除権限は求めません。</p><div class="toolbar"><button type="button" class="primary" data-direct-auth>高速取得を許可</button><button type="button" data-direct-legacy>従来方式で取得</button></div><p data-direct-status role="status"></p>';
    if(!d.open)d.showModal();
    const choice=await new Promise(resolve=>{let done=false;const cancel=d.querySelector("[data-media-cancel]"),auth=d.querySelector("[data-direct-auth]"),slow=d.querySelector("[data-direct-legacy]"),status=d.querySelector("[data-direct-status]");

@@ -42,7 +42,7 @@ function liveVerifyJwt_(jwt,keys,hash,decode){
  const expected="0001"+"ff".repeat(nBytes.length-3-der.length/2)+"00"+der;
  let diff=0;for(let i=0;i<expected.length;i++)diff|=expected.charCodeAt(i)^actual.charCodeAt(i);if(diff)throw Error("TOKEN_SIGNATURE");return true;
 }
-function liveVerifiedExchange_(d,config,code,verifier){
+function liveVerifiedExchange_(d,config,code,verifier,{driveGrant=false}={}){
  // Diagnostics use only fixed codes. Never print token, code, secret, email, or upstream error descriptions.
  let response;
  try{response=d.fetch("https://oauth2.googleapis.com/token",{method:"post",contentType:"application/x-www-form-urlencoded",payload:{code,code_verifier:verifier,client_id:config.clientId,client_secret:config.clientSecret,redirect_uri:config.redirectUri,grant_type:"authorization_code"},followRedirects:false,validateHttpsCertificates:true,muteHttpExceptions:true})}catch{throw Error("AUTH_TOKEN_HTTP")}
@@ -50,11 +50,46 @@ function liveVerifiedExchange_(d,config,code,verifier){
   let reason;try{reason=JSON.parse(response.getContentText()).error}catch{}
   throw Error(reason==="invalid_client"||reason==="unauthorized_client"?"AUTH_TOKEN_CLIENT":reason==="invalid_grant"?"AUTH_TOKEN_GRANT":"AUTH_TOKEN_HTTP")
  }
- let jwt;try{const raw=response.getContentText();if(typeof raw!=="string"||raw.length>32000)throw Error();jwt=JSON.parse(raw).id_token}catch{throw Error("AUTH_TOKEN_RESPONSE")}
+ let jwt,body;try{const raw=response.getContentText();if(typeof raw!=="string"||raw.length>32000)throw Error();body=JSON.parse(raw);jwt=body.id_token}catch{throw Error("AUTH_TOKEN_RESPONSE")}
  if(typeof jwt!=="string"||jwt.length>12000||!/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(jwt))throw Error("AUTH_TOKEN_FORMAT");
  let keys;try{const k=d.fetch("https://www.googleapis.com/oauth2/v3/certs",{method:"get",followRedirects:false,validateHttpsCertificates:true,muteHttpExceptions:true});if(k.getResponseCode()!==200)throw Error();const raw=k.getContentText();if(typeof raw!=="string"||raw.length>100000)throw Error();keys=JSON.parse(raw).keys}catch{throw Error("AUTH_JWKS_HTTP")}
  // Verify signature against the fixed Google JWKS; ignore noncritical additional header fields.
  try{liveVerifyJwt_(jwt,keys,d.hash,d.decode)}catch(e){throw Error(e?.message==="TOKEN_SIGNATURE"?"AUTH_SIGNATURE":e?.message==="TOKEN_KEY"?"AUTH_JWKS_KEY":e?.message==="TOKEN_FORMAT"?"AUTH_TOKEN_FORMAT":"AUTH_TOKEN_DECODE")}
  let claims;try{claims=JSON.parse(d.decode(jwt.split(".")[1]))}catch{throw Error("AUTH_TOKEN_DECODE")}
+ if(driveGrant){const grant=liveDriveTokenFields_(body,Math.floor(d.nowMs()/1000),true);if(grant)claims.driveGrant=grant}
  return claims;
+}
+// Only per-session user grants. Never use the owner's Apps Script OAuth token.
+// Refresh credentials stay on the server and expire from its private cache.
+function liveDriveTokenFields_(body,now,initial=false){
+ const scope="https://www.googleapis.com/auth/drive.readonly",valid=x=>typeof x==="string"&&x.length>0&&x.length<=4096&&!/[\x00-\x20\x7f]/.test(x);
+ if(!body||!valid(body.access_token)||String(body.token_type).toLowerCase()!=="bearer"||!Number.isSafeInteger(body.expires_in)||body.expires_in<30||body.expires_in>86400)return null;
+ const scopes=typeof body.scope==="string"?body.scope.split(/\s+/):[];
+ // Do not return a credential with unrelated or write-capable scopes.
+ const allowed=new Set([scope,"openid","email","https://www.googleapis.com/auth/userinfo.email"]);
+ if(initial&&!scopes.includes(scope)||scopes.length&&(!scopes.includes(scope)||scopes.some(s=>!allowed.has(s))))return null;
+ return {accessToken:body.access_token,until:now+body.expires_in,...(valid(body.refresh_token)?{refreshToken:body.refresh_token}:{})};
+}
+function liveSessionDriveGrants_(d,config,cacheFactory=()=>CacheService.getScriptCache()){
+ const key=session=>"nyanz-drive-session-v1-"+d.hash(session),now=()=>Math.floor(d.nowMs()/1000);
+ const no=code=>({ok:false,code}),ok=data=>({ok:true,code:"OK",data});
+ function store(session,grant,expiresAt){
+  const ttl=Math.min(21600,expiresAt-now());if(ttl<1||!grant)return;
+  cacheFactory().put(key(session),JSON.stringify({...grant,sessionExpires:expiresAt}),ttl);
+ }
+ function remove(session){cacheFactory().remove(key(session))}
+ function get(session,expiresAt){
+  const cache=cacheFactory(),raw=cache.get(key(session));let grant;try{grant=raw?JSON.parse(raw):null}catch{}
+  const t=now();
+  if(!grant||grant.sessionExpires!==expiresAt||expiresAt<=t){remove(session);return no("DIRECT_LOGIN_REQUIRED")}
+  if(typeof grant.accessToken==="string"&&grant.until>t+60)return ok({accessToken:grant.accessToken,expiresAt:Math.min(grant.until,expiresAt)});
+  if(typeof grant.refreshToken!=="string"){remove(session);return no("DIRECT_LOGIN_REQUIRED")}
+  let response;try{response=d.fetch("https://oauth2.googleapis.com/token",{method:"post",contentType:"application/x-www-form-urlencoded",payload:{client_id:config.clientId,client_secret:config.clientSecret,grant_type:"refresh_token",refresh_token:grant.refreshToken},followRedirects:false,validateHttpsCertificates:true,muteHttpExceptions:true})}catch{return no("DIRECT_AUTH_UNAVAILABLE")}
+  if(response.getResponseCode()!==200){let code;try{code=JSON.parse(response.getContentText()).error}catch{}if(code==="invalid_grant"){remove(session);return no("DIRECT_LOGIN_REQUIRED")}return no("DIRECT_AUTH_UNAVAILABLE")}
+  let body;try{const raw=response.getContentText();if(typeof raw!=="string"||raw.length>32000)throw Error();body=JSON.parse(raw)}catch{return no("DIRECT_AUTH_UNAVAILABLE")}
+  const next=liveDriveTokenFields_(body,t);if(!next){remove(session);return no("DIRECT_LOGIN_REQUIRED")}
+  store(session,{...next,refreshToken:next.refreshToken??grant.refreshToken},expiresAt);
+  return ok({accessToken:next.accessToken,expiresAt:Math.min(next.until,expiresAt)});
+ }
+ return {save:store,get,remove};
 }

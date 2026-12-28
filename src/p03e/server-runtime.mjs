@@ -14,7 +14,7 @@ const own=(x,k)=>Object.hasOwn(x,k);
 const ident=x=>typeof x==="string"&&/^[A-Za-z0-9_-]{1,100}$/.test(x);
 const clone=x=>JSON.parse(JSON.stringify(x));
 const no=code=>({ok:false,code});
-const authActions=["session.challenge","session.login","session.me","session.logout","admin.members"];
+const authActions=["session.challenge","session.login","session.me","session.logout","admin.members","session.driveToken"];
 const anonymous=["session.challenge","session.login"];
 const volatileMedia=["media.begin","media.chunk","media.finish","media.discard","media.upload"];
 const inlineActions=["session.login","record.create","record.update","settings.update","trash.delete","trash.restore","trash.purge","relation.link","relation.unlink","tags.set","tags.merge","tags.remove","settings.mark","folder.remove","template.remove","concern.append","concern.editEntry","benefit.use","plan.createRecord","appointment.createVisit","notification.settings.update","notification.settings.reset","notification.mark","notification.markAll","draft.save","draft.remove","draft.submit","note.duplicate","record.move","settings.moveFavorite","settings.rememberSearch","cat.appearance"];

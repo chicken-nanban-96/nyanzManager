@@ -52,8 +52,9 @@ function createGoogleFlow({config,client,storage,continuityStorage=null,random=(
    const r=await client.call("session.challenge",{codeChallenge});if(!r.ok)return r;
    const c=r.data,t=now();
    if(!c||c.clientId!==config.clientId||c.redirectUri!==REDIRECT||!opaque(c.state)||!opaque(c.nonce)||!Number.isSafeInteger(c.expiresAt)||c.expiresAt<=t||c.expiresAt>t+360)return no("INVALID_CHALLENGE");
-   remember({state:c.state,verifier,expiresAt:c.expiresAt,...(c.inlineView===true?{inlineView:true,...(c.pagedHistory===true?{pagedHistory:true}:{})}:{})});
-   const q=new URLSearchParams({client_id:config.clientId,redirect_uri:REDIRECT,response_type:"code",scope:"openid email",state:c.state,nonce:c.nonce,code_challenge:codeChallenge,code_challenge_method:"S256",access_type:"online",prompt:"select_account"});
+   const unified=c.unifiedDriveLogin===true;
+   remember({state:c.state,verifier,expiresAt:c.expiresAt,...(unified?{unifiedDriveLogin:true}:{}),...(c.inlineView===true?{inlineView:true,...(c.pagedHistory===true?{pagedHistory:true}:{})}:{})});
+   const q=new URLSearchParams({client_id:config.clientId,redirect_uri:REDIRECT,response_type:"code",scope:unified?"openid email https://www.googleapis.com/auth/drive.readonly":"openid email",state:c.state,nonce:c.nonce,code_challenge:codeChallenge,code_challenge_method:"S256",access_type:unified?"offline":"online",prompt:unified?"select_account consent":"select_account"});
    return {ok:true,url:"https://accounts.google.com/o/oauth2/v2/auth?"+q};
   }catch{clear();return no("LOGIN_START_FAILED")}
  }
