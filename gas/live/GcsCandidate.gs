@@ -42,9 +42,9 @@ function nfGcsReserveCandidate_(d,store,kind,bytes){
  // Conservative per-operation reservations are persisted BEFORE any byte
  // request. An ambiguous or failed request cannot silently spend twice.
  const month=new Date(d.nowMs()).toISOString().slice(0,7),id="gcs-usage-"+month,doc=store.get(id),old=doc?.value?.usage??null;
- const limit=kind==="serve"?nyanzGcsMigration_.limits.liveServe:kind==="copy"||kind==="verify"?4*1024**3:nyanzGcsMigration_.limits.testTransfer;
+ const limit=kind==="serve"?nyanzGcsMigration_.limits.liveServe:kind==="backup"?8*1024**3:kind==="copy"||kind==="verify"?4*1024**3:nyanzGcsMigration_.limits.testTransfer;
  const usage=nyanzGcsMigration_.reserveUsage(old,{month,kind,bytes,limit});
- nfGcsSaveCandidate_(store,[{id,version:doc?.version??null,value:{kind:"gcsUsage",usage}}])
+ nfGcsSaveCandidate_(store,[{id,version:doc?.version??null,value:{kind:"gcsUsage",usage,reservation:d.uuid()}}])
 }
 function nfGcsStepCandidate_(d){
  const cfg=nfGcsRequireApproved_(d),store=nfStore_(d,nfState_(d)),doc=store.get("gcs-migration-plan"),v=doc?.value;
@@ -76,11 +76,11 @@ function checkNyanzGcsCutoverCandidate(){return nfOwner_(nfGcsCheckCutoverCandid
 function nfGcsReadTrialPort_(d,store,drive){
  const p=d.properties;
  if(p.get("P03L_GCS_READ_TRIAL")!=="YES")return drive;
- const cfg=nfGcsRequireApproved_(d),plan=store.get("gcs-migration-plan")?.value;
- nfAssert_(plan?.kind==="gcsMigrationPlan"&&nfSame_(plan.config,cfg),"GCS_NOT_READY");
+ const cfg=nfGcsRequireApproved_(d);
  const gcs=nfGcsCandidatePort_(d,cfg),priorOpen=drive.openOriginal;
  return {...drive,openOriginal:(raw,m,actor,readers)=>{
   if(!Array.isArray(readers)||!readers.includes(actor))return nfNo_("NOT_FOUND");
+  const plan=store.get("gcs-migration-plan")?.value;nfAssert_(plan?.kind==="gcsMigrationPlan"&&nfSame_(plan.config,cfg),"GCS_NOT_READY");
   const key="gcs-"+d.hash(JSON.stringify([m.id,raw.key,m.sha256])),proof=store.get("gcs-proof-"+key)?.value;
   if(!proof)return typeof priorOpen==="function"?priorOpen(raw,m,actor,readers):nfNo_("NOT_IMPLEMENTED");
   const e=proof.entry,s=proof.state;
