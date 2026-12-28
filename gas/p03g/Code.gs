@@ -2408,12 +2408,13 @@ function createNotifications({members=["fixture-admin","fixture-member"],now=()=
  function setMany(user,patches){if(!settings.has(user))return fail("FORBIDDEN");if(!patches||typeof patches!=="object"||Array.isArray(patches)||Object.keys(patches).some(k=>!has(kinds,k)))return fail("INVALID_SETTING");const before=clone(settings.get(user)),g=generation;for(const [k,p] of Object.entries(patches)){const r=set(user,k,p);if(!r.ok){settings.set(user,before);generation=g;return r}}return getSettings(user)}
  function reset(user){if(!settings.has(user))return fail("FORBIDDEN");if(JSON.stringify(settings.get(user))!==JSON.stringify(defaults())){settings.set(user,defaults());generation++}return getSettings(user)}
  // Internal scheduler only. Input is synthetic, already-authorized event candidates.
- function generate(events,{daily=false}={}){if(!Array.isArray(events))return fail("INVALID_EVENTS");const t=now();if(!Number.isFinite(t))return fail("INVALID_TIME");
+ function generate(events,{daily=false,includeNextDue=false}={}){if(!Array.isArray(events))return fail("INVALID_EVENTS");const t=now();if(!Number.isFinite(t))return fail("INVALID_TIME");
  for(const e of events){if(!e||!has(kinds,e.kind)||!valid(e.occurrenceId)||!Number.isSafeInteger(e.at)||Math.abs(e.at)>8640000000000000||!Array.isArray(e.recipients)||e.recipients.some(m=>!settings.has(m))||(e.kind==="other_update"&&!settings.has(e.actor))||(e.target!=null&&(!valid(e.target.id)||!valid(e.target.type))))return fail("INVALID_EVENT")}
- let count=0;for(const e of events){for(const user of new Set(e.recipients)){if(e.kind==="other_update"&&user===e.actor)continue;const s=settings.get(user)[e.kind],due=e.at-s.leadMinutes*60000,key=e.kind+":"+e.occurrenceId;
- if(!s.app&&!s.push||(daily&&timed.has(e.kind)?Math.floor((t+9*3600000)/86400000)<Math.floor((due+9*3600000)/86400000):t<due)||inbox.get(user).has(key))continue;
+ let count=0,nextDue=null;for(const e of events){for(const user of new Set(e.recipients)){if(e.kind==="other_update"&&user===e.actor)continue;const s=settings.get(user)[e.kind],due=e.at-s.leadMinutes*60000,key=e.kind+":"+e.occurrenceId;
+ if(!s.app&&!s.push||inbox.get(user).has(key))continue;
+ if(daily&&timed.has(e.kind)?Math.floor((t+9*3600000)/86400000)<Math.floor((due+9*3600000)/86400000):t<due){if(includeNextDue&&timed.has(e.kind)&&(nextDue===null||due<nextDue))nextDue=due;continue;}
  inbox.get(user).set(key,{id:"notification-"+ ++sequence,userId:user,kind:e.kind,dedupeKey:key,target:e.target?{id:e.target.id,type:e.target.type}:null,createdAt:new Date(t).toISOString(),scheduledAt:new Date(due).toISOString(),readAt:null,delivery:{appState:s.app?"available":"disabled",pushState:s.push?"not_connected":"disabled"},summary:summaries[e.kind]});count++}}
- if(count)generation++;return ok({count})}
+ if(count)generation++;return ok({count,...(includeNextDue?{nextDue}:{})})}
  function list(user,unreadOnly=false){if(!inbox.has(user))return fail("FORBIDDEN");const all=[...inbox.get(user).values()].filter(n=>n.delivery.appState==="available");return ok({items:clone(all.filter(n=>!unreadOnly||!n.readAt).reverse()),unreadCount:all.filter(n=>!n.readAt).length})}
  function mark(user,id){if(!inbox.has(user))return fail("FORBIDDEN");const n=[...inbox.get(user).values()].find(n=>n.id===id&&n.delivery.appState==="available");if(!n)return fail("NOT_FOUND");if(!n.readAt){n.readAt=new Date(now()).toISOString();generation++}return ok(clone(n))}
  function markAll(user){if(!inbox.has(user))return fail("FORBIDDEN");for(const n of inbox.get(user).values())if(n.delivery.appState==="available"&&!n.readAt){n.readAt=new Date(now()).toISOString();generation++}return list(user)}
@@ -2544,14 +2545,14 @@ function createAppData({createP03,seedP03,createMedical,seedMedical,createNotes,
  function exportCalendar(r,duration=60){if(!r||!["appointment","calendarEvent","examinationPlan"].includes(r.type))return {ok:false,code:"INVALID_EVENT"};const day=date(r);if(!/^\d{4}-\d{2}-\d{2}$/.test(day)||!Number.isFinite(Date.parse(day+"T00:00:00Z")))return {ok:false,code:"DATE_REQUIRED"};const clock=r.scheduled?.time??r.time??null;let start=day,end=new Date(Date.parse(day+"T00:00:00Z")+86400000).toISOString().slice(0,10);
  if(clock){if(!Number.isInteger(duration)||duration<1||duration>1440)return {ok:false,code:"INVALID_DURATION"};start=day+"T"+clock+":00+09:00";if(!Number.isFinite(Date.parse(start)))return {ok:false,code:"INVALID_DATE"};end=new Date(Date.parse(start)+duration*60000).toISOString().replace(/\.\d{3}Z$/,"Z")}
  return calendarIcs({id:r.type+"-"+r.id,title:"にゃんまね（架空） "+title(r),start,end,allDay:!clock,stamp:now().replace(/\.\d{3}Z$/,"Z")})}
- function notificationPreview({daily=false}={}){
+ function notificationPreview({daily=false,includeNextDue=false}={}){
  const t=Date.parse(now()),due=[],dayTime=d=>Date.parse(d+"T09:00:00+09:00");
  const add=(kind,r,at,key)=>{if(!Number.isFinite(at)||at<t-86400000)return;const safe=String(key).replace(/[^A-Za-z0-9_-]/g,"-");if(safe.length>100)return;due.push({kind,occurrenceId:safe,at,recipients:[A,B],target:{type:r.type,id:r.id}})};
  for(const r of list("appointment").filter(r=>!relations(r).some(x=>x.kind==="appointment_visit")))add("appointment",r,Date.parse(r.scheduled.date+"T"+r.scheduled.time+":00+09:00"),r.id+"-"+r.scheduled.date+"-"+r.scheduled.time);
  for(const r of list("examinationPlan"))if(r.plannedDate?.precision==="day"&&planStatus(r)!=="実施済み")add("examination_plan",r,dayTime(r.plannedDate.value),r.id+"-"+r.plannedDate.value);
  for(const r of list("membership"))if(r.expiryDate?.precision==="day"){const at=dayTime(r.expiryDate.value);add("membership_expiry",r,at,r.id+"-"+r.expiryDate.value);if(medical.remaining(r.id).some(b=>b.remaining>0))add("unused_benefit",r,at,r.id+"-"+r.expiryDate.value)}
  const localYear=Number(new Date(t+9*3600000).toISOString().slice(0,4));for(const y of [localYear,localYear+1])for(let m=1;m<=12;m++)for(const e of anniversaries(y+"-"+String(m).padStart(2,"0")))add("anniversary",get("cat",e.id),dayTime(e.date),e.id+"-"+e.occurrenceKey+"-"+e.date);
- return notifications.generate(due,{daily})}
+ return notifications.generate(due,{daily,includeNextDue})}
  function catAppearance(r,fields,operationId=uuid()){if(!r||r.type!=="cat")return {ok:false,code:"INVALID_CAT"};const z=domain.catAppearance({id:r.id,revision:r.revision,operationId,...fields});if(z.ok){sync();syncRefs()}return z}
  const relationKinds={appointment_visit:["appointment","visit"],visit_examination:["visit","examination"],visit_concern:["visit","concern"],plan_appointment:["examinationPlan","appointment"],plan_examination:["examinationPlan","examination"],benefit_examination:["benefitUse","examination"]};
  function relations(r){return medical.list("relation").filter(x=>(x.from.type===r.type&&x.from.id===r.id)||(x.to.type===r.type&&x.to.id===r.id))}
@@ -2708,17 +2709,17 @@ function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,n
  // Owner-only method. Never exposed through the request router.
  function initializeFixtures(){try{return withRequest(()=>{checkAuth(port.readAuth());const data=createDemoData({uuid,now:()=>new Date(now()).toISOString()});return journal.initialize(data.snapshot())})}catch(e){return no(e.message==="BUSY"?"BUSY":"MAINTENANCE")}}
  // Owner-only tick, suitable for a time-driven GAS trigger. No HTTP route.
- function runScheduledNotifications({daily=false}={}){
+ function runScheduledNotifications({daily=false,sparse=false}={}){
   try{return withRequest(()=>{
-   checkAuth(port.readAuth());let bounded=false,current;if(typeof journal.readScheduledCurrent==="function"&&typeof journal.commitScheduledNotifications==="function"){current=journal.readScheduledCurrent({daily});bounded=current.ok;if(!bounded&&current.code!=="NOT_IMPLEMENTED")return current}if(!bounded)current=journal.readCurrent({metadataOnly:deferMedia});if(!current.ok)return current;
+   checkAuth(port.readAuth());let bounded=false,current;if(typeof journal.readScheduledCurrent==="function"&&typeof journal.commitScheduledNotifications==="function"){current=journal.readScheduledCurrent({daily,targetedOnly:sparse});bounded=current.ok;if(!bounded&&current.code!=="NOT_IMPLEMENTED")return current}if(!bounded)current=journal.readCurrent({metadataOnly:deferMedia});if(!current.ok)return current;
    const {snapshot,generation,media,mediaQuota=null}=current.data,originals=new Map(media.map(m=>[m.id,m]));
    const model=createDemoData({initialState:snapshot,actor:"fixture-admin",mediaLookup:id=>originals.get(id),uuid,now:()=>new Date(now()).toISOString()});
-   const z=model.notificationPreview({daily});if(!z.ok)return z;
+   const z=model.notificationPreview({daily,includeNextDue:sparse});if(!z.ok)return z;
    // Operational alerts use the same per-recipient preferences and daily JST deduplication.
    // Optional quota/status failures must not interrupt appointment notifications.
    const at=now(),dayKey=t=>Number.isSafeInteger(t)&&t>=0&&t<=at?new Date(t+9*3600000).toISOString().slice(0,10):null,day=dayKey(at),events=[];
    const add=(kind,occurrenceDay=day)=>events.push({kind,occurrenceId:occurrenceDay,at,recipients:["fixture-admin","fixture-member"],target:null});
-   const backupDay=t=>{const key=dayKey(t);return key&&(key===day||daily&&key===new Date(at-86400000+9*3600000).toISOString().slice(0,10))?key:null};
+   const backupDay=t=>{const key=dayKey(t);return key&&(key===day||(daily||sparse)&&key===new Date(at-86400000+9*3600000).toISOString().slice(0,10))?key:null};
    const bytes=mediaQuota?.bytes??media.reduce((n,m)=>n+(m.size??m.bytes?.length??0),0);
    let warning=bytes>=maxCommittedBytes*0.8||(mediaQuota?.count??media.length)>=maxCommittedCount*0.8;
    if(typeof storageQuota==="function")try{const q=storageQuota();if(Number.isFinite(q?.used)&&Number.isFinite(q?.limit)&&q.limit>0&&q.used>=0)warning=warning||q.used>=q.limit*0.8}catch{}
@@ -2733,10 +2734,10 @@ function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,n
    }catch{}
    const extra=model.notifications.generate(events);if(!extra.ok)return extra;
    const count=z.data.count+extra.data.count;
-   if(!count)return {ok:true,code:"OK",data:{created:0,generation}};
+   if(!count)return {ok:true,code:"OK",data:{created:0,generation,...(sparse?{nextDue:z.data.nextDue}:{})}};
    const next=model.snapshot(),write=bounded?journal.commitScheduledNotifications(next.notifications,generation):journal.commit(next,generation);
-   return write.ok?{ok:true,code:"OK",data:{created:write.data.created??count,generation:write.data.generation}}:write;
-  })}catch(e){return no(["BUSY","DISABLED","INTEGRITY_ERROR","SIZE_LIMIT"].includes(e.message)?e.message:"MAINTENANCE")}
+   return write.ok?{ok:true,code:"OK",data:{created:write.data.created??count,generation:write.data.generation,...(sparse?{nextDue:z.data.nextDue}:{})}}:write;
+  })}catch(e){return no(["BUSY","DISABLED","INTEGRITY_ERROR","SIZE_LIMIT","FIRESTORE_QUOTA","FIRESTORE_ACCESS"].includes(e.message)?e.message:"MAINTENANCE")}
  }
  // Deltas only compare two authorized projections inside the same request lock.
  const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);

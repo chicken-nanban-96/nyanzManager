@@ -2408,12 +2408,13 @@ function createNotifications({members=["fixture-admin","fixture-member"],now=()=
  function setMany(user,patches){if(!settings.has(user))return fail("FORBIDDEN");if(!patches||typeof patches!=="object"||Array.isArray(patches)||Object.keys(patches).some(k=>!has(kinds,k)))return fail("INVALID_SETTING");const before=clone(settings.get(user)),g=generation;for(const [k,p] of Object.entries(patches)){const r=set(user,k,p);if(!r.ok){settings.set(user,before);generation=g;return r}}return getSettings(user)}
  function reset(user){if(!settings.has(user))return fail("FORBIDDEN");if(JSON.stringify(settings.get(user))!==JSON.stringify(defaults())){settings.set(user,defaults());generation++}return getSettings(user)}
  // Internal scheduler only. Input is synthetic, already-authorized event candidates.
- function generate(events,{daily=false}={}){if(!Array.isArray(events))return fail("INVALID_EVENTS");const t=now();if(!Number.isFinite(t))return fail("INVALID_TIME");
+ function generate(events,{daily=false,includeNextDue=false}={}){if(!Array.isArray(events))return fail("INVALID_EVENTS");const t=now();if(!Number.isFinite(t))return fail("INVALID_TIME");
  for(const e of events){if(!e||!has(kinds,e.kind)||!valid(e.occurrenceId)||!Number.isSafeInteger(e.at)||Math.abs(e.at)>8640000000000000||!Array.isArray(e.recipients)||e.recipients.some(m=>!settings.has(m))||(e.kind==="other_update"&&!settings.has(e.actor))||(e.target!=null&&(!valid(e.target.id)||!valid(e.target.type))))return fail("INVALID_EVENT")}
- let count=0;for(const e of events){for(const user of new Set(e.recipients)){if(e.kind==="other_update"&&user===e.actor)continue;const s=settings.get(user)[e.kind],due=e.at-s.leadMinutes*60000,key=e.kind+":"+e.occurrenceId;
- if(!s.app&&!s.push||(daily&&timed.has(e.kind)?Math.floor((t+9*3600000)/86400000)<Math.floor((due+9*3600000)/86400000):t<due)||inbox.get(user).has(key))continue;
+ let count=0,nextDue=null;for(const e of events){for(const user of new Set(e.recipients)){if(e.kind==="other_update"&&user===e.actor)continue;const s=settings.get(user)[e.kind],due=e.at-s.leadMinutes*60000,key=e.kind+":"+e.occurrenceId;
+ if(!s.app&&!s.push||inbox.get(user).has(key))continue;
+ if(daily&&timed.has(e.kind)?Math.floor((t+9*3600000)/86400000)<Math.floor((due+9*3600000)/86400000):t<due){if(includeNextDue&&timed.has(e.kind)&&(nextDue===null||due<nextDue))nextDue=due;continue;}
  inbox.get(user).set(key,{id:"notification-"+ ++sequence,userId:user,kind:e.kind,dedupeKey:key,target:e.target?{id:e.target.id,type:e.target.type}:null,createdAt:new Date(t).toISOString(),scheduledAt:new Date(due).toISOString(),readAt:null,delivery:{appState:s.app?"available":"disabled",pushState:s.push?"not_connected":"disabled"},summary:summaries[e.kind]});count++}}
- if(count)generation++;return ok({count})}
+ if(count)generation++;return ok({count,...(includeNextDue?{nextDue}:{})})}
  function list(user,unreadOnly=false){if(!inbox.has(user))return fail("FORBIDDEN");const all=[...inbox.get(user).values()].filter(n=>n.delivery.appState==="available");return ok({items:clone(all.filter(n=>!unreadOnly||!n.readAt).reverse()),unreadCount:all.filter(n=>!n.readAt).length})}
  function mark(user,id){if(!inbox.has(user))return fail("FORBIDDEN");const n=[...inbox.get(user).values()].find(n=>n.id===id&&n.delivery.appState==="available");if(!n)return fail("NOT_FOUND");if(!n.readAt){n.readAt=new Date(now()).toISOString();generation++}return ok(clone(n))}
  function markAll(user){if(!inbox.has(user))return fail("FORBIDDEN");for(const n of inbox.get(user).values())if(n.delivery.appState==="available"&&!n.readAt){n.readAt=new Date(now()).toISOString();generation++}return list(user)}
@@ -2544,14 +2545,14 @@ function createAppData({createP03,seedP03,createMedical,seedMedical,createNotes,
  function exportCalendar(r,duration=60){if(!r||!["appointment","calendarEvent","examinationPlan"].includes(r.type))return {ok:false,code:"INVALID_EVENT"};const day=date(r);if(!/^\d{4}-\d{2}-\d{2}$/.test(day)||!Number.isFinite(Date.parse(day+"T00:00:00Z")))return {ok:false,code:"DATE_REQUIRED"};const clock=r.scheduled?.time??r.time??null;let start=day,end=new Date(Date.parse(day+"T00:00:00Z")+86400000).toISOString().slice(0,10);
  if(clock){if(!Number.isInteger(duration)||duration<1||duration>1440)return {ok:false,code:"INVALID_DURATION"};start=day+"T"+clock+":00+09:00";if(!Number.isFinite(Date.parse(start)))return {ok:false,code:"INVALID_DATE"};end=new Date(Date.parse(start)+duration*60000).toISOString().replace(/\.\d{3}Z$/,"Z")}
  return calendarIcs({id:r.type+"-"+r.id,title:"にゃんまね（架空） "+title(r),start,end,allDay:!clock,stamp:now().replace(/\.\d{3}Z$/,"Z")})}
- function notificationPreview({daily=false}={}){
+ function notificationPreview({daily=false,includeNextDue=false}={}){
  const t=Date.parse(now()),due=[],dayTime=d=>Date.parse(d+"T09:00:00+09:00");
  const add=(kind,r,at,key)=>{if(!Number.isFinite(at)||at<t-86400000)return;const safe=String(key).replace(/[^A-Za-z0-9_-]/g,"-");if(safe.length>100)return;due.push({kind,occurrenceId:safe,at,recipients:[A,B],target:{type:r.type,id:r.id}})};
  for(const r of list("appointment").filter(r=>!relations(r).some(x=>x.kind==="appointment_visit")))add("appointment",r,Date.parse(r.scheduled.date+"T"+r.scheduled.time+":00+09:00"),r.id+"-"+r.scheduled.date+"-"+r.scheduled.time);
  for(const r of list("examinationPlan"))if(r.plannedDate?.precision==="day"&&planStatus(r)!=="実施済み")add("examination_plan",r,dayTime(r.plannedDate.value),r.id+"-"+r.plannedDate.value);
  for(const r of list("membership"))if(r.expiryDate?.precision==="day"){const at=dayTime(r.expiryDate.value);add("membership_expiry",r,at,r.id+"-"+r.expiryDate.value);if(medical.remaining(r.id).some(b=>b.remaining>0))add("unused_benefit",r,at,r.id+"-"+r.expiryDate.value)}
  const localYear=Number(new Date(t+9*3600000).toISOString().slice(0,4));for(const y of [localYear,localYear+1])for(let m=1;m<=12;m++)for(const e of anniversaries(y+"-"+String(m).padStart(2,"0")))add("anniversary",get("cat",e.id),dayTime(e.date),e.id+"-"+e.occurrenceKey+"-"+e.date);
- return notifications.generate(due,{daily})}
+ return notifications.generate(due,{daily,includeNextDue})}
  function catAppearance(r,fields,operationId=uuid()){if(!r||r.type!=="cat")return {ok:false,code:"INVALID_CAT"};const z=domain.catAppearance({id:r.id,revision:r.revision,operationId,...fields});if(z.ok){sync();syncRefs()}return z}
  const relationKinds={appointment_visit:["appointment","visit"],visit_examination:["visit","examination"],visit_concern:["visit","concern"],plan_appointment:["examinationPlan","appointment"],plan_examination:["examinationPlan","examination"],benefit_examination:["benefitUse","examination"]};
  function relations(r){return medical.list("relation").filter(x=>(x.from.type===r.type&&x.from.id===r.id)||(x.to.type===r.type&&x.to.id===r.id))}
@@ -2708,17 +2709,17 @@ function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,n
  // Owner-only method. Never exposed through the request router.
  function initializeFixtures(){try{return withRequest(()=>{checkAuth(port.readAuth());const data=createDemoData({uuid,now:()=>new Date(now()).toISOString()});return journal.initialize(data.snapshot())})}catch(e){return no(e.message==="BUSY"?"BUSY":"MAINTENANCE")}}
  // Owner-only tick, suitable for a time-driven GAS trigger. No HTTP route.
- function runScheduledNotifications({daily=false}={}){
+ function runScheduledNotifications({daily=false,sparse=false}={}){
   try{return withRequest(()=>{
-   checkAuth(port.readAuth());let bounded=false,current;if(typeof journal.readScheduledCurrent==="function"&&typeof journal.commitScheduledNotifications==="function"){current=journal.readScheduledCurrent({daily});bounded=current.ok;if(!bounded&&current.code!=="NOT_IMPLEMENTED")return current}if(!bounded)current=journal.readCurrent({metadataOnly:deferMedia});if(!current.ok)return current;
+   checkAuth(port.readAuth());let bounded=false,current;if(typeof journal.readScheduledCurrent==="function"&&typeof journal.commitScheduledNotifications==="function"){current=journal.readScheduledCurrent({daily,targetedOnly:sparse});bounded=current.ok;if(!bounded&&current.code!=="NOT_IMPLEMENTED")return current}if(!bounded)current=journal.readCurrent({metadataOnly:deferMedia});if(!current.ok)return current;
    const {snapshot,generation,media,mediaQuota=null}=current.data,originals=new Map(media.map(m=>[m.id,m]));
    const model=createDemoData({initialState:snapshot,actor:"fixture-admin",mediaLookup:id=>originals.get(id),uuid,now:()=>new Date(now()).toISOString()});
-   const z=model.notificationPreview({daily});if(!z.ok)return z;
+   const z=model.notificationPreview({daily,includeNextDue:sparse});if(!z.ok)return z;
    // Operational alerts use the same per-recipient preferences and daily JST deduplication.
    // Optional quota/status failures must not interrupt appointment notifications.
    const at=now(),dayKey=t=>Number.isSafeInteger(t)&&t>=0&&t<=at?new Date(t+9*3600000).toISOString().slice(0,10):null,day=dayKey(at),events=[];
    const add=(kind,occurrenceDay=day)=>events.push({kind,occurrenceId:occurrenceDay,at,recipients:["fixture-admin","fixture-member"],target:null});
-   const backupDay=t=>{const key=dayKey(t);return key&&(key===day||daily&&key===new Date(at-86400000+9*3600000).toISOString().slice(0,10))?key:null};
+   const backupDay=t=>{const key=dayKey(t);return key&&(key===day||(daily||sparse)&&key===new Date(at-86400000+9*3600000).toISOString().slice(0,10))?key:null};
    const bytes=mediaQuota?.bytes??media.reduce((n,m)=>n+(m.size??m.bytes?.length??0),0);
    let warning=bytes>=maxCommittedBytes*0.8||(mediaQuota?.count??media.length)>=maxCommittedCount*0.8;
    if(typeof storageQuota==="function")try{const q=storageQuota();if(Number.isFinite(q?.used)&&Number.isFinite(q?.limit)&&q.limit>0&&q.used>=0)warning=warning||q.used>=q.limit*0.8}catch{}
@@ -2733,10 +2734,10 @@ function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,n
    }catch{}
    const extra=model.notifications.generate(events);if(!extra.ok)return extra;
    const count=z.data.count+extra.data.count;
-   if(!count)return {ok:true,code:"OK",data:{created:0,generation}};
+   if(!count)return {ok:true,code:"OK",data:{created:0,generation,...(sparse?{nextDue:z.data.nextDue}:{})}};
    const next=model.snapshot(),write=bounded?journal.commitScheduledNotifications(next.notifications,generation):journal.commit(next,generation);
-   return write.ok?{ok:true,code:"OK",data:{created:write.data.created??count,generation:write.data.generation}}:write;
-  })}catch(e){return no(["BUSY","DISABLED","INTEGRITY_ERROR","SIZE_LIMIT"].includes(e.message)?e.message:"MAINTENANCE")}
+   return write.ok?{ok:true,code:"OK",data:{created:write.data.created??count,generation:write.data.generation,...(sparse?{nextDue:z.data.nextDue}:{})}}:write;
+  })}catch(e){return no(["BUSY","DISABLED","INTEGRITY_ERROR","SIZE_LIMIT","FIRESTORE_QUOTA","FIRESTORE_ACCESS"].includes(e.message)?e.message:"MAINTENANCE")}
  }
  // Deltas only compare two authorized projections inside the same request lock.
  const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
@@ -4542,8 +4543,8 @@ function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSiz
  function initialize(s,lookup=()=>null){return locked(()=>{if(head()||store.get("restore"))return no("ALREADY_INITIALIZED");return write(s,collect(s,[],lookup),null,0)})}
  // The owner scheduler depends on cats, reservations, plans, memberships,
  // benefit uses, relations and notification state. It never needs old ledgers.
- function readScheduledCurrent({daily=false}={}){return locked(()=>{
-  const h=head();assert(validHead(h));if(!isIndexedHead(h.value)||!scope)return no("NOT_IMPLEMENTED");const compact=h.value.format==="native-v3",targeted=compact&&daily,docs=store.query({kinds:[...(!targeted?["notification"]:[]),"aux","setting",...(!compact?["media"]:[])]});
+ function readScheduledCurrent({daily=false,targetedOnly=false}={}){return locked(()=>{
+  const h=head();assert(validHead(h));if(!isIndexedHead(h.value)||!scope)return no("NOT_IMPLEMENTED");const compact=h.value.format==="native-v3",targeted=compact&&(daily||targetedOnly),docs=store.query({kinds:[...(!targeted?["notification"]:[]),"aux","setting",...(!compact?["media"]:[])]});
   const types=["cat","appointment","examinationPlan","membership","benefitUse","relation"],rows=store.query({lookups:types.map(t=>"type:"+t)});
   for(const type of types)if(rows.filter(d=>d.value.type===type).length!==(h.value.recordCounts[type]??0))return no("NOT_IMPLEMENTED");
   assert(rows.every(d=>d.value.kind==="record"&&types.includes(d.value.type)&&d.id===recordId(d.value.type,d.value.value.id)&&d.value.value.type===d.value.type));
@@ -4976,7 +4977,19 @@ function createLogicalArchive({archive,sourceId,archiveId,hash,hashBytes,byteSiz
  function browserExport(run){const x=load(run);const raw=JSON.stringify(x.snapshot),media=x.media.slice().sort((a,b)=>a.id.localeCompare(b.id)),bytes=byteSize(raw);assert(raw.length<=64*1024*1024&&bytes+x.manifest.originalBytes<=256*1024*1024,"SIZE_LIMIT");return {x,raw,media,bytes}}
  function exportManifest(run){return guard(()=>{const {x,raw,media,bytes}=browserExport(run);return ok({sourceGeneration:x.manifest.sourceGeneration,createdAt:x.manifest.createdAt,snapshotHash:hash(raw),mediaHash:hash(JSON.stringify(media)),snapshotUnits:raw.length,snapshotBytes:bytes,originals:media.length,media})})}
  function exportSnapshot(run,offset){return guard(()=>{const {raw}=browserExport(run);assert(int(offset)&&offset<raw.length&&offset%(512*1024)===0,"INVALID_REFERENCE");const text=raw.slice(offset,offset+512*1024);return ok({offset,text,eof:offset+text.length===raw.length})})}
- function exportOriginal(run,key,offset){return guard(()=>{const {x}=browserExport(run),m=x.media.find(v=>v.id===key);assert(m,"NOT_FOUND");assert(int(offset)&&offset<m.size&&offset%(1024*1024)===0,"INVALID_REFERENCE");const o=original(m);assert(o,"MEDIA_NOT_CONNECTED");const end=Math.min(m.size,offset+1024*1024),bytes=provider?archive.readOriginalRange(o.raw,m,offset,end-offset):o.bytes.subarray(offset,end);assert(bytes instanceof Uint8Array&&bytes.length===end-offset);const hex=Array.from(bytes,v=>v.toString(16).padStart(2,"0")).join("");return ok({id:key,offset,hex,eof:end===m.size})})}
+ // The export client validates the full snapshot separately. Each original range
+ // validates the immutable manifest/receipt and original only; no unrelated JSON reads.
+ function exportMediaManifest(run){
+  const m=parse(name(run,"manifest"));if(!m)fail("NOT_READY");
+  assert(m.format==="nyanz-logical-v1"&&m.run===run&&id(m.sourceId)&&int(m.sourceGeneration)&&digest(m.snapshotHash)&&digest(m.mediaHash)&&Array.isArray(m.media)&&m.media.length<=10000&&Array.isArray(m.parts)&&Number.isFinite(Date.parse(m.createdAt)));
+  const z=parse(name(run,"complete"));assert(z&&z.format===m.format&&z.manifestHash===hash(JSON.stringify(m))&&z.originals===m.media.length,"NOT_READY");
+  const ids=new Set();let total=0;for(const v of m.media){verifyMeta(v);assert(!ids.has(v.id));ids.add(v.id);total+=v.size}
+  assert(Number.isSafeInteger(total)&&total===m.originalBytes&&hash(JSON.stringify(m.media))===m.mediaHash);
+  const seen=new Set();let partBytes=0;for(const p of m.parts){assert(groups.includes(p.kind)&&!seen.has(p.kind)&&digest(p.sha256)&&int(p.bytes)&&p.bytes<=safeMax);seen.add(p.kind);partBytes+=p.bytes}
+  assert(groups.slice(0,4).every(k=>seen.has(k)));assert(partBytes+total<=256*1024*1024,"SIZE_LIMIT");
+  return m;
+ }
+ function exportOriginal(run,key,offset){return guard(()=>{const x=exportMediaManifest(run),m=x.media.find(v=>v.id===key);assert(m,"NOT_FOUND");assert(int(offset)&&offset<m.size&&offset%(1024*1024)===0,"INVALID_REFERENCE");const o=original(m);assert(o,"MEDIA_NOT_CONNECTED");const end=Math.min(m.size,offset+1024*1024),bytes=provider?archive.readOriginalRange(o.raw,m,offset,end-offset):o.bytes.subarray(offset,end);assert(bytes instanceof Uint8Array&&bytes.length===end-offset);const hex=Array.from(bytes,v=>v.toString(16).padStart(2,"0")).join("");return ok({id:key,offset,hex,eof:end===m.size})})}
  function catalogue(run,offset,limit){return guard(()=>{const x=load(run);assert(int(offset)&&int(limit)&&limit>=1&&limit<=30,"INVALID_REFERENCE");const types=new Set(["cat","hospital","visit","chartNumber","examination","concern","appointment","membership","examinationPlan","calendarEvent","medicine","folder","tag","template","note","examinationType","appointmentPurpose"]);const rows=[...Object.values(x.snapshot.domain.shards),...Object.values(x.snapshot.medical.records),...Object.values(x.snapshot.notes.records)].flat().filter(r=>types.has(r.type)).map(r=>({id:r.id,type:r.type,title:String(r.title||r.name||r.courseName||r.purposeText||r.typeNameSnapshot||r.hospitalNameSnapshot||r.type).slice(0,200),date:r.date?.value??r.scheduled?.date??r.plannedDate?.value??r.eventDate??"",deleted:!!r.deletedAt}));rows.sort((a,b)=>String(b.date).localeCompare(String(a.date))||a.type.localeCompare(b.type)||a.id.localeCompare(b.id));const items=rows.slice(offset,offset+limit);return ok({sourceGeneration:x.manifest.sourceGeneration,createdAt:x.manifest.createdAt,total:rows.length,offset,nextOffset:offset+items.length<rows.length?offset+items.length:null,items})})}
  function restorePreview(run,selection){return guard(()=>{const x=load(run),y=selection===null?x:selectSnapshot(x,selection),media=y.media;return ok({sourceGeneration:x.manifest.sourceGeneration,selected:selection===null?null:selection.length,dependencies:selection===null?null:y.dependencies.length,originals:media.length,originalBytes:media.reduce((n,m)=>n+m.size,0)})})}
  return {captureStep,verifyStep,verifyReady,exportJson,readPinnedMigration,exportCsv,restoreStep,previewSelection,status,exportManifest,exportSnapshot,exportOriginal,catalogue,restorePreview}
@@ -5384,6 +5397,24 @@ function nfPrepareOriginalSharing_(d){
  });
 }
 function prepareNyanzOriginalSharing(){return nfOwner_(nfPrepareOriginalSharing_)}
+ // Explicit owner-only cleanup. No deletion of data, files, auth or backup state.
+ function nfCleanupRetiredProperties_(d,props,triggerNames){
+  return nfLock_(d.lock,()=>{
+   nfAssert_(nfRoute_(d)&&d.properties.get("P03L_INIT")==="COMPLETE","NOT_READY");
+   const prefix="P03L_RECORD_TRIAL_",keys=new Set(props.getKeys()),remove=[],skipped=[],state=props.getProperty(prefix+"STATE");
+   const trialKeys=["AUTH","ENABLE","HEAD","INITIALIZED","LEGACY_HEAD","MIGRATION","ROOT_ID","STAGE_HEAD","STAGE_INITIALIZED","STATE"].map(x=>prefix+x);
+   if(trialKeys.some(k=>keys.has(k))){
+    const root=props.getProperty(prefix+"ROOT_ID"),safeRoot=root&&root!==d.rootId&&root!==props.getProperty("P03L_FS_ARCHIVE_ROOT_ID")&&root!==props.getProperty("P03L_FS_RESTORE_ROOT_ID")&&root!==props.getProperty("P03L_BACKUP_ROOT_ID");
+    let retired=false;try{retired=!!state&&JSON.parse(state).phase==="done"}catch{}
+    if(retired&&safeRoot&&!triggerNames.includes("tickNyanzRecordTrial")&&!triggerNames.includes("resumeNyanzRecordTrial"))remove.push(...trialKeys.filter(k=>keys.has(k)));
+    else skipped.push("RECORD_TRIAL_NOT_CONFIRMED_RETIRED");
+   }
+   if(!triggerNames.includes("tickNyanzOriginalNames"))remove.push(...["P03L_NAME_GENERATION","P03L_NAME_OFFSET"].filter(k=>keys.has(k)));else skipped.push("LEGACY_NAME_TRIGGER_PRESENT");
+   if(props.getProperty("P03L_DAILY_MAINTENANCE")==="v2"&&!triggerNames.includes("tickNyanzDailyNotifications")&&keys.has("P03L_NOTIFICATION_DAILY_ATTEMPT"))remove.push("P03L_NOTIFICATION_DAILY_ATTEMPT");
+   for(const k of remove)props.deleteProperty(k);return nfOk_({deleted:remove.length,keys:remove,remaining:props.getKeys().length,skipped});
+  });
+ }
+ function cleanupOldProperties(){return nfOwner_(d=>nfCleanupRetiredProperties_(d,PropertiesService.getScriptProperties(),ScriptApp.getProjectTriggers().map(t=>t.getHandlerFunction())))}
 // Compatibility only: a ver.46 trigger, if installed, retires itself once.
 function tickNyanzDirectViewLeases(){
  const d=p03gLiveDeps_();return nfLock_(d.lock,()=>{
@@ -5460,13 +5491,29 @@ function nfActivate_(d){
  return port.withLock(()=>{nfAssert_(nfSame_(port.readHead(),s.plan.head)&&nfSame_(nfState_(d),s)&&p.get("P03L_HTTP_ENABLE")==="0","STALE_GENERATION");const auth=port.readAuth();auth.sessions=[];auth.challenges=[];port.writeAuth(auth);s.phase="active";p.set(NYANZ_FS_LIVE_STATE_,JSON.stringify(s));p.set(NYANZ_FS_LIVE_BACKEND_,"NATIVE");p.set("P03L_LEGACY_BACKUP_PAUSED","YES");p.set("P03L_HTTP_ENABLE","LIVE_PRIVATE");return nfOk_({phase:"active"})})
 }
 function nfCancel_(d){return nfLock_(d.lock,()=>{const s=nfState_(d),p=d.properties;nfAssert_(s&&s.phase!=="active"&&s.phase!=="cancelled"&&p.get(NYANZ_FS_LIVE_BACKEND_)==="DRIVE"&&p.get("P03L_HTTP_ENABLE")==="0","NOT_READY");s.phase="cancelled";p.set(NYANZ_FS_LIVE_STATE_,JSON.stringify(s));p.set("P03L_HTTP_ENABLE",s.previousHttp);return nfOk_({phase:s.phase})})}
-// One daily reminder pass. No polling Firestore in the other 95 slots.
+// Lightweight timed reminders: only read the head unless due, changed or a new day.
 function nfBackupState_(p){const raw=p.get("P03L_FS_BACKUP_STATE");if(raw!==null)return JSON.parse(raw);const setting=p.get("P03L_BACKUP_SCHEDULE");return {schedule:["off","daily","weekly","monthly"].includes(setting)?setting:"weekly",requestedAt:null,lastStep:null,lastCompleteAt:null,lastCompleteGeneration:null,lastCheckedAt:null,history:[],active:null,next:0,restorePlan:null}}
 function nfBackupDue_(s,now){const days={off:0,daily:1,weekly:7,monthly:30}[s.schedule];return !!(s.active?!s.active.paused:s.requestedAt!==null||days&&(s.lastCheckedAt===null||now-s.lastCheckedAt>=days*86400000))}
 function nfBackupContinuation_(d){const s=nfBackupState_(d.properties);liveReconcileMaintenanceTrigger_("tickNyanzBackupContinuation",!!(s.active?!s.active.paused:s.requestedAt!==null),5)}
-function nfDailyMaintenance_(d,force=false){return nfLock_(d.lock,()=>{const p=d.properties;if(!force&&p.get("P03L_DAILY_MAINTENANCE")==="v1")return nfOk_({unchanged:true});const daily=["tickNyanzDailyNotifications","tickNyanzDailyBackup"],obsolete=new Set(["runP03gNotifications","tickNyanzLiveBackup","tickNyanzLiveImport","tickNyanzOriginalNames","tickNyanzPortableBackup","tickNyanzPortableRestore","tickNyanzRecordTrial","tickNyanzRecordMigration","tickNyanzFreshBackup","tickNyanzThumbnailWarmup","tickNyanzLiveStorageOptimization","resumeNyanzRecordTrial","tickNyanzFirestoreMigration"]),rows=ScriptApp.getProjectTriggers();/* Keep old triggers until both replacements have been created successfully. */for(const name of daily){const found=rows.filter(t=>t.getHandlerFunction()===name);if(!found.length)ScriptApp.newTrigger(name).timeBased().atHour(name==="tickNyanzDailyNotifications"?8:9).everyDays(1).inTimezone("Asia/Tokyo").create();for(const t of found.slice(1))ScriptApp.deleteTrigger(t)}for(const t of rows)if(obsolete.has(t.getHandlerFunction()))ScriptApp.deleteTrigger(t);nfBackupContinuation_(d);p.set("P03L_DAILY_MAINTENANCE","v1");return nfOk_({notificationChecksPerDay:1,backupChecksPerDay:1})})}
-function nfNotificationTick_(d){try{nfAssert_(nfRoute_(d)&&p03gHttpEnabled_(d.properties),"DISABLED");nfDailyMaintenance_(d);return nfLock_(LockService.getUserLock(),()=>{const p=d.properties,day=new Date(d.nowMs()+9*3600000).toISOString().slice(0,10),key="P03L_NOTIFICATION_DAILY_ATTEMPT";if(!nfLock_(d.lock,()=>{if(p.get(key)===day)return false;p.set(key,day);return true}))return {ok:true,code:"ALREADY_CHECKED_TODAY"};const r=nfServer_(d,{http:true}).runScheduledNotifications({daily:true});if(r.code==="BUSY")nfLock_(d.lock,()=>{if(p.get(key)===day)p.remove(key)});return r})}catch(e){return nfError_(e)}}
-function tickNyanzDailyNotifications(){const r=nfNotificationTick_(p03gLiveDeps_());console.log(JSON.stringify(r));return r}
+function nfDailyMaintenance_(d,force=false){return nfLock_(d.lock,()=>{const p=d.properties;if(!force&&p.get("P03L_DAILY_MAINTENANCE")==="v2")return nfOk_({unchanged:true});const daily="tickNyanzDailyBackup",timed="tickNyanzTimedNotifications",obsolete=new Set(["tickNyanzDailyNotifications","runP03gNotifications","tickNyanzLiveBackup","tickNyanzLiveImport","tickNyanzOriginalNames","tickNyanzPortableBackup","tickNyanzPortableRestore","tickNyanzRecordTrial","tickNyanzRecordMigration","tickNyanzFreshBackup","tickNyanzThumbnailWarmup","tickNyanzLiveStorageOptimization","resumeNyanzRecordTrial","tickNyanzFirestoreMigration"]),rows=ScriptApp.getProjectTriggers();
+ const backups=rows.filter(t=>t.getHandlerFunction()===daily),notices=rows.filter(t=>t.getHandlerFunction()===timed);
+ if(!backups.length)ScriptApp.newTrigger(daily).timeBased().atHour(9).everyDays(1).inTimezone("Asia/Tokyo").create();
+ if(!notices.length)ScriptApp.newTrigger(timed).timeBased().everyMinutes(15).create();
+ for(const t of [...backups.slice(1),...notices.slice(1),...rows.filter(t=>obsolete.has(t.getHandlerFunction()))])ScriptApp.deleteTrigger(t);
+ nfBackupContinuation_(d);p.set("P03L_DAILY_MAINTENANCE","v2");return nfOk_({notificationIntervalMinutes:15,backupChecksPerDay:1})})}
+function nfNotificationTick_(d){try{nfAssert_(nfRoute_(d)&&p03gHttpEnabled_(d.properties),"DISABLED");nfDailyMaintenance_(d);return nfLock_(LockService.getUserLock(),()=>{
+ const p=d.properties,now=d.nowMs(),day=new Date(now+9*3600000).toISOString().slice(0,10),key="P03L_NOTIFICATION_SCHEDULE_V2",raw=p.get(key);let prior=null;try{prior=raw?JSON.parse(raw):null}catch{}
+ if(Number.isFinite(prior?.retryAt)&&prior.retryAt>now)return {ok:true,code:"NOTIFICATION_BACKOFF"};
+ const defer=code=>{if(code==="FIRESTORE_QUOTA"||code==="FIRESTORE_ACCESS")p.set(key,JSON.stringify({...prior,retryAt:now+3600000}));return nfNo_(code)};
+ let h;try{h=nfStore_(d,nfState_(d)).get("head")}catch(e){return defer(nfError_(e).code)}
+ const generation=h?.value?.generation;nfAssert_(Number.isSafeInteger(generation)&&generation>=0,"INTEGRITY_ERROR");
+ if(prior?.day===day&&prior.generation===generation&&(prior.nextDue===null||Number.isFinite(prior.nextDue)&&prior.nextDue>now))return {ok:true,code:"NOT_DUE"};
+ const r=nfServer_(d,{http:true}).runScheduledNotifications({sparse:true});if(!r.ok)return defer(r.code);
+ const nextDue=r.data.nextDue;nfAssert_(nextDue===null||Number.isFinite(nextDue)&&nextDue>now,"INTEGRITY_ERROR");
+ p.set(key,JSON.stringify({day,generation:r.data.generation,nextDue}));return r
+ })}catch(e){return nfError_(e)}}
+function tickNyanzTimedNotifications(){const r=nfNotificationTick_(p03gLiveDeps_());console.log(JSON.stringify(r));return r}
+function tickNyanzDailyNotifications(){return tickNyanzTimedNotifications()}
 function tickNyanzDailyBackup(){const r=nfBackupTick_(p03gLiveDeps_());console.log(JSON.stringify(r));return r}
 function tickNyanzBackupContinuation(){return tickNyanzDailyBackup()}
 function nfBackup_(d,s,{worker=false}={}){
