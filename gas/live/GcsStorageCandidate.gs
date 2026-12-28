@@ -31,7 +31,9 @@ function nfGcsStoragePort_(d,store,drive,{budgetStore=store}={}){
   reserve:(kind,n)=>nfGcsReserveLive_(d,budgetStore,kind,n)})
 }
 function nfGcsLivePort_(d,store,drive){
- return nfGcsStorageEnabled_(d)?nfGcsStoragePort_(d,store,drive):nfGcsReadTrialPort_(d,store,drive)
+ if(!nfGcsStorageEnabled_(d))return nfGcsReadTrialPort_(d,store,drive);
+ nfAssert_(d.properties.get("P03L_GCS_CUTOVER_STATE")==="COMPLETE","GCS_CUTOVER_INCOMPLETE");
+ return nfGcsStoragePort_(d,store,drive)
 }
 function nfGcsLargeFactoryCandidate_(d,store,port){
  if(!nfGcsStorageEnabled_(d))return nfLargeFactory_(d,store,port);

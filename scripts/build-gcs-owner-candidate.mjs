@@ -8,6 +8,7 @@ if(original.split(anchor).length!==2)throw Error("GCS_TRIAL_ANCHOR");
 let patched=original;
 const patch=(a,b)=>{if(patched.split(a).length!==2)throw Error("GCS_INTEGRATION_ANCHOR "+a.slice(0,80));patched=patched.replace(a,b)};
 patch(anchor,"raw=nfGcsLivePort_(d,store,nfDrive_(d,{lazy:true})),port={...raw,...nfPreviewStore_(store,raw)");
+patch("function nfResumeNative_(d){","function nfResumeNative_(d){nfGcsResumeGuard_(d);");
 patch("largeMediaFactory:nfLargeFactory_(d,store,raw)","largeMediaFactory:nfGcsLargeFactoryCandidate_(d,store,raw)");
 patch("port=worker?nfDrive_(d):null;","port=worker?nfGcsBackupSourcePort_(d,s,nfDrive_(d)):null;");
 patch("copyOriginal:(name,raw,m)=>nfCopyVerified_(d,d.rootId,raw,root,name,m)","copyOriginal:(name,raw,m)=>nfGcsArchiveCopyCandidate_(d,d.rootId,raw,root,name,m)");
@@ -20,7 +21,7 @@ const body=patched+
  wrap("nyanzGcsVerified_","src/p03e/gcs-verified-original.mjs","createVerifiedGcsPort,verifyStep,objectMatches,specFor","const {createIncrementalSHA256}=nyanzGcsHash_;")+
  wrap("nyanzGcsUpload_","src/p03e/gcs-upload-controller.mjs","createGcsUploadController","const {verifyStep,objectMatches}=nyanzGcsVerified_;")+
  wrap("nyanzGcsBackup_","src/p03e/gcs-backup-copy.mjs","createGcsBackupCopy")+
- "\n"+read("gas/live/GcsCandidate.gs")+"\n"+read("gas/live/GcsStorageCandidate.gs")+"\n";
+ "\n"+read("gas/live/GcsCandidate.gs")+"\n"+read("gas/live/GcsStorageCandidate.gs")+"\n"+read("gas/live/GcsCutoverCandidate.gs")+"\n";
 if(/\?\?=|\|\|=|&&=/.test(body))throw Error("GAS_UNSUPPORTED_LOGICAL_ASSIGNMENT");
 new Function(body);
 const manifest=JSON.parse(read("gas/live-native/appsscript.json"));if(!manifest.oauthScopes.includes("https://www.googleapis.com/auth/cloud-platform"))manifest.oauthScopes.push("https://www.googleapis.com/auth/cloud-platform");

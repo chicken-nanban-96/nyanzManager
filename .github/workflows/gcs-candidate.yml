@@ -23,6 +23,7 @@ jobs:
       - run: node tests/gcs-read-trial-checks.mjs
       - run: node tests/gcs-storage-adapter-checks.mjs
       - run: node tests/gcs-upload-client-checks.mjs
+      - run: node tests/gcs-cutover-checks.mjs
       - run: node scripts/build-live-pages.mjs "$RUNNER_TEMP/gcs-pages-disabled"
       - run: node tests/native-firestore-checks.mjs
       - run: node tests/firestore-logical-archive-checks.mjs
