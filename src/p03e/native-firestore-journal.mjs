@@ -193,11 +193,11 @@ function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSiz
   memo=null;headMemo=null;mediaMemo=null;return ok({generation,...(m.targeted?{created:additions.length}:{})})
  })}
  // Notifications need their own preferences/inbox only; never rebuild medical records or old ledgers.
- function tryNotificationCommand({actor,action,payload={},deltaBase=null,prepare}){
+ function tryNotificationCommand({actor,action,payload={},deltaBase=null,notificationPatch=false,prepare}){
   return locked(()=>{
    assert(actors.includes(actor)&&typeof prepare==="function","INVALID_REFERENCE");
    if(action==="notification.settings.get"){const [h,...prefs]=store.getMany(["head",...actors.map(a=>"ns-"+a)]);assert(validHead(h));const settings={};for(let i=0;i<actors.length;i++){const a=actors[i],d=prefs[i];assert(d?.value.kind==="aux"&&d.value.slot==="notification-setting"&&d.value.actor===a);settings[a]=copy(d.value.value)}const shape=h.value.shape.notification,before={generation:shape.generation,sequence:shape.sequence,settings,inbox:Object.fromEntries(actors.map(a=>[a,[]]))},prepared=prepare(before);if(!prepared?.ok)return prepared??no("INTEGRITY_ERROR");return ok({result:prepared.result,generation:h.value.generation,notificationGeneration:shape.generation})}
-   const narrow=leanHead&&["notification.mark","notification.settings.update","notification.settings.reset"].includes(action),markId=payload.id;
+   const narrow=leanHead&&notificationPatch&&["notification.mark","notification.settings.update","notification.settings.reset"].includes(action),markId=payload.id;
    if(narrow&&action==="notification.mark"&&!/^notification-[1-9][0-9]*$/.test(markId??""))return no("VALIDATION_ERROR");
    const docs=(narrow?store.getMany(["head",...actors.map(a=>"ns-"+a),...(action==="notification.mark"?["n-"+actor+"-"+markId]:[])]):store.query({kinds:["head","notification","aux"]})).filter(Boolean),h=docs.find(d=>d.id==="head");assert(validHead(h));
    if(!isIndexedHead(h.value)||h.value.format!=="native-v3"&&deltaBase!==null&&deltaBase!==h.value.generation)return no("NOT_IMPLEMENTED");

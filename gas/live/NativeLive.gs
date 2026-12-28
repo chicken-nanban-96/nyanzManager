@@ -205,10 +205,11 @@ function nfBackup_(d,s,{worker=false}={}){
 // They do not alter record generations, original files or backup manifests.
 function nfPreviewStore_(store,port){
  const key=k=>{nfAssert_(/^[a-f0-9]{64}$/.test(k),"VALIDATION_ERROR");return "preview-"+k};
- const memo=new Map(),get=k=>{const id=key(k);if(!memo.has(id))memo.set(id,store.get(id));return memo.get(id)};
- const read=k=>{const row=get(k);if(!row)return null;nfAssert_(row.value.kind==="preview"&&row.value.key===k&&typeof row.value.text==="string"&&row.value.text.length<=280000,"INTEGRITY_ERROR");return row.value.text};
- const write=(k,text)=>{nfAssert_(typeof text==="string"&&text.length<=280000,"SIZE_LIMIT");const old=read(k);if(old!==null)return old;try{store.commit([{id:key(k),version:null,value:{kind:"preview",key:k,text}}]);memo.delete(key(k));return text}catch(e){memo.delete(key(k));const actual=read(k);if(actual!==null)return actual;throw e}};
- const repair=(k,text)=>{nfAssert_(typeof text==="string"&&text.length<=280000,"SIZE_LIMIT");const id=key(k),old=get(k);if(old!==null)nfAssert_(old.value.kind==="preview"&&old.value.key===k,"INTEGRITY_ERROR");store.commit([{id,version:old?.version??null,value:{kind:"preview",key:k,text}}]);memo.delete(id);return text};
+ const memo=new Map(),get=k=>{const id=key(k),row=store.get(id);memo.set(id,row);return row};
+ const decode=(k,row)=>{if(!row)return null;nfAssert_(row.value.kind==="preview"&&row.value.key===k&&typeof row.value.text==="string"&&row.value.text.length<=280000,"INTEGRITY_ERROR");return row.value.text};
+ const read=k=>decode(k,get(k));
+ const write=(k,text)=>{nfAssert_(typeof text==="string"&&text.length<=280000,"SIZE_LIMIT");const id=key(k),row=memo.has(id)?memo.get(id):get(k);memo.delete(id);const old=decode(k,row);if(old!==null)return old;try{store.commit([{id:key(k),version:null,value:{kind:"preview",key:k,text}}]);memo.delete(key(k));return text}catch(e){memo.delete(key(k));const actual=read(k);if(actual!==null)return actual;throw e}};
+ const repair=(k,text)=>{nfAssert_(typeof text==="string"&&text.length<=280000,"SIZE_LIMIT");const id=key(k),old=store.get(id);memo.delete(id);if(old!==null)nfAssert_(old.value.kind==="preview"&&old.value.key===k,"INTEGRITY_ERROR");store.commit([{id,version:old?.version??null,value:{kind:"preview",key:k,text}}]);memo.delete(id);return text};
  return {cacheProvider:true,readDerived(k){const cached=read(k);if(cached!==null)return cached;const legacy=port.readDerived(k);if(legacy!==null)try{return write(k,legacy)}catch{}return legacy},writeDerived:write,repairDerived:repair};
 }
 function nfServer_(d,{http=false}={}){

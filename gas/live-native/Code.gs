@@ -1055,7 +1055,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
     if(options.nativeNotificationOnly||r.action.startsWith("notification.")&&["notification.list","notification.settings.get"].includes(r.action)){
      if(typeof journal.tryNotificationCommand==="function"&&typeof makeNotifications==="function"){
       const read=r.action==="notification.list"||r.action==="notification.settings.get";
-      const fast=journal.tryNotificationCommand({actor,action:r.action,payload:p,deltaBase:options.deltaBase??null,prepare:state=>{
+      const fast=journal.tryNotificationCommand({actor,action:r.action,payload:p,deltaBase:options.deltaBase??null,notificationPatch:options.notificationPatch===true,prepare:state=>{
        const n=makeNotifications(state),result=notificationCommand(n,actor,r.action,p,state.generation);if(!result.ok)return result;return {ok:true,result:result.data,...(read?{}:{snapshot:n.snapshot()})}
       }});
       if(fast.ok){const x=fast.data,data={generation:x.generation,notificationGeneration:x.notificationGeneration,...(read?(r.action==="notification.list"?x.result:{settings:x.result}):{result:x.result})};return {...ok(data),...(options.deltaBase!==null&&options.deltaBase!==undefined&&x.delta?{viewDelta:x.delta}:{})}}
@@ -1156,7 +1156,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
     if(r.action==="storage.auditStatus"){
      if(!exact(p,[]))return no("VALIDATION_ERROR");if(typeof backupControl!=="function")return no("NOT_IMPLEMENTED");return backupControl("auditStatus");
     }
-    const mediaLimits={limitsOnly:true,...(journal.trashDelta===true?{trashDelta:true}:{}),...(typeof journal.readMediaItemsCurrent==="function"&&binaryTransfer?{batchPreview:true}:{}),...(journal.mediaLimits?.directView===true?{directView:true}:{}),maxFile:fileLimit,maxCommittedBytes:totalLimit,maxCommittedCount:countLimit,maxStageBytes:stageLimit,...(largeMedia?{largeUploads:true,...(largeMedia.directUploads===true?{directUploads:true}:{}),...(journal.mediaLimits?.rangeReadLimit?{rangeReadLimit:journal.mediaLimits.rangeReadLimit}:{})}:{}),...(binaryTransfer&&staging?.native&&journal.mediaLimits?.nativeOriginals?{nativeOriginals:true}:{})};
+    const mediaLimits={limitsOnly:true,...(journal.trashDelta===true?{notificationPatch:true}:{}),...(journal.trashDelta===true?{trashDelta:true}:{}),...(typeof journal.readMediaItemsCurrent==="function"&&binaryTransfer?{batchPreview:true}:{}),...(journal.mediaLimits?.directView===true?{directView:true}:{}),maxFile:fileLimit,maxCommittedBytes:totalLimit,maxCommittedCount:countLimit,maxStageBytes:stageLimit,...(largeMedia?{largeUploads:true,...(largeMedia.directUploads===true?{directUploads:true}:{}),...(journal.mediaLimits?.rangeReadLimit?{rangeReadLimit:journal.mediaLimits.rangeReadLimit}:{})}:{}),...(binaryTransfer&&staging?.native&&journal.mediaLimits?.nativeOriginals?{nativeOriginals:true}:{})};
     if(r.action==="media.limits"){if(!exact(p,[]))return no("VALIDATION_ERROR");return ok({actor,mediaLimits})}
     // A matching committed generation requires no record/history reads.
     if(r.action==="view.load"&&deltaViews&&typeof journal.readGeneration==="function"&&p.includeDrafts===true&&revision(p.knownGeneration)&&(exact(p,["includeDrafts","knownGeneration"])||exact(p,["includeDrafts","knownGeneration","historyMode"])&&p.historyMode==="paged")){
@@ -2774,8 +2774,9 @@ function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,n
    const paged=own(r,"historyMode");if(paged){if(!inline||r.historyMode!=="paged")return reply(no("VALIDATION_ERROR"));keys.push("historyMode")}
    const delta=own(r,"deltaBase");if(delta){if(!deltaViews||!inline||unauth||!Number.isSafeInteger(r.deltaBase)||r.deltaBase<0)return reply(no("VALIDATION_ERROR"));keys.push("deltaBase")}
    const compactReply=own(r,"compactDelta");if(compactReply){if(!paged||!delta||r.compactDelta!==true||typeof journal.tryRecordWrite!=="function")return reply(no("VALIDATION_ERROR"));keys.push("compactDelta")}
+   const notificationPatch=own(r,"notificationPatch");if(notificationPatch){if(!compactReply||r.notificationPatch!==true||!["notification.mark","notification.settings.update","notification.settings.reset"].includes(r.action))return reply(no("VALIDATION_ERROR"));keys.push("notificationPatch")}
    if(r.apiVersion!==1||typeof r.action!=="string"||!plain(r.payload)||Object.keys(r).length!==keys.length||!keys.every(k=>own(r,k)))return reply(no("VALIDATION_ERROR"));
-   const deltaBase=delta?r.deltaBase:null;if(delta)delete r.deltaBase;if(inline)delete r.includeView;if(paged)delete r.historyMode;if(compactReply)delete r.compactDelta;
+   const deltaBase=delta?r.deltaBase:null;if(delta)delete r.deltaBase;if(inline)delete r.includeView;if(paged)delete r.historyMode;if(compactReply)delete r.compactDelta;if(notificationPatch)delete r.notificationPatch;
    if(!unauth&&(typeof r.auth!=="string"||!/^[A-Za-z0-9_-]{43}$/.test(r.auth)))return reply(no("UNAUTHENTICATED"));
    const result=withRequest(()=>{
     let z,base=null;
@@ -2785,7 +2786,7 @@ function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,n
      const fast=gateway.dispatch(r,{nativeSettingsOnly:true,deltaBase:delta?deltaBase:null});if(fast.code!=="FAST_PATH_UNAVAILABLE")return finishFast(fast);
     }
     if(typeof journal.tryNotificationCommand==="function"&&["notification.settings.update","notification.settings.reset","notification.mark","notification.markAll"].includes(r.action)&&(!inline||compactReply&&paged&&delta)){
-     const fast=gateway.dispatch(r,{nativeNotificationOnly:true,deltaBase:delta?deltaBase:null});if(fast.code!=="FAST_PATH_UNAVAILABLE")return finishFast(fast);
+     const fast=gateway.dispatch(r,{nativeNotificationOnly:true,deltaBase:delta?deltaBase:null,notificationPatch});if(fast.code!=="FAST_PATH_UNAVAILABLE")return finishFast(fast);
     }
     if(typeof journal.tryRecordWrite==="function"&&["record.create","record.update","concern.append","concern.editEntry"].includes(r.action)&&(!inline||compactReply&&paged&&delta)){
      const fast=gateway.dispatch(r,{nativeFastOnly:true,deltaBase:delta?deltaBase:null});if(fast.code!=="FAST_PATH_UNAVAILABLE")return finishFast(fast);
@@ -4568,11 +4569,11 @@ function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSiz
   memo=null;headMemo=null;mediaMemo=null;return ok({generation,...(m.targeted?{created:additions.length}:{})})
  })}
  // Notifications need their own preferences/inbox only; never rebuild medical records or old ledgers.
- function tryNotificationCommand({actor,action,payload={},deltaBase=null,prepare}){
+ function tryNotificationCommand({actor,action,payload={},deltaBase=null,notificationPatch=false,prepare}){
   return locked(()=>{
    assert(actors.includes(actor)&&typeof prepare==="function","INVALID_REFERENCE");
    if(action==="notification.settings.get"){const [h,...prefs]=store.getMany(["head",...actors.map(a=>"ns-"+a)]);assert(validHead(h));const settings={};for(let i=0;i<actors.length;i++){const a=actors[i],d=prefs[i];assert(d?.value.kind==="aux"&&d.value.slot==="notification-setting"&&d.value.actor===a);settings[a]=copy(d.value.value)}const shape=h.value.shape.notification,before={generation:shape.generation,sequence:shape.sequence,settings,inbox:Object.fromEntries(actors.map(a=>[a,[]]))},prepared=prepare(before);if(!prepared?.ok)return prepared??no("INTEGRITY_ERROR");return ok({result:prepared.result,generation:h.value.generation,notificationGeneration:shape.generation})}
-   const narrow=leanHead&&["notification.mark","notification.settings.update","notification.settings.reset"].includes(action),markId=payload.id;
+   const narrow=leanHead&&notificationPatch&&["notification.mark","notification.settings.update","notification.settings.reset"].includes(action),markId=payload.id;
    if(narrow&&action==="notification.mark"&&!/^notification-[1-9][0-9]*$/.test(markId??""))return no("VALIDATION_ERROR");
    const docs=(narrow?store.getMany(["head",...actors.map(a=>"ns-"+a),...(action==="notification.mark"?["n-"+actor+"-"+markId]:[])]):store.query({kinds:["head","notification","aux"]})).filter(Boolean),h=docs.find(d=>d.id==="head");assert(validHead(h));
    if(!isIndexedHead(h.value)||h.value.format!=="native-v3"&&deltaBase!==null&&deltaBase!==h.value.generation)return no("NOT_IMPLEMENTED");
@@ -5476,10 +5477,11 @@ function nfBackup_(d,s,{worker=false}={}){
 // They do not alter record generations, original files or backup manifests.
 function nfPreviewStore_(store,port){
  const key=k=>{nfAssert_(/^[a-f0-9]{64}$/.test(k),"VALIDATION_ERROR");return "preview-"+k};
- const memo=new Map(),get=k=>{const id=key(k);if(!memo.has(id))memo.set(id,store.get(id));return memo.get(id)};
- const read=k=>{const row=get(k);if(!row)return null;nfAssert_(row.value.kind==="preview"&&row.value.key===k&&typeof row.value.text==="string"&&row.value.text.length<=280000,"INTEGRITY_ERROR");return row.value.text};
- const write=(k,text)=>{nfAssert_(typeof text==="string"&&text.length<=280000,"SIZE_LIMIT");const old=read(k);if(old!==null)return old;try{store.commit([{id:key(k),version:null,value:{kind:"preview",key:k,text}}]);memo.delete(key(k));return text}catch(e){memo.delete(key(k));const actual=read(k);if(actual!==null)return actual;throw e}};
- const repair=(k,text)=>{nfAssert_(typeof text==="string"&&text.length<=280000,"SIZE_LIMIT");const id=key(k),old=get(k);if(old!==null)nfAssert_(old.value.kind==="preview"&&old.value.key===k,"INTEGRITY_ERROR");store.commit([{id,version:old?.version??null,value:{kind:"preview",key:k,text}}]);memo.delete(id);return text};
+ const memo=new Map(),get=k=>{const id=key(k),row=store.get(id);memo.set(id,row);return row};
+ const decode=(k,row)=>{if(!row)return null;nfAssert_(row.value.kind==="preview"&&row.value.key===k&&typeof row.value.text==="string"&&row.value.text.length<=280000,"INTEGRITY_ERROR");return row.value.text};
+ const read=k=>decode(k,get(k));
+ const write=(k,text)=>{nfAssert_(typeof text==="string"&&text.length<=280000,"SIZE_LIMIT");const id=key(k),row=memo.has(id)?memo.get(id):get(k);memo.delete(id);const old=decode(k,row);if(old!==null)return old;try{store.commit([{id:key(k),version:null,value:{kind:"preview",key:k,text}}]);memo.delete(key(k));return text}catch(e){memo.delete(key(k));const actual=read(k);if(actual!==null)return actual;throw e}};
+ const repair=(k,text)=>{nfAssert_(typeof text==="string"&&text.length<=280000,"SIZE_LIMIT");const id=key(k),old=store.get(id);memo.delete(id);if(old!==null)nfAssert_(old.value.kind==="preview"&&old.value.key===k,"INTEGRITY_ERROR");store.commit([{id,version:old?.version??null,value:{kind:"preview",key:k,text}}]);memo.delete(id);return text};
  return {cacheProvider:true,readDerived(k){const cached=read(k);if(cached!==null)return cached;const legacy=port.readDerived(k);if(legacy!==null)try{return write(k,legacy)}catch{}return legacy},writeDerived:write,repairDerived:repair};
 }
 function nfServer_(d,{http=false}={}){

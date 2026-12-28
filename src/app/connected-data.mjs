@@ -156,7 +156,7 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
    if(!await waitPreview(e))return no("CANCELLED");
    // Soft delete/restore can use a verified compact delta. Purge and older
    // backends still require a complete projection.
-   const options=inlineView?{includeView:true,...(projection.historyMode==="paged"?{historyMode:"paged"}:{}),...((!trashWrite||action!=="trash.purge"&&projection.mediaLimits?.trashDelta===true&&projection.compactDelta===true&&projection.historyMode==="paged")&&deltaView?{deltaBase:projection.generation,...(projection.compactDelta===true&&projection.historyMode==="paged"?{compactDelta:true}:{})}:{})}:{};
+   const options=inlineView?{includeView:true,...(projection.historyMode==="paged"?{historyMode:"paged"}:{}),...((!trashWrite||action!=="trash.purge"&&projection.mediaLimits?.trashDelta===true&&projection.compactDelta===true&&projection.historyMode==="paged")&&deltaView?{deltaBase:projection.generation,...(projection.compactDelta===true&&projection.historyMode==="paged"?{compactDelta:true,...(projection.mediaLimits?.notificationPatch===true&&["notification.mark","notification.settings.update","notification.settings.reset"].includes(action)?{notificationPatch:true}:{})}:{})}:{})}:{};
    // Only ledger-backed record writes retry a definitive BUSY, with identical payload/revision/operationId.
    const z=await callBusy(action,payload,options,e,["record.create","record.update","settings.update"].includes(action)&&typeof payload.operationId==="string");if(e!==epoch)return no("CANCELLED");
    if(await confirmSessionLost(z,e)){disconnect();return z}if(e!==epoch)return no("CANCELLED");
