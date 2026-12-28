@@ -32,10 +32,20 @@ function nfGcsRequireApproved_(d){
 function nfGcsPrepareCandidate_(d){
  const cfg=nfGcsRequireApproved_(d),store=nfStore_(d,nfState_(d)),plan=nfGcsInventoryCandidate_(d);
  nfAssert_(plan.bytes<=nyanzGcsMigration_.limits.liveStorage,"GCS_BUDGET_LIMIT");
- const id="gcs-migration-plan",old=store.get(id);
- if(old){nfAssert_(old.value.kind==="gcsMigrationPlan"&&nfSame_(old.value.config,cfg)&&nfSame_(old.value.plan,plan),"GCS_PLAN_CHANGED");return nfOk_({count:plan.count,bytes:plan.bytes,cursor:old.value.cursor})}
+ nfAssert_(d.properties.get("P03L_GCS_STORAGE_MODE")!=="GCS"&&d.properties.get("P03L_GCS_CUTOVER_STATE")===null,"GCS_CUTOVER_INCOMPLETE");
+ const id="gcs-migration-plan",old=store.get(id),bid="gcs-storage-budget",budget=store.get(bid);
+ if(old){
+  nfAssert_(old.value.kind==="gcsMigrationPlan"&&nfSame_(old.value.config,cfg),"GCS_PLAN_CHANGED");
+  if(nfSame_(old.value.plan.entries,plan.entries))return nfOk_({count:plan.count,bytes:plan.bytes,cursor:old.value.cursor,complete:old.value.cursor===plan.count});
+ }
+ const priorKeys=new Set(old?.value?.plan?.entries?.map(e=>e.key)??[]),baseBytes=budget?.value?.reservedBytes??old?.value?.plan?.bytes??0;
+ nfAssert_(Number.isSafeInteger(baseBytes)&&baseBytes>=0,"GCS_INTEGRITY");
+ const reservedBytes=baseBytes+plan.entries.filter(e=>!priorKeys.has(e.key)).reduce((n,e)=>n+e.size,0);
+ nfAssert_(reservedBytes<=nyanzGcsMigration_.limits.liveStorage,"GCS_BUDGET_LIMIT");
  const value={kind:"gcsMigrationPlan",config:cfg,plan,cursor:0,active:null};
- nfGcsSaveCandidate_(store,[{id,version:null,value}]);return nfOk_({count:plan.count,bytes:plan.bytes,cursor:0})
+ const rows=[{id,version:old?.version??null,value}];
+ if(!budget||reservedBytes!==baseBytes)rows.push({id:bid,version:budget?.version??null,value:{kind:"gcsStorageBudget",reservedBytes,reservation:d.uuid()}});
+ nfGcsSaveCandidate_(store,rows);return nfOk_({count:plan.count,bytes:plan.bytes,cursor:0,complete:plan.count===0})
 }
 function prepareNyanzGcsMigrationCandidate(){return nfOwner_(nfGcsPrepareCandidate_)}
 function nfGcsReserveCandidate_(d,store,kind,bytes){
@@ -52,9 +62,16 @@ function nfGcsStepCandidate_(d){
  if(v.cursor===v.plan.count)return nfOk_({complete:true,cursor:v.cursor,count:v.plan.count,bytes:v.plan.bytes});
  const entry=v.plan.entries[v.cursor],sourceRow=store.get(entry.rowId),m=sourceRow?.value?.value;
  nfAssert_(sourceRow?.value.kind==="media"&&m.id===entry.id&&nfSame_(m.raw,entry.source)&&m.size===entry.size&&m.sha256===entry.sha256&&m.mime===entry.mime,"GCS_SOURCE_CHANGED");
- const drive=nfDrive_(d,{lazy:true}),transfer=nfTransfer_(d);
- const source={verify:(r,e)=>drive.withLock(()=>drive.verifyOriginal(r,e))===true,range:(r,o,n)=>transfer.range(r,o,n).bytes};
- const next=nyanzGcsMigration_.step(entry,v.active??nyanzGcsMigration_.initial(entry),{source,gcs:nfGcsCandidatePort_(d,cfg),reserve:(k,n)=>nfGcsReserveCandidate_(d,store,k,n)});
+ const proof=store.get("gcs-proof-"+entry.key)?.value;
+ let next;
+ if(proof){
+  nfAssert_(proof.kind==="gcsProof"&&nfSame_(proof.entry,entry)&&proof.state.phase==="ready"&&proof.state.offset===entry.size,"GCS_PROOF_CHANGED");
+  next=proof.state;
+ }else{
+  const drive=nfDrive_(d,{lazy:true}),transfer=nfTransfer_(d);
+  const source={verify:(r,e)=>drive.withLock(()=>drive.verifyOriginal(r,e))===true,range:(r,o,n)=>transfer.range(r,o,n).bytes};
+  next=nyanzGcsMigration_.step(entry,v.active??nyanzGcsMigration_.initial(entry),{source,gcs:nfGcsCandidatePort_(d,cfg),reserve:(k,n)=>nfGcsReserveCandidate_(d,store,k,n)});
+ }
  const ready=next.phase==="ready",value={...v,cursor:v.cursor+(ready?1:0),active:ready?null:next},rows=[{id:doc.id,version:doc.version,value}];
  if(ready){const id="gcs-proof-"+entry.key,prior=store.get(id);nfAssert_(!prior||nfSame_(prior.value,{kind:"gcsProof",entry,state:next}),"GCS_PROOF_CHANGED");if(!prior)rows.push({id,version:null,value:{kind:"gcsProof",entry,state:next}})}
  nfGcsSaveCandidate_(store,rows);
@@ -65,7 +82,9 @@ function stepNyanzGcsMigrationCandidate(){return nfOwner_(nfGcsStepCandidate_)}
 function nfGcsCheckCutoverCandidate_(d){
  const cfg=nfGcsRequireApproved_(d),store=nfStore_(d,nfState_(d)),doc=store.get("gcs-migration-plan"),v=doc?.value;
  nfAssert_(v?.kind==="gcsMigrationPlan"&&v.cursor===v.plan.count&&nfSame_(v.config,cfg),"GCS_NOT_READY");
- const docs=store.query({kinds:["head","media"]}),rows=docs.filter(x=>x.value.kind==="media"),proofs=store.query({kinds:["gcsProof"]}).map(x=>x.value);
+ const docs=store.query({kinds:["head","media"]}),rows=docs.filter(x=>x.value.kind==="media"),proofs=[];
+ const ids=v.plan.entries.map(e=>"gcs-proof-"+e.key);
+ for(let i=0;i<ids.length;i+=100)for(const r of store.getMany(ids.slice(i,i+100))){nfAssert_(r?.value?.kind==="gcsProof","GCS_UNVERIFIED");proofs.push(r.value)}
  const changes=nyanzGcsMigration_.cutoverChanges(docs.find(x=>x.id==="head"),rows,proofs,d.hash);
  // Intentionally dry-run only. The live storage adapter, backup and restore
  // must be fully integrated and tested before any reference can be published.

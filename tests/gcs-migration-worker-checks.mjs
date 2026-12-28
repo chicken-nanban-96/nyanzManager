@@ -1,0 +1,23 @@
+import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
+import * as w from "../src/p03e/gcs-migration-worker.mjs";
+const t=1700000000000,ok=data=>({ok:true,code:"OK",data}),no=code=>({ok:false,code});
+let s={...w.fresh(),phase:"running"},g=w.reserveRun(s,t);assert.equal(g.allowed,true);assert.equal(g.state.runs[0].ms,w.HARD);
+s=w.settleRun(g.state,g.run,t+15000,ok({complete:false,cursor:1,count:2}));assert.equal(s.runs[0].ms,25000);assert.equal(s.phase,"running");
+let crash={...w.fresh(),phase:"running"};for(let i=0;i<5;i++)crash=w.reserveRun(crash,t+i*1000).state;
+const blocked=w.reserveRun(crash,t+6000);assert.equal(blocked.allowed,false);assert.ok(blocked.delay>23*3600000);
+assert.equal(w.reserveRun(crash,t+24*3600000+5000).allowed,true);
+let clock=t,n=0,replanned=0;const batch=w.runBatch({now:()=>clock,step:()=>{n++;clock+=10000;return ok({complete:n===3||n===5,cursor:n,count:5})},refresh:()=>ok({complete:++replanned===2,count:5})});
+assert.equal(batch.data.complete,true);assert.equal(batch.steps,5);assert.equal(replanned,2);
+clock=t;n=0;const limited=w.runBatch({now:()=>clock,step:()=>{n++;clock+=40000;return ok({complete:false})},refresh:()=>assert.fail()});assert.equal(limited.steps,3);
+const src=readFileSync(new URL("../gas/live/GcsWorkerCandidate.gs",import.meta.url),"utf8");
+let props=new Map([["P03L_GCS_MIGRATION_APPROVED","YES"]]),triggers=[],stepCount=0,mode="complete",serial=0,now=t;
+const d={nowMs:()=>now,byteSize:s=>Buffer.byteLength(s),properties:{get:k=>props.get(k)??null,set:(k,v)=>props.set(k,v)}};
+const script={getProjectTriggers:()=>triggers.slice(),deleteTrigger:x=>{triggers=triggers.filter(v=>v!==x)},newTrigger:name=>({timeBased:()=>({after:delay=>({create:()=>{triggers.push({getHandlerFunction:()=>name,delay,id:++serial})}})})})};
+const existing={getHandlerFunction:()=>"tickNyanzDailyBackup"};triggers.push(existing);
+const mod=new Function("nyanzGcsWorker_","nfOwner_","nfAssert_","nfOk_","nfNo_","nfGcsPrepareCandidate_","nfGcsStepCandidate_","ScriptApp",src+"\nreturn {startNyanzGcsMigrationCandidate,tickNyanzGcsMigrationCandidate,pauseNyanzGcsMigrationCandidate,showNyanzGcsMigrationCandidate}")(
+ w,fn=>fn(d),(x,c)=>{if(!x)throw Error(c)},ok,no,()=>ok({complete:stepCount===2,count:2,cursor:stepCount}),()=>{now+=1000;stepCount++;if(mode==="bad")return no("GCS_BUDGET_LIMIT");return ok({complete:stepCount===2,cursor:stepCount,count:2})},script);
+assert.equal(mod.startNyanzGcsMigrationCandidate().data.phase,"ready");assert.equal(stepCount,2);assert.deepEqual(triggers,[existing]);
+mode="bad";stepCount=0;assert.equal(mod.startNyanzGcsMigrationCandidate().data.phase,"paused");assert.deepEqual(triggers,[existing]);assert.equal(mod.showNyanzGcsMigrationCandidate().data.last.code,"GCS_BUDGET_LIMIT");
+assert.equal(mod.pauseNyanzGcsMigrationCandidate().data.phase,"paused");assert.deepEqual(triggers,[existing]);
+console.log("PASS: bounded migration batches, hard-runtime reservations, automatic completion/error stop, unrelated triggers untouched");

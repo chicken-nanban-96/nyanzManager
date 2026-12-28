@@ -21,7 +21,8 @@ const body=patched+
  wrap("nyanzGcsVerified_","src/p03e/gcs-verified-original.mjs","createVerifiedGcsPort,verifyStep,objectMatches,specFor","const {createIncrementalSHA256}=nyanzGcsHash_;")+
  wrap("nyanzGcsUpload_","src/p03e/gcs-upload-controller.mjs","createGcsUploadController","const {verifyStep,objectMatches}=nyanzGcsVerified_;")+
  wrap("nyanzGcsBackup_","src/p03e/gcs-backup-copy.mjs","createGcsBackupCopy")+
- "\n"+read("gas/live/GcsCandidate.gs")+"\n"+read("gas/live/GcsStorageCandidate.gs")+"\n"+read("gas/live/GcsCutoverCandidate.gs")+"\n";
+ wrap("nyanzGcsWorker_","src/p03e/gcs-migration-worker.mjs","fresh,trim,reserveRun,settleRun,runBatch,HARD,DAY_BUDGET,SOFT,INTERVAL,MAX_STEPS")+
+ "\n"+read("gas/live/GcsCandidate.gs")+"\n"+read("gas/live/GcsStorageCandidate.gs")+"\n"+read("gas/live/GcsCutoverCandidate.gs")+"\n"+read("gas/live/GcsWorkerCandidate.gs")+"\n";
 if(/\?\?=|\|\|=|&&=/.test(body))throw Error("GAS_UNSUPPORTED_LOGICAL_ASSIGNMENT");
 new Function(body);
 const manifest=JSON.parse(read("gas/live-native/appsscript.json"));if(!manifest.oauthScopes.includes("https://www.googleapis.com/auth/cloud-platform"))manifest.oauthScopes.push("https://www.googleapis.com/auth/cloud-platform");

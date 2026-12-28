@@ -36,3 +36,6 @@ Added an explicitly gated owner-only atomic switch for the existing Firestore me
 
 ## Retire separate Google Drive consent
 Removed the browser-side token reader, its consent dialog, account-reset action and obsolete tests from this candidate. Earlier versions remain in Git history. Retain the intentional server-side fallback for pre-migration Drive originals. GCS URL-only browser checks replace the retired full-download check. No new Drive OAuth scope is requested from either user.
+
+## One-start continuation
+Migration runs in bounded batches (90-second soft deadline, at most 24 steps), with an owner-only temporary one-shot trigger. It reserves up to the six-minute Apps Script execution limit before each invocation and settles the reservation after normal completion, using a rolling 24-hour 30-minute migration budget. It pauses on terminal errors, stops on completion and leaves existing backup/reminder triggers unchanged. Resume uses the same verified proofs; a changed attachment inventory refreshes the plan, and unrelated edits do not force repeat transfer. Removed objects' reservations are retained conservatively. No real trigger is installed by CI.

@@ -19,3 +19,16 @@ for(let i=0;i<4;i++){const z=mod.stepNyanzGcsMigrationCandidate();if(z.data.comp
 assert.equal(mod.checkNyanzGcsCutoverCandidate().data.writesPerformed,0);assert.equal(store.get("m-"+m.id).value.value.raw.key,"drive-old");assert.equal(store.get("head").value.generation,1);
 assert.equal(store.get("gcs-usage-2026-12").value.usage.counts.copy,3);assert.equal(store.get("gcs-usage-2026-12").value.usage.counts.verify,3);
 console.log("PASS: owner inventory, explicit approval gate, durable progress/receipt, pre-transfer reservations, dry-run cutover, original references unchanged");
+
+// A memo-only generation change must not restart or repeat an original copy.
+const oldHead=store.get("head");store.commit([{id:"head",version:oldHead.version,value:{...oldHead.value,generation:2}}]);
+assert.equal(mod.prepareNyanzGcsMigrationCandidate().data.complete,true);
+assert.equal(store.get("gcs-usage-2026-12").value.usage.counts.copy,3);
+// A new attached file refreshes the plan and retains the verified original.
+const newer={...m,id:"local-fixture-admin-b",raw:{...m.raw,key:"drive-new"}},newHead=store.get("head");
+store.commit([{id:"head",version:newHead.version,value:{...newHead.value,generation:3,mediaCount:2,mediaBytes:6}},{id:"m-"+newer.id,version:null,value:{kind:"media",order:2,value:newer,access:["fixture-admin","fixture-member"]}}]);
+assert.equal(mod.prepareNyanzGcsMigrationCandidate().data.count,2);
+assert.equal(store.get("gcs-storage-budget").value.reservedBytes,6);
+assert.equal(mod.stepNyanzGcsMigrationCandidate().data.cursor,1);
+assert.equal(store.get("gcs-usage-2026-12").value.usage.counts.copy,3);
+console.log("PASS: unrelated updates do not restart migration; changed inventory reuses existing proofs");
