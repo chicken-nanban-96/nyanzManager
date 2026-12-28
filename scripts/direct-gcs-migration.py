@@ -58,8 +58,8 @@ class API:
 
 class Store:
     def __init__(self,api,ns): self.api,self.ns=api,ns
-    def get(self,id):
-        x=self.api.get(BASE+"/"+self.ns+"/"+id,expected=(200,404))
+    def get(self,id,transaction=None):
+        x=self.api.get(BASE+"/"+self.ns+"/"+id,expected=(200,404),params={"transaction":transaction} if transaction else None)
         if x is None:return None
         v=json.loads(x["fields"]["value"]["stringValue"])
         need(x["name"]==NAME+self.ns+"/"+id and v["kind"]==x["fields"]["kind"]["stringValue"],"DOCUMENT_MISMATCH")
@@ -68,10 +68,18 @@ class Store:
         writes=[]
         for id,old,value in rows:
             writes.append({"update":{"name":NAME+self.ns+"/"+id,"fields":{"kind":{"stringValue":value["kind"]},"value":{"stringValue":compact(value)}}},"currentDocument":{"updateTime":old[0]} if old else {"exists":False}})
-        for id,old in checks:
-            writes.append({"verify":NAME+self.ns+"/"+id,"currentDocument":{"updateTime":old[0]} if old else {"exists":False}})
-        with self.api.request("POST",BASE+":commit",json={"writes":writes}) as r:
-            need(len(r.json()["writeResults"])==len(writes),"COMMIT_UNKNOWN")
+        with self.api.request("POST",BASE+":beginTransaction",json={"options":{"readWrite":{}}}) as r: tx=r.json()["transaction"]
+        try:
+            for id,old in checks:
+                need(self.get(id,tx)==old,"CONCURRENT_CHANGE")
+            with self.api.request("POST",BASE+":commit",json={"writes":writes,"transaction":tx}) as r:
+                need(len(r.json()["writeResults"])==len(writes),"COMMIT_UNKNOWN")
+        except Exception:
+            try:
+                with self.api.request("POST",BASE+":rollback",json={"transaction":tx}):pass
+            except Stop:pass
+            raise
+
 
 def locate(api):
     candidates=[]; token=None
@@ -177,7 +185,7 @@ def run(api,apply):
                     upload(api,e,path)
                 o=object_info(api,e);need(o is not None,"MISSING_OBJECT")
             reserve(st,row,"verify",e["size"])
-            stream_hash(api,OBJECT+e["key"],e,params={"alt":"media","generation":o["generation"]})
+            stream_hash(api,"https://storage.googleapis.com/download/storage/v1/b/"+BUCKET+"/o/"+e["key"],e,params={"alt":"media","generation":o["generation"]})
             need(object_info(api,e)==o,"OBJECT_CHANGED")
         if i<v["cursor"]:
             need(old is not None,"MISSING_PROOF");continue
