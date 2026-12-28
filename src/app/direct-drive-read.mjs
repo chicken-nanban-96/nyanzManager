@@ -3,7 +3,7 @@
 import {createIncrementalSHA256} from "./incremental-sha256.mjs";
 const SCOPE="https://www.googleapis.com/auth/drive.readonly",no=code=>({ok:false,code}),ok=data=>({ok:true,code:"OK",data});
 function createDirectDriveReader({clientId,fetcher=globalThis.fetch?.bind(globalThis),sdk=()=>globalThis.google?.accounts?.oauth2,document=globalThis.document,now=()=>Date.now(),authTimeout=120000}={}){
- let credential=null,epoch=0,partial=null,loading=false,loadingFailed=false,authorizing=false;
+ let credential=null,epoch=0,partial=null,loading=false,loadingFailed=false,authorizing=false,forceSelect=false;
  const validId=x=>typeof x==="string"&&/^[A-Za-z0-9_-]{1,200}$/.test(x),digest=x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
  const authorized=()=>!!credential&&credential.until>now()+15000;
  function prepare(){
@@ -27,11 +27,13 @@ function createDirectDriveReader({clientId,fetcher=globalThis.fetch?.bind(global
      if(r?.error||typeof r?.access_token!=="string"||!r.access_token||!String(r.scope||"").split(/\s+/).includes(SCOPE)||!Number.isFinite(seconds)||seconds<30)return finish(no("DIRECT_AUTH_DENIED"));
      credential={token:r.access_token,until:now()+seconds*1000};finish(ok(null))
     },error_callback:()=>finish(no("DIRECT_AUTH_DENIED"))});
-    client.requestAccessToken({prompt:""});
+    client.requestAccessToken({prompt:forceSelect?"select_account":""});forceSelect=false;
    }catch{finish(no("DIRECT_AUTH_FAILED"))}
   })
  }
- function clear(){epoch++;credential=null;partial=null;authorizing=false}
+ function clear(){epoch++;credential=null;partial=null;authorizing=false;forceSelect=false}
+ function resetAuthorization(){clear();forceSelect=true}
+ function forget(id){if(partial?.mediaId===id)partial=null}
  async function read(driveId,meta,{signal,progress=()=>{}}={}){
   if(!validId(driveId)||!Number.isSafeInteger(meta?.size)||meta.size<1||!digest(meta.sha256)||typeof meta.mime!=="string")return no("INVALID_MEDIA");
   if(!authorized())return no("DIRECT_AUTH_REQUIRED");const e=epoch,cancelled=()=>signal?.aborted||epoch!==e;
@@ -39,7 +41,7 @@ function createDirectDriveReader({clientId,fetcher=globalThis.fetch?.bind(global
   if(partial&&(partial.driveId!==driveId||partial.size!==meta.size||partial.sha256!==meta.sha256))partial=null;
   const saved=partial;partial=null;
   const hash=saved?.hash??createIncrementalSHA256(),parts=saved?.parts??[];let offset=saved?.offset??0,last=0,reader=null,finished=false;
-  const checkpoint=()=>{if(offset>0&&offset<meta.size&&epoch===e)partial={driveId,size:meta.size,sha256:meta.sha256,hash,parts,offset}};
+  const checkpoint=()=>{if(offset>0&&offset<meta.size&&epoch===e)partial={driveId,mediaId:meta.id,size:meta.size,sha256:meta.sha256,hash,parts,offset}};
   const accept=b=>{if(!(b instanceof Uint8Array)||offset+b.length>meta.size)throw Error("INTEGRITY_ERROR");hash.update(b);parts.push(new Blob([b]));offset+=b.length;if(offset===meta.size||now()-last>=100){last=now();progress({n:offset,total:meta.size})}};
   try{
    progress({n:offset,total:meta.size});const from=offset,headers={Authorization:"Bearer "+credential.token,...(from?{Range:"bytes="+from+"-"}:{})};
@@ -60,6 +62,6 @@ function createDirectDriveReader({clientId,fetcher=globalThis.fetch?.bind(global
   }catch(err){if(err?.message!=="INTEGRITY_ERROR")checkpoint();return no(cancelled()?"CANCELLED":err?.message==="INTEGRITY_ERROR"?"INTEGRITY_ERROR":"DIRECT_NETWORK")}
   finally{if(reader){if(!finished)try{await reader.cancel()}catch{}try{reader.releaseLock()}catch{}}}
  }
- return {prepare,authorize,authorized,read,clear};
+ return {prepare,authorize,authorized,read,clear,resetAuthorization,forget};
 }
 export {createDirectDriveReader,SCOPE};

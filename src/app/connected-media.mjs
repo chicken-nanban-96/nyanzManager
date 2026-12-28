@@ -57,7 +57,7 @@ function createConnectedMedia({run,previewRun=run,refreshLimits=null,sendDirect,
  function touch(id){const b=cache.get(id);if(b){cache.delete(id);cache.set(id,b)}return b}
  function dropThumbnail(id){if(thumbnails.has(id))revokeURL(thumbnails.get(id));thumbnails.delete(id);thumbBytes.delete(id);thumbSynced.delete(id);thumbAttempted.delete(id)}
  function clear(){epoch++;partial=null;directReader?.clear();missingPreviews.clear();for(const id of thumbnails.keys())dropThumbnail(id);for(const u of urls.values())revokeURL(u);known.clear();cache.clear();urls.clear();published.clear();cachedBytes=0;largeUrlId=null;thumbAttempted.clear();sharedThumbs=true}
- function evict(id){if(partial?.id===id)partial=null;missingPreviews.delete(id);dropThumbnail(id);dropBytes(id);known.delete(id);published.delete(id)}
+ function evict(id){if(partial?.id===id)partial=null;directReader?.forget(id);missingPreviews.delete(id);dropThumbnail(id);dropBytes(id);known.delete(id);published.delete(id)}
  function install(rows){for(const m of rows){known.set(m.id,m);published.add(m.id)}}
  function reconcile(rows){const visible=new Set(rows.map(m=>m.id));if(partial&&!rows.some(m=>m.id===partial.id&&m.size===partial.size&&m.sha256===partial.sha256))partial=null;for(const id of published)if(!visible.has(id))evict(id);install(rows)}
  function get(id){const m=known.get(id);return m?{...m}:null}
@@ -263,11 +263,12 @@ function createConnectedMedia({run,previewRun=run,refreshLimits=null,sendDirect,
  function directAvailable(id){return !!directReader&&canOpenDrive(id)}
  function directAuthorized(){return directReader?.authorized()===true}
  function authorizeDirect(){return directReader?directReader.authorize():Promise.resolve(no("NOT_IMPLEMENTED"))}
+ function resetDirect(){directReader?.resetAuthorization()}
  async function openDrive(id){
   const e=epoch,m=known.get(id);if(!m||!canOpenDrive(id))return no("NOT_IMPLEMENTED");
   return run(async call=>{const r=await call("media.openDrive",{id});if(!r.ok)return r;if(e!==epoch||!known.has(id))return no("CANCELLED");const v=r.data;if(!v||v.id!==id||v.mime!==m.mime||typeof v.driveId!=="string"||!/^[A-Za-z0-9_-]{1,200}$/.test(v.driveId))return no("INVALID_RESPONSE");const base="https://drive.google.com/file/d/"+v.driveId;return {ok:true,code:"OK",data:{view:base+"/view",preview:base+"/preview"}}})
  }
  async function info(id){return run(async call=>{const r=await call("media.info",{id});if(r.ok)install([r.data]);return r})}
- return {add,load,info,canOpenDrive,openDrive,directAvailable,directAuthorized,authorizeDirect,install,reconcile,get,url,bytes,clear,evict,configure,preview,previewMany,thumbnailUrl,thumbnailNeedsSync,resetPreviewFailures};
+ return {add,load,info,canOpenDrive,openDrive,directAvailable,directAuthorized,authorizeDirect,resetDirect,install,reconcile,get,url,bytes,clear,evict,configure,preview,previewMany,thumbnailUrl,thumbnailNeedsSync,resetPreviewFailures};
 }
 export {createConnectedMedia};
