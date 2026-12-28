@@ -24,3 +24,6 @@ The test provisioning script now creates a 500 JPY project budget with 100/200/3
 
 ## Signed read trial
 The isolated candidate can serve already verified Cloud Storage copies through the existing authenticated single-media link endpoint, while Firestore still points to Drive. Explicit P03L_GCS_READ_TRIAL=YES is required. The candidate web UI uses the native media source directly, does not install the separate Drive consent SDK, retains no-referrer, and suppresses an extra video download for thumbnail generation. This does not activate production or implement new GCS writes or backup/restore yet.
+
+## Storage adapter and backup candidate
+Added the verified-generation receipt adapter, a bounded direct-upload controller that verifies SHA-256 before staging adoption, and resumable GCS-to-Drive backup copying. These are isolated modules; they must not be described as deployed or as full backup/restore integration. The original three-field raw reference is retained. Tests exercise cross-user isolation, corruption rejection, resumability, and no double upload. Full cutover remains disabled until the live composition, accounting, and restore path are tested.
