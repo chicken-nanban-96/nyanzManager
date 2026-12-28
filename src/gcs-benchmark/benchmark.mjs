@@ -1,17 +1,25 @@
 // No account credentials, cookies, persistent storage, or live app access.
 // Each user-started run is single-use per loaded page. Only synthetic objects.
 const MiB=1024*1024,SIZE=32*MiB,REGIONS=["us-west1","asia-northeast1"];
+// gcloud emits lowercase X-Goog query names; the web API also documents title case.
+// Inspect case-insensitively, without changing any byte of the signed URL sent to GCS.
+function signedParams(u){
+ const params=new Map();
+ for(const [name,value] of u.searchParams){const key=name.toLowerCase();if(params.has(key))throw Error("DUPLICATE_PARAM");params.set(key,value)}
+ return params;
+}
 function validate(input){
- const obj=typeof input==="string"?JSON.parse(input):input;
- if(!obj||Object.keys(obj).length!==2)throw Error("TEST_INPUT");
+ let obj;try{obj=typeof input==="string"?JSON.parse(input.replace(/^\uFEFF/,"")):input}catch{throw Error("BAD_JSON")}
+ if(!obj||Object.keys(obj).length!==2)throw Error("BAD_REGIONS");
  let run=null,project=null;
  for(const r of REGIONS){
-  const v=obj[r];if(!v||Object.keys(v).length!==2)throw Error("TEST_INPUT");
+  const v=obj[r];if(!v||Object.keys(v).length!==2)throw Error("BAD_REGIONS");
   for(const k of ["read","write"]){
-   const u=new URL(v[k]),m=new RegExp("^/nyanz-test-([0-9]+)-"+r+"/nyanz-bench-([a-f0-9]{24})-"+k+"\\.bin$").exec(u.pathname);
-   if(u.origin!=="https://storage.googleapis.com"||u.username||u.password||u.hash||!m||u.searchParams.get("X-Goog-Algorithm")!=="GOOG4-RSA-SHA256"||!/^(?:[0-9a-f]{2}){128,512}$/.test(u.searchParams.get("X-Goog-Signature")||"")||!/^\d{8}T\d{6}Z$/.test(u.searchParams.get("X-Goog-Date")||"")||!u.searchParams.get("X-Goog-Credential")||!/^\d{1,3}$/.test(u.searchParams.get("X-Goog-Expires")||"")||Number(u.searchParams.get("X-Goog-Expires"))<1||Number(u.searchParams.get("X-Goog-Expires"))>600)throw Error("TEST_INPUT");
-   if(run!==null&&(run!==m[2]||project!==m[1]))throw Error("TEST_INPUT");run=m[2];project=m[1];
-   if(k==="write"&&!u.searchParams.get("X-Goog-SignedHeaders")?.includes("x-goog-if-generation-match"))throw Error("TEST_INPUT");
+   const u=new URL(v[k]),p=signedParams(u),m=new RegExp("^/nyanz-test-([0-9]+)-"+r+"/nyanz-bench-([a-f0-9]{24})-"+k+"\\.bin$").exec(u.pathname);
+   if(u.origin!=="https://storage.googleapis.com"||u.username||u.password||u.hash||!m)throw Error("BAD_TEST_PATH");
+   if(p.get("x-goog-algorithm")!=="GOOG4-RSA-SHA256"||!/^(?:[0-9a-f]{2}){128,512}$/.test(p.get("x-goog-signature")||"")||!/^\d{8}T\d{6}Z$/.test(p.get("x-goog-date")||"")||!p.get("x-goog-credential")||!/^\d{1,3}$/.test(p.get("x-goog-expires")||"")||Number(p.get("x-goog-expires"))<1||Number(p.get("x-goog-expires"))>600)throw Error("BAD_SIGNATURE_FIELDS");
+   if(run!==null&&(run!==m[2]||project!==m[1]))throw Error("BAD_PAIR");run=m[2];project=m[1];
+   if(k==="write"&&!p.get("x-goog-signedheaders")?.includes("x-goog-if-generation-match"))throw Error("BAD_WRITE_HEADERS");
   }
  }return obj
 }
@@ -50,13 +58,13 @@ if(typeof document!=="undefined"){
  function checkTicket(value){
   const ticket=validate(value);
   for(const r of REGIONS)for(const k of ["read","write"]){
-   const u=new URL(ticket[r][k]),d=u.searchParams.get("X-Goog-Date"),expires=Number(u.searchParams.get("X-Goog-Expires"));
+   const u=new URL(ticket[r][k]),p=signedParams(u),d=p.get("x-goog-date"),expires=Number(p.get("x-goog-expires"));
    const t=Date.UTC(+d.slice(0,4),+d.slice(4,6)-1,+d.slice(6,8),+d.slice(9,11),+d.slice(11,13),+d.slice(13,15));
    if(Date.now()>=t+expires*1000)throw Error("EXPIRED");
   }
   return ticket;
  }
- const errorText=e=>e?.message==="EXPIRED"?"試験情報の有効期限が切れています。再発行が必要です。":e?.message==="FILE_READ"?"ファイルを読み取れませんでした。":"試験情報が正しくありません。JSONファイルを選択してください。";
+ const errorText=e=>e?.message==="EXPIRED"?"試験情報の有効期限が切れています。再発行が必要です。":e?.message==="FILE_READ"?"ファイルを読み取れませんでした。":"試験情報を確認できませんでした（"+({BAD_JSON:"JSON形式",BAD_REGIONS:"地域情報",BAD_TEST_PATH:"試験URLのパス",BAD_SIGNATURE_FIELDS:"署名項目",BAD_PAIR:"試験ファイルの組合せ",BAD_WRITE_HEADERS:"送信条件",DUPLICATE_PARAM:"署名項目の重複",TEST_INPUT:"ファイルサイズ"}[e?.message]||"形式エラー")+"）。";
  async function loadFile(file){
   if(!file||started||reading)return;
   reading=true;run.disabled=true;setStatus("試験情報を読み込み中…");

@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";import fs from "node:fs";import vm from "node:vm";import {webcrypto} from "node:crypto";
 const dir=new URL("../src/gcs-benchmark/",import.meta.url);
-const core=fs.readFileSync(new URL("benchmark.mjs",dir),"utf8");const code=fs.readFileSync(new URL("benchmark-v3.js",dir),"utf8");
+const core=fs.readFileSync(new URL("benchmark.mjs",dir),"utf8");const code=fs.readFileSync(new URL("benchmark-v4.js",dir),"utf8");
 assert.equal(code,'"use strict";\n(()=>{\n'+core.replace("export {validate,measure,SIZE};\n","")+"\n})();\n");
 const elements=Object.fromEntries(["ticket","run","stop","output","status","ticketFile"].map(k=>[k,{value:"",disabled:true,textContent:"",events:{},addEventListener(n,f){this.events[n]=f}}]));
-const makeUrl=(region,k,expired=false)=>{const d=new Date(Date.now()+(expired?-1200000:0)).toISOString().replace(/[-:]/g,"").replace(/\.\d{3}/,"");return "https://storage.googleapis.com/nyanz-test-123-"+region+"/nyanz-bench-abcdefabcdefabcdefabcdef-"+k+".bin?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Signature="+"a".repeat(512)+"&X-Goog-Date="+d+"&X-Goog-Credential=test&X-Goog-Expires=600&X-Goog-SignedHeaders=x-goog-if-generation-match"};
+const makeUrl=(region,k,expired=false)=>{const d=new Date(Date.now()+(expired?-1200000:0)).toISOString().replace(/[-:]/g,"").replace(/\.\d{3}/,"");return "https://storage.googleapis.com/nyanz-test-123-"+region+"/nyanz-bench-abcdefabcdefabcdefabcdef-"+k+".bin?x-goog-algorithm=GOOG4-RSA-SHA256&x-goog-signature="+"a".repeat(512)+"&x-goog-date="+d+"&x-goog-credential=test&x-goog-expires=600&x-goog-signedheaders=x-goog-if-generation-match"};
 const payload=expired=>JSON.stringify(Object.fromEntries(["us-west1","asia-northeast1"].map(r=>[r,{read:makeUrl(r,"read",expired),write:makeUrl(r,"write",expired)}])));
 class FileReader{readAsText(f){this.result=f.contents;this.onload()}}
 let requests=0;const fakeFetch=async(u,o)=>{requests++;const range=o.headers?.Range,put=o.method==="PUT";return {status:put?200:range?206:200,body:put?null:new ReadableStream({start(c){c.enqueue(new Uint8Array(range?1048576:33554432));c.close()}})}};
