@@ -126,10 +126,19 @@ function createConnectedMedia({run,previewRun=run,refreshLimits=null,sendDirect,
    if(!legacy&&runner===run&&k&&directReader?.authorized()&&canOpenDrive(id)){
     const link=await call("media.openDrive",{id},{signal});if(cancelled())return no("CANCELLED");if(!link.ok)return link;
     const v=link.data;if(v?.id!==id||v.mime!==k.mime||typeof v.driveId!=="string"||!/^[A-Za-z0-9_-]{1,200}$/.test(v.driveId))return no("INVALID_RESPONSE");
-    const r=await directReader.read(v.driveId,k,{signal,progress});if(cancelled())return no("CANCELLED");if(!r.ok)return r;
-    if(r.data.size!==k.size)return no("INTEGRITY_ERROR");
-    if(k.size<=Math.min(hardMax,cacheLimit)){const b=new Uint8Array(await r.data.arrayBuffer());if(cancelled())return no("CANCELLED");remember(k,b)}else rememberLarge(k,r.data);
-    published.add(id);return {ok:true,code:"OK",data:{...k}};
+    // Production view/delta deliberately omits the SHA-256. Fetch the
+    // authorized single-file metadata when it is absent, never the original bytes.
+    let verified=k;
+    if(!/^[a-f0-9]{64}$/.test(k.sha256??"")){
+     const info=await call("media.info",{id},{signal});if(cancelled())return no("CANCELLED");if(!info.ok)return info;
+     const m=info.data;
+     if(m?.id!==id||m.size!==k.size||m.mime!==k.mime||m.ext!==k.ext||m.name!==k.name||!/^[a-f0-9]{64}$/.test(m.sha256??""))return no("DIRECT_METADATA_MISMATCH");
+     verified={...k,sha256:m.sha256};
+    }
+    const r=await directReader.read(v.driveId,verified,{signal,progress});if(cancelled())return no("CANCELLED");if(!r.ok)return r;
+    if(r.data.size!==verified.size)return no("INTEGRITY_ERROR");
+    if(verified.size<=Math.min(hardMax,cacheLimit)){const b=new Uint8Array(await r.data.arrayBuffer());if(cancelled())return no("CANCELLED");remember(verified,b)}else rememberLarge(verified,r.data);
+    published.add(id);return {ok:true,code:"OK",data:{...verified}};
    }
    if(largeUploads&&k?.size>Math.min(hardMax,cacheLimit)){
     if(partial&&(partial.id!==id||partial.size!==k.size||partial.sha256!==k.sha256))partial=null;
