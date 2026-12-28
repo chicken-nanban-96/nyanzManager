@@ -1,4 +1,5 @@
 import {detectMedia} from "./media.mjs";
+import {signedOriginal} from "./gcs-signed-media.mjs";
 import {uploadLargeMedia} from "./large-media-client.mjs";
 import {createIncrementalSHA256} from "./incremental-sha256.mjs";
 const no=code=>({ok:false,code}),legacyMax=12*1024*1024,hardMax=24*1024*1024,chunk=65536,smallImageLimit=1024*1024;
@@ -49,19 +50,21 @@ async function resizeVideo(source,mime){
   return null;
  }catch{return null}finally{try{v.pause();v.removeAttribute("src");v.load()}catch{}if(owned)URL.revokeObjectURL(url)}
 }
-function createConnectedMedia({run,previewRun=run,refreshLimits=null,sendDirect,directReader=null,retryDelay=ms=>new Promise(resolve=>setTimeout(resolve,ms)),makeThumbnail=resizeImage,makeVideoThumbnail=resizeVideo,uuid,makeURL=(b,mime)=>URL.createObjectURL(new Blob([b],{type:mime})),revokeURL=u=>URL.revokeObjectURL(u),cacheLimit=24*1024*1024}){
- const known=new Map(),cache=new Map(),urls=new Map(),published=new Set(),thumbnails=new Map(),thumbBytes=new Map(),thumbSynced=new Set(),thumbAttempted=new Set(),missingPreviews=new Map();let epoch=0,cachedBytes=0,max=legacyMax,sharedThumbs=true,nativeOriginals=false,largeUploads=false,directUploads=false,directView=false,batchPreview=false,rangeReadLimit=2*1024*1024,largeUrlId=null,partial=null;
+function createConnectedMedia({run,previewRun=run,refreshLimits=null,sendDirect,directReader=null,signedLinks=false,retryDelay=ms=>new Promise(resolve=>setTimeout(resolve,ms)),makeThumbnail=resizeImage,makeVideoThumbnail=resizeVideo,uuid,makeURL=(b,mime)=>URL.createObjectURL(new Blob([b],{type:mime})),revokeURL=u=>URL.revokeObjectURL(u),cacheLimit=24*1024*1024}){
+ const known=new Map(),cache=new Map(),urls=new Map(),signedUrls=new Map(),published=new Set(),thumbnails=new Map(),thumbBytes=new Map(),thumbSynced=new Set(),thumbAttempted=new Set(),missingPreviews=new Map();let epoch=0,cachedBytes=0,max=legacyMax,sharedThumbs=true,nativeOriginals=false,largeUploads=false,directUploads=false,directView=false,batchPreview=false,rangeReadLimit=2*1024*1024,largeUrlId=null,partial=null;
  if(!Number.isSafeInteger(cacheLimit)||cacheLimit<legacyMax)throw Error("INVALID_CACHE_LIMIT");
  function configure(limits){const n=limits?.maxFile??legacyMax;const large=limits?.largeUploads===true;if(!Number.isSafeInteger(n)||n<1||(!large&&(n>hardMax||n>cacheLimit)))throw Error("INVALID_MEDIA_LIMIT");max=n;nativeOriginals=limits?.nativeOriginals===true;largeUploads=large;directUploads=large&&limits?.directUploads===true;directView=limits?.directView===true;batchPreview=limits?.batchPreview===true;rangeReadLimit=large&&[2,8,16,24].map(n=>n*1024*1024).includes(limits?.rangeReadLimit)?limits.rangeReadLimit:2*1024*1024;}
- function dropBytes(id){const b=cache.get(id);if(b)cachedBytes-=b.length;if(urls.has(id))revokeURL(urls.get(id));urls.delete(id);cache.delete(id);if(largeUrlId===id)largeUrlId=null}
+ function dropBytes(id){signedUrls.delete(id);const b=cache.get(id);if(b)cachedBytes-=b.length;if(urls.has(id))revokeURL(urls.get(id));urls.delete(id);cache.delete(id);if(largeUrlId===id)largeUrlId=null}
  function touch(id){const b=cache.get(id);if(b){cache.delete(id);cache.set(id,b)}return b}
  function dropThumbnail(id){if(thumbnails.has(id))revokeURL(thumbnails.get(id));thumbnails.delete(id);thumbBytes.delete(id);thumbSynced.delete(id);thumbAttempted.delete(id)}
- function clear(){epoch++;partial=null;directReader?.clear();missingPreviews.clear();for(const id of thumbnails.keys())dropThumbnail(id);for(const u of urls.values())revokeURL(u);known.clear();cache.clear();urls.clear();published.clear();cachedBytes=0;largeUrlId=null;thumbAttempted.clear();sharedThumbs=true}
+ function clear(){epoch++;partial=null;directReader?.clear();missingPreviews.clear();for(const id of thumbnails.keys())dropThumbnail(id);for(const u of urls.values())revokeURL(u);known.clear();cache.clear();urls.clear();signedUrls.clear();published.clear();cachedBytes=0;largeUrlId=null;thumbAttempted.clear();sharedThumbs=true}
  function evict(id){if(partial?.id===id)partial=null;directReader?.forget(id);missingPreviews.delete(id);dropThumbnail(id);dropBytes(id);known.delete(id);published.delete(id)}
  function install(rows){for(const m of rows){known.set(m.id,m);published.add(m.id)}}
  function reconcile(rows){const visible=new Set(rows.map(m=>m.id));if(partial&&!rows.some(m=>m.id===partial.id&&m.size===partial.size&&m.sha256===partial.sha256))partial=null;for(const id of published)if(!visible.has(id))evict(id);install(rows)}
  function get(id){const m=known.get(id);return m?{...m}:null}
- function url(id){touch(id);return urls.get(id)||null}
+ function url(id){touch(id);const signed=signedUrls.get(id);if(signed){if(signed.expiresAt>Math.floor(Date.now()/1000)+10)return signed.url;signedUrls.delete(id)}return urls.get(id)||null}
+ function signedUrl(id){return signedUrls.has(id)&&!!url(id)}
+ function forgetSigned(id){signedUrls.delete(id)}
  function bytes(id){const b=touch(id);return b?new Uint8Array(b):null}
  function remember(m,b){if(!m||!Number.isSafeInteger(m.size)||m.size!==b.length||m.size<1||m.size>max)throw Error("INVALID_MEDIA");dropBytes(m.id);while(cachedBytes+b.length>cacheLimit&&cache.size)dropBytes(cache.keys().next().value);known.set(m.id,m);cache.set(m.id,b);cachedBytes+=b.length;urls.set(m.id,makeURL(b,m.mime))}
  // Keep the original as a File/Blob, not a second complete byte buffer.
@@ -121,6 +124,14 @@ function createConnectedMedia({run,previewRun=run,refreshLimits=null,sendDirect,
   return runner(async call=>{
    if(cancelled())return no("CANCELLED");
    const k=known.get(id);if(k&&url(id)){progress({n:k.size,total:k.size});return {ok:true,code:"OK",data:{...k}}}
+   // Native GCS media source: obtain one authorized short-lived URL, not bytes.
+   if(!legacy&&runner===run&&signedLinks&&k&&canOpenDrive(id)){
+    const z=await call("media.openDrive",{id},{signal});if(cancelled())return no("CANCELLED");
+    if(!z.ok)return z;
+    if(z.data?.url!==undefined){const link=signedOriginal(z.data,k);if(!link)return no("GCS_INVALID_RESPONSE");signedUrls.set(id,link);return {ok:true,code:"OK",data:{...k}}}
+    // A server without the read trial still returns the old Drive ID.
+    // Continue using the server-mediated transfer, without extra consent.
+   }
    // Explicit originals use a browser-owned Drive access token. Background
    // preview work never opens the direct read route or a consent dialog.
    if(!legacy&&runner===run&&k&&directReader?.authorized()&&canOpenDrive(id)){
@@ -216,7 +227,7 @@ function createConnectedMedia({run,previewRun=run,refreshLimits=null,sendDirect,
   // Prefer bytes already in memory. Never fetch the original again just to
   // create its thumbnail, and don't block the foreground to sync a preview.
   if(!prior&&isImage&&cache.has(id)){const z=await makeLocalThumb(id,cache.get(id),m.mime,e);if(z.ok)prior=z.data.url}
-  if(!prior&&isVideo&&url(id)){const z=await makeLocalThumb(id,url(id),m.mime,e);if(z.ok)prior=z.data.url}
+  if(!prior&&isVideo&&url(id)&&!signedUrl(id)){const z=await makeLocalThumb(id,url(id),m.mime,e);if(z.ok)prior=z.data.url}
   if(!prior&&!skipRemote&&!thumbAttempted.has(id)&&sharedThumbs&&published.has(id)){
    const remote=await sharedPreview(id,false,runner);
    if(remote.ok)return remote;if(e!==epoch)return no("CANCELLED");
@@ -278,6 +289,6 @@ function createConnectedMedia({run,previewRun=run,refreshLimits=null,sendDirect,
   return run(async call=>{const r=await call("media.openDrive",{id});if(!r.ok)return r;if(e!==epoch||!known.has(id))return no("CANCELLED");const v=r.data;if(!v||v.id!==id||v.mime!==m.mime||typeof v.driveId!=="string"||!/^[A-Za-z0-9_-]{1,200}$/.test(v.driveId))return no("INVALID_RESPONSE");const base="https://drive.google.com/file/d/"+v.driveId;return {ok:true,code:"OK",data:{view:base+"/view",preview:base+"/preview"}}})
  }
  async function info(id){return run(async call=>{const r=await call("media.info",{id});if(r.ok)install([r.data]);return r})}
- return {add,load,info,canOpenDrive,openDrive,directAvailable,directAuthorized,authorizeDirect,resetDirect,install,reconcile,get,url,bytes,clear,evict,configure,preview,previewMany,thumbnailUrl,thumbnailNeedsSync,resetPreviewFailures};
+ return {add,load,info,canOpenDrive,openDrive,signedUrl,forgetSigned,directAvailable,directAuthorized,authorizeDirect,resetDirect,install,reconcile,get,url,bytes,clear,evict,configure,preview,previewMany,thumbnailUrl,thumbnailNeedsSync,resetPreviewFailures};
 }
 export {createConnectedMedia};

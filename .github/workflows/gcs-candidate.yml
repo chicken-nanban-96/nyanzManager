@@ -20,6 +20,8 @@ jobs:
       - run: bash -n scripts/prepare-gcs-test.sh
       - run: node scripts/build-gcs-owner-candidate.mjs --out "$RUNNER_TEMP/gcs-owner-candidate"
       - run: node tests/gcs-owner-candidate-checks.mjs
+      - run: node tests/gcs-read-trial-checks.mjs
+      - run: node scripts/build-live-pages.mjs "$RUNNER_TEMP/gcs-pages-disabled"
       - run: node tests/native-firestore-checks.mjs
       - run: node tests/firestore-logical-archive-checks.mjs
       - run: node tests/direct-drive-read-checks.mjs

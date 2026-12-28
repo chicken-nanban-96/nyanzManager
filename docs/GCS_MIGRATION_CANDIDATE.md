@@ -21,3 +21,6 @@ References: https://cloud.google.com/storage/pricing ; https://docs.cloud.google
 
 ## Budget-first setup
 The test provisioning script now creates a 500 JPY project budget with 100/200/300/500 JPY notification thresholds before creating buckets. Existing named budget is not duplicated; inspect its settings. Unlinked billing or currency mismatch stops the setup; no automatic billing linking or card registration. Dry run by default. Actual execution needs owner's authenticated Cloud Shell. No original files are transferred. Official command reference: https://docs.cloud.google.com/sdk/gcloud/reference/billing/budgets/create .
+
+## Signed read trial
+The isolated candidate can serve already verified Cloud Storage copies through the existing authenticated single-media link endpoint, while Firestore still points to Drive. Explicit P03L_GCS_READ_TRIAL=YES is required. The candidate web UI uses the native media source directly, does not install the separate Drive consent SDK, retains no-referrer, and suppresses an extra video download for thumbnail generation. This does not activate production or implement new GCS writes or backup/restore yet.
