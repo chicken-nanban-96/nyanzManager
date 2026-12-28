@@ -34,11 +34,11 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
   if(z.code!=="FORBIDDEN")return false;
   try{const me=await client.call("session.me",{});return e===epoch&&!me.ok&&expired(me)}catch{return false}
  }
- async function auxiliary(fn){
+ async function auxiliary(fn,signal){
   if(held)return no("BUSY");if(!model||phase!=="ready"||pending)return no("REFRESH_REQUIRED");
   held=true;const e=epoch;
-  const call=async(a,p)=>{if(e!==epoch)return no("CANCELLED");const z=typeof a==="string"&&a.startsWith("media.")?await callBusy(a,p,{},e):await client.call(a,p);if(e!==epoch)return no("CANCELLED");if(await confirmSessionLost(z,e))disconnect();return e===epoch||expired(z)?z:no("CANCELLED")};
-  try{if(!await waitPreview(e))return no("CANCELLED");return await fn(call)}catch{return no("OUTCOME_UNKNOWN")}finally{held=false}
+  const call=async(a,p,options={})=>{if(e!==epoch||signal?.aborted)return no("CANCELLED");const z=typeof a==="string"&&a.startsWith("media.")?await callBusy(a,p,options,e):await client.call(a,p);if(e!==epoch||signal?.aborted)return no("CANCELLED");if(await confirmSessionLost(z,e))disconnect();return e===epoch||expired(z)?z:no("CANCELLED")};
+  try{if(!await waitPreview(e)||signal?.aborted)return no("CANCELLED");return await fn(call)}catch{return no("OUTCOME_UNKNOWN")}finally{held=false}
  }
  let previewHeld=false,previewRequest=null,previewQuotaBlocked=false;
  // Reserve foreground access before awaiting the last already-issued thumbnail request.
@@ -47,9 +47,9 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
  async function callBusy(action,payload,options,e,retry=true){
   const delays=[600,1200,2400];let z;
   for(let i=0;;i++){
-   if(e!==epoch)return no("CANCELLED");
+   if(e!==epoch||options.signal?.aborted)return no("CANCELLED");
    z=await client.call(action,payload,options);
-   if(e!==epoch)return no("CANCELLED");
+   if(e!==epoch||options.signal?.aborted)return no("CANCELLED");
    if(z.code!=="BUSY"||!retry||i>=delays.length)return z;
    await busyDelay(delays[i]);
   }

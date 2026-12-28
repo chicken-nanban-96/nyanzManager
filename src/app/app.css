@@ -22,7 +22,7 @@ body[data-font=small]{font-size:14px}body[data-font=large]{font-size:19px}body[d
 .stripes .color-7,.swatch.color-7{background:#6b6b6b}.avatar.color-7{border:3px solid #6b6b6b}
 .avatar.shape-round{border-radius:50%}.avatar.shape-square{border-radius:0}.avatar.shape-rounded{border-radius:17px}.palette{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px}.palette-option{display:flex;align-items:center;gap:6px;min-height:44px}.swatch{width:24px;height:24px;border-radius:6px;border:1px solid var(--line)}
 
-.file-preview img{display:block;max-width:100%;max-height:220px;object-fit:contain;margin:0 auto 6px}.file-preview span{overflow-wrap:anywhere}.file-preview button{max-width:100%;white-space:normal}#media-dialog{max-width:calc(100vw - 16px);max-height:90dvh;width:min(900px,calc(100vw - 16px));background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:12px;padding:12px;overflow:auto}#media-dialog::backdrop{background:#000a}#media-dialog img,#media-dialog video{display:block;max-width:100%;max-height:75dvh;margin:8px auto;object-fit:contain}
+.file-preview img{display:block;max-width:100%;max-height:220px;object-fit:contain;margin:0 auto 6px}.file-preview span{overflow-wrap:anywhere}.file-preview button{max-width:100%;white-space:normal}#media-dialog{max-width:calc(100vw - 16px);max-height:90dvh;width:min(900px,calc(100vw - 16px));background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:16px;padding:14px;overflow:auto}#media-dialog:focus,#media-dialog:focus-visible{outline:none}#media-dialog::backdrop{background:#000a}#media-dialog img,#media-dialog video{display:block;max-width:100%;max-height:75dvh;margin:8px auto;object-fit:contain}
 
 .avatar{overflow:hidden}.avatar img{display:block;width:100%;height:100%;min-width:0;min-height:0}.photo-cover{object-fit:cover}.photo-contain{object-fit:contain}.photo-center{object-position:center}.photo-top{object-position:top}.photo-bottom{object-position:bottom}.photo-left{object-position:left}.photo-right{object-position:right}.cat-filter{display:flex;align-items:center;gap:6px}.cat-filter .avatar{width:32px;height:32px;border-radius:8px;font-size:1rem;flex-shrink:0}.cat-filter span{white-space:nowrap}
 
@@ -386,3 +386,7 @@ body[data-logged-out=true] #header,body[data-logged-out=true] #nav{display:none!
 .attachment-source-options>.attachment-source-choice[data-source-choice=file]{grid-column:1/-1;min-height:52px;justify-content:center;font-size:.92rem;font-weight:600}
 .attachment-source-options.image-only{grid-template-columns:1fr}
 .attachment-source-options.image-only>.attachment-source-choice[data-source-choice=photo]{justify-content:center}
+
+/* Keep the dialog in the app palette; keyboard focus on controls remains visible. */
+#media-dialog [data-original-progress]{font-variant-numeric:tabular-nums}
+#media-dialog [data-media-cancel]{min-height:44px}

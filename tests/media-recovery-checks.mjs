@@ -23,7 +23,7 @@ const m=createConnectedMedia({run:fn=>fn(async(action,p)=>{
 m.configure({maxFile:Number.MAX_SAFE_INTEGER,largeUploads:true,nativeOriginals:true,rangeReadLimit:24*MiB});m.install([meta]);
 let progress=[];assert.equal((await m.load(meta.id,undefined,p=>progress.push(p.n))).ok,true);
 assert.deepEqual(calls,[[0,24*MiB],[24*MiB,size-24*MiB],[24*MiB,size-24*MiB]]);
-assert.deepEqual(progress,[0,24*MiB,size]);const original=m.url(meta.id);assert.ok(original);
+assert.deepEqual(progress,[0,0,24*MiB,size]);const original=m.url(meta.id);assert.ok(original);
 assert.equal((await m.load(meta.id)).ok,true);assert.equal(calls.length,3);
 m.evict(meta.id);assert.ok(revoked.has(original));m.install([meta]);calls=[];cap=8*MiB;
 assert.equal((await m.load(meta.id)).ok,true);
@@ -83,3 +83,11 @@ assert.equal((await missing.preview(meta.id)).code,"THUMBNAIL_NOT_FOUND");assert
 missing.resetPreviewFailures();await missing.previewMany([meta.id]);assert.equal(missingCalls,2);
 await missing.preview(meta.id,{explicit:true});assert.equal(missingCalls,3);missing.clear();
 console.log("Missing derivative: no repeated request on rerender; refresh and explicit retry still work.");
+
+// A cancelled large original retains only verified received ranges in memory.
+const ctl=new AbortController();let offsets=[];
+const resumable=createConnectedMedia({run:fn=>fn(async(action,p,opts)=>{assert.equal(action,"media.readLarge");offsets.push(p.offset);if(p.offset===24*MiB&&opts?.signal){ctl.abort();return no("CANCELLED")}return ok({...meta,offset:p.offset,base64:b64(video.slice(p.offset,p.offset+p.length)),eof:p.offset+p.length===size})}),uuid:()=>"unused",retryDelay:async()=>{},makeURL:()=>"blob:resume",revokeURL:()=>{}});
+resumable.configure({maxFile:Number.MAX_SAFE_INTEGER,largeUploads:true,nativeOriginals:true,rangeReadLimit:24*MiB});resumable.install([meta]);
+assert.equal((await resumable.load(meta.id,undefined,()=>{},ctl.signal)).code,"CANCELLED");assert.equal(resumable.url(meta.id),null);
+assert.equal((await resumable.load(meta.id)).ok,true);assert.deepEqual(offsets,[0,24*MiB,24*MiB]);resumable.clear();
+console.log("Cancelled original resumes verified ranges; no partial playback or persistent cache.");

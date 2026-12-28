@@ -7,9 +7,10 @@ const b64=b=>btoa(String.fromCharCode(...b)).replace(/\+/g,"-").replace(/\//g,"_
 function validGoogleConfig(c){return !!c&&c.enabled===true&&endpoint(c.apiUrl)&&clientId(c.clientId)}
 function createGasTransport({apiUrl,fetcher=fetch,timeoutMs=45000}){
  if(!endpoint(apiUrl)||typeof fetcher!=="function"||!Number.isSafeInteger(timeoutMs)||timeoutMs<1||timeoutMs>120000)throw Error("INVALID_CONFIG");
- return async body=>{
+ return async (body,{signal}={})=>{
   let action;try{action=JSON.parse(body)?.action}catch{}const native=["media.upload","media.readNative","media.large.chunk","media.readLarge"].includes(action);
-  const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),native?120000:timeoutMs),max=(["media.readNative","media.readLarge"].includes(action)?34:16)*1024*1024;
+  const abort=new AbortController(),stop=()=>abort.abort(),timer=setTimeout(stop,native?120000:timeoutMs),max=(["media.readNative","media.readLarge"].includes(action)?34:16)*1024*1024;
+  if(signal?.aborted)stop();else signal?.addEventListener("abort",stop,{once:true});
   try{
    if(typeof body!=="string"||new TextEncoder().encode(body).length>(action==="media.upload"?34*1024*1024:action==="media.large.chunk"?3*1024*1024:524288))throw Error("PAYLOAD_TOO_LARGE");
    const r=await fetcher(apiUrl,{method:"POST",headers:{"Content-Type":"text/plain;charset=UTF-8"},credentials:"omit",cache:"no-store",referrerPolicy:"no-referrer",redirect:"follow",signal:abort.signal,body});
@@ -20,7 +21,7 @@ function createGasTransport({apiUrl,fetcher=fetch,timeoutMs=45000}){
    const reader=r.body.getReader(),decoder=new TextDecoder("utf-8",{fatal:true});let size=0,out="";
    try{for(;;){const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>max)throw Error("RESPONSE_LIMIT");out+=decoder.decode(value,{stream:true})}out+=decoder.decode();return out}
    finally{await reader.cancel().catch(()=>{});reader.releaseLock()}
-  }finally{clearTimeout(timer)}
+  }finally{clearTimeout(timer);signal?.removeEventListener("abort",stop)}
  };
 }
 // Same-tab reload continuity only. No token in localStorage, URLs or durable records.
