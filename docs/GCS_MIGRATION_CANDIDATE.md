@@ -33,3 +33,6 @@ Existing live read/staging/large upload routes, logical backup capture and isola
 
 ## Final switch candidate
 Added an explicitly gated owner-only atomic switch for the existing Firestore media references, with a receipt in the same transaction. The HTTP service must be frozen, there must be no active backup/recovery or recently uncommitted uploads, the GCS object generation and checksum metadata must match the verified receipts, and actual environment acceptance and separate cutover approval properties must be present. A lost commit response can recover using the receipt, and HTTP remains stopped. Original Drive files are retained. The code is not executed or enabled; the actual Cloud Storage bucket and device tests are still missing.
+
+## Retire separate Google Drive consent
+Removed the browser-side token reader, its consent dialog, account-reset action and obsolete tests from this candidate. Earlier versions remain in Git history. Retain the intentional server-side fallback for pre-migration Drive originals. GCS URL-only browser checks replace the retired full-download check. No new Drive OAuth scope is requested from either user.

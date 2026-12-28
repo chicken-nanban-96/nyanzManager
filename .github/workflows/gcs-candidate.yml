@@ -27,7 +27,6 @@ jobs:
       - run: node scripts/build-live-pages.mjs "$RUNNER_TEMP/gcs-pages-disabled"
       - run: node tests/native-firestore-checks.mjs
       - run: node tests/firestore-logical-archive-checks.mjs
-      - run: node tests/direct-drive-read-checks.mjs
       - run: node tests/run-synthetic.mjs
       - run: node tests/native-live-candidate-checks.mjs
       - run: node tests/native-large-media-integration-checks.mjs
