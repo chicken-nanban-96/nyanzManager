@@ -17,7 +17,7 @@ function createP02b(env){
    if(!s.window||s.window.start+60<=t)s.window={start:t,count:0};
    if(s.window.count>=12)return no("RATE_LIMIT");s.window.count++;
    const state=gen(s,"state"),nonce=gen(s,"nonce");s.challenges.push({stateHash:env.hash(state),nonce,codeChallenge:p.codeChallenge,expires:t+ttl});
-   return ok({state,nonce,expiresAt:t+ttl,clientId:config.clientId,redirectUri:config.redirectUri})});
+   return ok({state,nonce,expiresAt:t+ttl,clientId:config.clientId,redirectUri:config.redirectUri,...(env.driveGrants?{unifiedDriveLogin:true}:{})})});
  }
  function validate(c,challenge,t){return plain(c)&&["accounts.google.com","https://accounts.google.com"].includes(c.iss)&&c.aud===config.clientId&&(c.azp===undefined||c.azp===config.clientId)&&Number.isSafeInteger(c.exp)&&c.exp>t&&Number.isSafeInteger(c.iat)&&c.iat<=t+60&&c.iat>=t-600&&c.exp>c.iat&&c.nonce===challenge.nonce&&typeof c.sub==="string"&&/^[A-Za-z0-9_-]{1,255}$/.test(c.sub)&&c.email_verified===true&&typeof c.email==="string"&&c.email.length<=254}
  function finish(p){
@@ -27,7 +27,7 @@ function createP02b(env){
   // Only this server-controlled fixed HTTPS token exchange may supply claims.
   // Never accept a browser-supplied ID token. No tokeninfo or fallback.
   let c;try{c=env.exchange(p.code,p.verifier)}catch(e){const reason=e?.message;return no(["AUTH_TOKEN_CLIENT","AUTH_TOKEN_GRANT","AUTH_TOKEN_HTTP","AUTH_TOKEN_RESPONSE","AUTH_JWKS_HTTP","AUTH_JWKS_KEY","AUTH_SIGNATURE","AUTH_TOKEN_FORMAT","AUTH_TOKEN_DECODE"].includes(reason)?reason:"AUTH_TOKEN_UNKNOWN")}
-  return env.tx(s=>{const t=env.now();clean(s,t);if(reserved.expires<=t)return no("AUTH_CHALLENGE_EXPIRED");if(!validate(c,reserved,t))return no("AUTH_CLAIMS");
+  const result=env.tx(s=>{const t=env.now();clean(s,t);if(reserved.expires<=t)return no("AUTH_CHALLENGE_EXPIRED");if(!validate(c,reserved,t))return no("AUTH_CLAIMS");
    let u=s.members.find(m=>m.subject===c.sub);
    if(u&&u.state!=="active")return no("FORBIDDEN");
    if(!u){const email=c.email.toLowerCase();if(!/^[a-z0-9._+%-]+@gmail\.com$/.test(email))return no("FORBIDDEN");
@@ -48,6 +48,10 @@ function createP02b(env){
    const token=gen(s,"session");s.sessions.push({tokenHash:env.hash(token),userId:u.userId,last:t,expires:t+absolute});
    return ok({user:own(u),session:token,expiresAt:t+absolute,sessionPolicy:{version:"P02b-v0.3.1",ownActive:s.sessions.filter(x=>x.userId===u.userId).length,evicted:remove.size}});
   });
+  // Save only the grant from the same verified Google exchange and only after
+  // the authorized member session has actually been committed.
+  if(result.ok&&env.driveGrants)try{env.driveGrants.save(result.data.session,c.driveGrant,result.data.expiresAt)}catch{}
+  return result;
  }
  function authenticated(action,p,auth){
   if(!exact(p,[]))return no("VALIDATION_ERROR");if(!opaque(auth))return no("UNAUTHENTICATED");
@@ -56,7 +60,7 @@ function createP02b(env){
    if(action==="admin.members"&&u.role!=="admin")return no("FORBIDDEN");
    if(action==="session.logout"){s.sessions.splice(i,1);return ok({revoked:true})}
    if(t-ss.last>=touchInterval)ss.last=t;
-   if(action==="session.me")return ok({user:own(u),expiresAt:ss.expires});
+   if(action==="session.me"||action==="session.driveToken")return ok({user:own(u),expiresAt:ss.expires});
    if(action==="settings.get")return ok({userId:u.userId,theme:u.theme});
    if(action==="admin.members")return ok({members:s.members.map(x=>({...own(x),state:x.state}))});
    return ok({items:[{id:"synthetic-record",title:"架空の記録のみ"}]});
@@ -65,8 +69,13 @@ function createP02b(env){
  function dispatch(r){
   if(!plain(r)||r.apiVersion!==1||typeof r.action!=="string"||!plain(r.payload)||Object.keys(r).some(k=>!["apiVersion","action","payload","auth","requestId"].includes(k)))return no("VALIDATION_ERROR");
   if(r.action==="session.challenge"||r.action==="session.login"){if(r.auth!==undefined)return no("VALIDATION_ERROR");return r.action==="session.challenge"?start(r.payload):finish(r.payload)}
-  if(!["session.me","session.logout","settings.get","admin.members","record.list"].includes(r.action))return no("NOT_IMPLEMENTED");
-  return authenticated(r.action,r.payload,r.auth);
+  if(!["session.me","session.logout","settings.get","admin.members","record.list","session.driveToken"].includes(r.action))return no("NOT_IMPLEMENTED");
+  if(r.action==="session.driveToken"&&!env.driveGrants)return no("NOT_IMPLEMENTED");
+  const result=authenticated(r.action,r.payload,r.auth);
+  if(!result.ok)return result;
+  if(r.action==="session.logout"&&env.driveGrants)try{env.driveGrants.remove(r.auth)}catch{}
+  if(r.action==="session.driveToken"){try{return env.driveGrants.get(r.auth,result.data.expiresAt)}catch{return no("DIRECT_AUTH_UNAVAILABLE")}}
+  return result;
  }
  return {dispatch};
 }
@@ -2628,7 +2637,7 @@ const own=(x,k)=>Object.hasOwn(x,k);
 const ident=x=>typeof x==="string"&&/^[A-Za-z0-9_-]{1,100}$/.test(x);
 const clone=x=>JSON.parse(JSON.stringify(x));
 const no=code=>({ok:false,code});
-const authActions=["session.challenge","session.login","session.me","session.logout","admin.members"];
+const authActions=["session.challenge","session.login","session.me","session.logout","admin.members","session.driveToken"];
 const anonymous=["session.challenge","session.login"];
 const volatileMedia=["media.begin","media.chunk","media.finish","media.discard","media.upload"];
 const inlineActions=["session.login","record.create","record.update","settings.update","trash.delete","trash.restore","trash.purge","relation.link","relation.unlink","tags.set","tags.merge","tags.remove","settings.mark","folder.remove","template.remove","concern.append","concern.editEntry","benefit.use","plan.createRecord","appointment.createVisit","notification.settings.update","notification.settings.reset","notification.mark","notification.markAll","draft.save","draft.remove","draft.submit","note.duplicate","record.move","settings.moveFavorite","settings.rememberSearch","cat.appearance"];
@@ -3445,7 +3454,7 @@ function liveVerifyJwt_(jwt,keys,hash,decode){
  const expected="0001"+"ff".repeat(nBytes.length-3-der.length/2)+"00"+der;
  let diff=0;for(let i=0;i<expected.length;i++)diff|=expected.charCodeAt(i)^actual.charCodeAt(i);if(diff)throw Error("TOKEN_SIGNATURE");return true;
 }
-function liveVerifiedExchange_(d,config,code,verifier){
+function liveVerifiedExchange_(d,config,code,verifier,{driveGrant=false}={}){
  // Diagnostics use only fixed codes. Never print token, code, secret, email, or upstream error descriptions.
  let response;
  try{response=d.fetch("https://oauth2.googleapis.com/token",{method:"post",contentType:"application/x-www-form-urlencoded",payload:{code,code_verifier:verifier,client_id:config.clientId,client_secret:config.clientSecret,redirect_uri:config.redirectUri,grant_type:"authorization_code"},followRedirects:false,validateHttpsCertificates:true,muteHttpExceptions:true})}catch{throw Error("AUTH_TOKEN_HTTP")}
@@ -3453,13 +3462,48 @@ function liveVerifiedExchange_(d,config,code,verifier){
   let reason;try{reason=JSON.parse(response.getContentText()).error}catch{}
   throw Error(reason==="invalid_client"||reason==="unauthorized_client"?"AUTH_TOKEN_CLIENT":reason==="invalid_grant"?"AUTH_TOKEN_GRANT":"AUTH_TOKEN_HTTP")
  }
- let jwt;try{const raw=response.getContentText();if(typeof raw!=="string"||raw.length>32000)throw Error();jwt=JSON.parse(raw).id_token}catch{throw Error("AUTH_TOKEN_RESPONSE")}
+ let jwt,body;try{const raw=response.getContentText();if(typeof raw!=="string"||raw.length>32000)throw Error();body=JSON.parse(raw);jwt=body.id_token}catch{throw Error("AUTH_TOKEN_RESPONSE")}
  if(typeof jwt!=="string"||jwt.length>12000||!/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(jwt))throw Error("AUTH_TOKEN_FORMAT");
  let keys;try{const k=d.fetch("https://www.googleapis.com/oauth2/v3/certs",{method:"get",followRedirects:false,validateHttpsCertificates:true,muteHttpExceptions:true});if(k.getResponseCode()!==200)throw Error();const raw=k.getContentText();if(typeof raw!=="string"||raw.length>100000)throw Error();keys=JSON.parse(raw).keys}catch{throw Error("AUTH_JWKS_HTTP")}
  // Verify signature against the fixed Google JWKS; ignore noncritical additional header fields.
  try{liveVerifyJwt_(jwt,keys,d.hash,d.decode)}catch(e){throw Error(e?.message==="TOKEN_SIGNATURE"?"AUTH_SIGNATURE":e?.message==="TOKEN_KEY"?"AUTH_JWKS_KEY":e?.message==="TOKEN_FORMAT"?"AUTH_TOKEN_FORMAT":"AUTH_TOKEN_DECODE")}
  let claims;try{claims=JSON.parse(d.decode(jwt.split(".")[1]))}catch{throw Error("AUTH_TOKEN_DECODE")}
+ if(driveGrant){const grant=liveDriveTokenFields_(body,Math.floor(d.nowMs()/1000),true);if(grant)claims.driveGrant=grant}
  return claims;
+}
+// Only per-session user grants. Never use the owner's Apps Script OAuth token.
+// Refresh credentials stay on the server and expire from its private cache.
+function liveDriveTokenFields_(body,now,initial=false){
+ const scope="https://www.googleapis.com/auth/drive.readonly",valid=x=>typeof x==="string"&&x.length>0&&x.length<=4096&&!/[\x00-\x20\x7f]/.test(x);
+ if(!body||!valid(body.access_token)||String(body.token_type).toLowerCase()!=="bearer"||!Number.isSafeInteger(body.expires_in)||body.expires_in<30||body.expires_in>86400)return null;
+ const scopes=typeof body.scope==="string"?body.scope.split(/\s+/):[];
+ // Do not return a credential with unrelated or write-capable scopes.
+ const allowed=new Set([scope,"openid","email","https://www.googleapis.com/auth/userinfo.email"]);
+ if(initial&&!scopes.includes(scope)||scopes.length&&(!scopes.includes(scope)||scopes.some(s=>!allowed.has(s))))return null;
+ return {accessToken:body.access_token,until:now+body.expires_in,...(valid(body.refresh_token)?{refreshToken:body.refresh_token}:{})};
+}
+function liveSessionDriveGrants_(d,config,cacheFactory=()=>CacheService.getScriptCache()){
+ const key=session=>"nyanz-drive-session-v1-"+d.hash(session),now=()=>Math.floor(d.nowMs()/1000);
+ const no=code=>({ok:false,code}),ok=data=>({ok:true,code:"OK",data});
+ function store(session,grant,expiresAt){
+  const ttl=Math.min(21600,expiresAt-now());if(ttl<1||!grant)return;
+  cacheFactory().put(key(session),JSON.stringify({...grant,sessionExpires:expiresAt}),ttl);
+ }
+ function remove(session){cacheFactory().remove(key(session))}
+ function get(session,expiresAt){
+  const cache=cacheFactory(),raw=cache.get(key(session));let grant;try{grant=raw?JSON.parse(raw):null}catch{}
+  const t=now();
+  if(!grant||grant.sessionExpires!==expiresAt||expiresAt<=t){remove(session);return no("DIRECT_LOGIN_REQUIRED")}
+  if(typeof grant.accessToken==="string"&&grant.until>t+60)return ok({accessToken:grant.accessToken,expiresAt:Math.min(grant.until,expiresAt)});
+  if(typeof grant.refreshToken!=="string"){remove(session);return no("DIRECT_LOGIN_REQUIRED")}
+  let response;try{response=d.fetch("https://oauth2.googleapis.com/token",{method:"post",contentType:"application/x-www-form-urlencoded",payload:{client_id:config.clientId,client_secret:config.clientSecret,grant_type:"refresh_token",refresh_token:grant.refreshToken},followRedirects:false,validateHttpsCertificates:true,muteHttpExceptions:true})}catch{return no("DIRECT_AUTH_UNAVAILABLE")}
+  if(response.getResponseCode()!==200){let code;try{code=JSON.parse(response.getContentText()).error}catch{}if(code==="invalid_grant"){remove(session);return no("DIRECT_LOGIN_REQUIRED")}return no("DIRECT_AUTH_UNAVAILABLE")}
+  let body;try{const raw=response.getContentText();if(typeof raw!=="string"||raw.length>32000)throw Error();body=JSON.parse(raw)}catch{return no("DIRECT_AUTH_UNAVAILABLE")}
+  const next=liveDriveTokenFields_(body,t);if(!next){remove(session);return no("DIRECT_LOGIN_REQUIRED")}
+  store(session,{...next,refreshToken:next.refreshToken??grant.refreshToken},expiresAt);
+  return ok({accessToken:next.accessToken,expiresAt:Math.min(next.until,expiresAt)});
+ }
+ return {save:store,get,remove};
 }
 
 const createPortableArchive_=(()=>{
@@ -5533,7 +5577,7 @@ function nfPreviewStore_(store,port){
 }
 function nfServer_(d,{http=false}={}){
  const s=nfState_(d),p=d.properties;nfAssert_(nfRoute_(d),"NOT_READY");const config=p03gConfig_(p),store=nfStore_(d,s),raw=nfDrive_(d,{lazy:true}),port={...raw,...nfPreviewStore_(store,raw),withLock:fn=>raw.withLock(()=>{nfAssert_(nfRoute_(d)&&nfSame_(nfState_(d),s)&&p.get("P03L_INIT")==="COMPLETE"&&(!http||p03gHttpEnabled_(p)),"DISABLED");return fn()})};
- return createP03gServer_({mode:"LIVE_PRIVATE",authPolicy:"GOOGLE_BOUND",deferMedia:true,cacheAuth:true,deltaViews:true,...nfCapacity_(p),...(nfLargeEnabled_(p)?{largeMediaFactory:nfLargeFactory_(d,store,raw)}:{}),storageQuota:d.storageQuota,binaryTransfer:d.binaryTransfer,backupControl:(action,payload)=>{const r=nfBackup_(d,s).control(action,payload);if(r.ok&&action==="request")try{nfBackupContinuation_(d)}catch{}return r},stagePortFactory:port=>nyanzLiveStage_.createNativeStagePort({port,store}),journalFactory:cfg=>nyanzLiveJournal_.createNativeFirestoreJournal({...cfg,store,leanHead:true}),port,hash:d.hash,hashBytes:d.hashBytes,byteSize:d.byteSize,uuid:d.uuid,now:d.nowMs,authEnv:{config,sessionTouchInterval:60,retainVerifiedEmail:true,hash:d.sessionHash,equal:(a,b)=>{if(typeof a!=="string"||typeof b!=="string"||a.length!==b.length)return false;let n=0;for(let i=0;i<a.length;i++)n|=a.charCodeAt(i)^b.charCodeAt(i);return n===0},derive:x=>d.derive(x,config.seed),exchange:(code,verifier)=>liveVerifiedExchange_(d,config,code,verifier)}})
+ return createP03gServer_({mode:"LIVE_PRIVATE",authPolicy:"GOOGLE_BOUND",deferMedia:true,cacheAuth:true,deltaViews:true,...nfCapacity_(p),...(nfLargeEnabled_(p)?{largeMediaFactory:nfLargeFactory_(d,store,raw)}:{}),storageQuota:d.storageQuota,binaryTransfer:d.binaryTransfer,backupControl:(action,payload)=>{const r=nfBackup_(d,s).control(action,payload);if(r.ok&&action==="request")try{nfBackupContinuation_(d)}catch{}return r},stagePortFactory:port=>nyanzLiveStage_.createNativeStagePort({port,store}),journalFactory:cfg=>nyanzLiveJournal_.createNativeFirestoreJournal({...cfg,store,leanHead:true}),port,hash:d.hash,hashBytes:d.hashBytes,byteSize:d.byteSize,uuid:d.uuid,now:d.nowMs,authEnv:{config,sessionTouchInterval:60,retainVerifiedEmail:true,driveGrants:liveSessionDriveGrants_(d,config),hash:d.sessionHash,equal:(a,b)=>{if(typeof a!=="string"||typeof b!=="string"||a.length!==b.length)return false;let n=0;for(let i=0;i<a.length;i++)n|=a.charCodeAt(i)^b.charCodeAt(i);return n===0},derive:x=>d.derive(x,config.seed),exchange:(code,verifier)=>liveVerifiedExchange_(d,config,code,verifier,{driveGrant:true})}})
 }
 function nfBackupTick_(d){try{nfAssert_(nfRoute_(d)&&p03gHttpEnabled_(d.properties),"DISABLED");nfDailyMaintenance_(d);const due=nfBackupDue_(nfBackupState_(d.properties),d.nowMs());const r=due?nfBackup_(d,nfState_(d),{worker:true}).tick():{ok:true,code:"NOT_DUE"};nfLock_(d.lock,()=>nfBackupContinuation_(d));return r}catch(e){return nfError_(e)}}
 function nfOwner_(fn){let r;try{r=nfLock_(LockService.getUserLock(),()=>fn(p03gLiveDeps_()))}catch(e){r=nfError_(e)}console.log(JSON.stringify(r));return r}

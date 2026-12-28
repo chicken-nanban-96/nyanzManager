@@ -40,7 +40,7 @@ try{
  const previousConnect="connect-src https://script.google.com https://script.googleusercontent.com;";
  assert.ok(html.includes(previousConnect),"LIVE_CSP_CHANGED");
  html=html.replace(previousConnect,"connect-src https://script.google.com https://script.googleusercontent.com https://www.googleapis.com/upload/drive/v3/files https://upload.googleapis.com/upload/drive/v3/files;");
- html=html.replace(previousFrame,"frame-src blob: https://drive.google.com;");
+ const previousFrame="frame-src blob:;";assert.ok(html.includes(previousFrame),"LIVE_FRAME_CSP_CHANGED");html=html.replace(previousFrame,"frame-src blob: https://drive.google.com;");
  html=html.replace("https://upload.googleapis.com/upload/drive/v3/files;","https://upload.googleapis.com/upload/drive/v3/files https://www.googleapis.com/drive/v3/files;");
  // Remove inherited links so each browser has one unambiguous link per icon format.
  html=html.replace(/<link\b[^>]*\brel=["'](?:apple-touch-icon(?:-precomposed)?|(?:shortcut )?icon)["'][^>]*>/gi,"").replace("</head>",'<link rel="apple-touch-icon" sizes="192x192" href="./apple-touch-icon.png"><link rel="icon" type="image/png" sizes="192x192" href="./favicon.png"><link rel="shortcut icon" href="./favicon.ico"></head>');

@@ -17,7 +17,7 @@ function createP02b(env){
    if(!s.window||s.window.start+60<=t)s.window={start:t,count:0};
    if(s.window.count>=12)return no("RATE_LIMIT");s.window.count++;
    const state=gen(s,"state"),nonce=gen(s,"nonce");s.challenges.push({stateHash:env.hash(state),nonce,codeChallenge:p.codeChallenge,expires:t+ttl});
-   return ok({state,nonce,expiresAt:t+ttl,clientId:config.clientId,redirectUri:config.redirectUri})});
+   return ok({state,nonce,expiresAt:t+ttl,clientId:config.clientId,redirectUri:config.redirectUri,...(env.driveGrants?{unifiedDriveLogin:true}:{})})});
  }
  function validate(c,challenge,t){return plain(c)&&["accounts.google.com","https://accounts.google.com"].includes(c.iss)&&c.aud===config.clientId&&(c.azp===undefined||c.azp===config.clientId)&&Number.isSafeInteger(c.exp)&&c.exp>t&&Number.isSafeInteger(c.iat)&&c.iat<=t+60&&c.iat>=t-600&&c.exp>c.iat&&c.nonce===challenge.nonce&&typeof c.sub==="string"&&/^[A-Za-z0-9_-]{1,255}$/.test(c.sub)&&c.email_verified===true&&typeof c.email==="string"&&c.email.length<=254}
  function finish(p){
@@ -27,7 +27,7 @@ function createP02b(env){
   // Only this server-controlled fixed HTTPS token exchange may supply claims.
   // Never accept a browser-supplied ID token. No tokeninfo or fallback.
   let c;try{c=env.exchange(p.code,p.verifier)}catch{return no("UNAUTHENTICATED")}
-  return env.tx(s=>{const t=env.now();clean(s,t);if(reserved.expires<=t||!validate(c,reserved,t))return no("UNAUTHENTICATED");
+  const result=env.tx(s=>{const t=env.now();clean(s,t);if(reserved.expires<=t||!validate(c,reserved,t))return no("UNAUTHENTICATED");
    let u=s.members.find(m=>m.subject===c.sub);
    if(u&&u.state!=="active")return no("FORBIDDEN");
    if(!u){const email=c.email.toLowerCase();if(!/^[a-z0-9._+%-]+@gmail\.com$/.test(email))return no("FORBIDDEN");
@@ -48,6 +48,10 @@ function createP02b(env){
    const token=gen(s,"session");s.sessions.push({tokenHash:env.hash(token),userId:u.userId,last:t,expires:t+absolute});
    return ok({user:own(u),session:token,expiresAt:t+absolute,sessionPolicy:{version:"P02b-v0.3.1",ownActive:s.sessions.filter(x=>x.userId===u.userId).length,evicted:remove.size}});
   });
+  // Save only the grant from the same verified Google exchange and only after
+  // the authorized member session has actually been committed.
+  if(result.ok&&env.driveGrants)try{env.driveGrants.save(result.data.session,c.driveGrant,result.data.expiresAt)}catch{}
+  return result;
  }
  function authenticated(action,p,auth){
   if(!exact(p,[]))return no("VALIDATION_ERROR");if(!opaque(auth))return no("UNAUTHENTICATED");
@@ -56,7 +60,7 @@ function createP02b(env){
    if(action==="admin.members"&&u.role!=="admin")return no("FORBIDDEN");
    if(action==="session.logout"){s.sessions.splice(i,1);return ok({revoked:true})}
    if(t-ss.last>=touchInterval)ss.last=t;
-   if(action==="session.me")return ok({user:own(u),expiresAt:ss.expires});
+   if(action==="session.me"||action==="session.driveToken")return ok({user:own(u),expiresAt:ss.expires});
    if(action==="settings.get")return ok({userId:u.userId,theme:u.theme});
    if(action==="admin.members")return ok({members:s.members.map(x=>({...own(x),state:x.state}))});
    return ok({items:[{id:"synthetic-record",title:"架空の記録のみ"}]});
@@ -65,8 +69,13 @@ function createP02b(env){
  function dispatch(r){
   if(!plain(r)||r.apiVersion!==1||typeof r.action!=="string"||!plain(r.payload)||Object.keys(r).some(k=>!["apiVersion","action","payload","auth","requestId"].includes(k)))return no("VALIDATION_ERROR");
   if(r.action==="session.challenge"||r.action==="session.login"){if(r.auth!==undefined)return no("VALIDATION_ERROR");return r.action==="session.challenge"?start(r.payload):finish(r.payload)}
-  if(!["session.me","session.logout","settings.get","admin.members","record.list"].includes(r.action))return no("NOT_IMPLEMENTED");
-  return authenticated(r.action,r.payload,r.auth);
+  if(!["session.me","session.logout","settings.get","admin.members","record.list","session.driveToken"].includes(r.action))return no("NOT_IMPLEMENTED");
+  if(r.action==="session.driveToken"&&!env.driveGrants)return no("NOT_IMPLEMENTED");
+  const result=authenticated(r.action,r.payload,r.auth);
+  if(!result.ok)return result;
+  if(r.action==="session.logout"&&env.driveGrants)try{env.driveGrants.remove(r.auth)}catch{}
+  if(r.action==="session.driveToken"){try{return env.driveGrants.get(r.auth,result.data.expiresAt)}catch{return no("DIRECT_AUTH_UNAVAILABLE")}}
+  return result;
  }
  return {dispatch};
 }
@@ -2628,7 +2637,7 @@ const own=(x,k)=>Object.hasOwn(x,k);
 const ident=x=>typeof x==="string"&&/^[A-Za-z0-9_-]{1,100}$/.test(x);
 const clone=x=>JSON.parse(JSON.stringify(x));
 const no=code=>({ok:false,code});
-const authActions=["session.challenge","session.login","session.me","session.logout","admin.members"];
+const authActions=["session.challenge","session.login","session.me","session.logout","admin.members","session.driveToken"];
 const anonymous=["session.challenge","session.login"];
 const volatileMedia=["media.begin","media.chunk","media.finish","media.discard","media.upload"];
 const inlineActions=["session.login","record.create","record.update","settings.update","trash.delete","trash.restore","trash.purge","relation.link","relation.unlink","tags.set","tags.merge","tags.remove","settings.mark","folder.remove","template.remove","concern.append","concern.editEntry","benefit.use","plan.createRecord","appointment.createVisit","notification.settings.update","notification.settings.reset","notification.mark","notification.markAll","draft.save","draft.remove","draft.submit","note.duplicate","record.move","settings.moveFavorite","settings.rememberSearch","cat.appearance"];
