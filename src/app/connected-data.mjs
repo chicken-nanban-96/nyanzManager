@@ -134,7 +134,7 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
   const params={includeDrafts:true,...(wantPaged?{historyMode:"paged"}:{}),...(!forceFull&&deltaView&&projection&&model&&(projection.historyMode==="paged")===wantPaged?{knownGeneration:projection.generation}:{})};
   const z=await callBusy("view.load",params,{},e);
   if(e!==epoch)return no("CANCELLED");
-  if(z.ok)previewQuotaBlocked=false;
+  if(z.ok){previewQuotaBlocked=false;media.resetPreviewFailures()}
   if(!z.ok){if(expired(z)){disconnect();return z}status("stale",z.code);return z}
   if(z.data?.notModified===true){
    if(!deltaView||!projection||!model||z.data.actor!==projection.actor||z.data.generation!==projection.generation||(z.data.historyMode??"full")!==(projection.historyMode??"full")){status("stale","INVALID_VIEW");return no("INVALID_VIEW")}

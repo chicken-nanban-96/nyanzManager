@@ -50,14 +50,14 @@ async function resizeVideo(source,mime){
  }catch{return null}finally{try{v.pause();v.removeAttribute("src");v.load()}catch{}if(owned)URL.revokeObjectURL(url)}
 }
 function createConnectedMedia({run,previewRun=run,refreshLimits=null,sendDirect,retryDelay=ms=>new Promise(resolve=>setTimeout(resolve,ms)),makeThumbnail=resizeImage,makeVideoThumbnail=resizeVideo,uuid,makeURL=(b,mime)=>URL.createObjectURL(new Blob([b],{type:mime})),revokeURL=u=>URL.revokeObjectURL(u),cacheLimit=24*1024*1024}){
- const known=new Map(),cache=new Map(),urls=new Map(),published=new Set(),thumbnails=new Map(),thumbBytes=new Map(),thumbSynced=new Set(),thumbAttempted=new Set();let epoch=0,cachedBytes=0,max=legacyMax,sharedThumbs=true,nativeOriginals=false,largeUploads=false,directUploads=false,directView=false,batchPreview=false,rangeReadLimit=2*1024*1024,largeUrlId=null;
+ const known=new Map(),cache=new Map(),urls=new Map(),published=new Set(),thumbnails=new Map(),thumbBytes=new Map(),thumbSynced=new Set(),thumbAttempted=new Set(),missingPreviews=new Map();let epoch=0,cachedBytes=0,max=legacyMax,sharedThumbs=true,nativeOriginals=false,largeUploads=false,directUploads=false,directView=false,batchPreview=false,rangeReadLimit=2*1024*1024,largeUrlId=null;
  if(!Number.isSafeInteger(cacheLimit)||cacheLimit<legacyMax)throw Error("INVALID_CACHE_LIMIT");
  function configure(limits){const n=limits?.maxFile??legacyMax;const large=limits?.largeUploads===true;if(!Number.isSafeInteger(n)||n<1||(!large&&(n>hardMax||n>cacheLimit)))throw Error("INVALID_MEDIA_LIMIT");max=n;nativeOriginals=limits?.nativeOriginals===true;largeUploads=large;directUploads=large&&limits?.directUploads===true;directView=limits?.directView===true;batchPreview=limits?.batchPreview===true;rangeReadLimit=large&&[2,8,16,24].map(n=>n*1024*1024).includes(limits?.rangeReadLimit)?limits.rangeReadLimit:2*1024*1024;}
  function dropBytes(id){const b=cache.get(id);if(b)cachedBytes-=b.length;if(urls.has(id))revokeURL(urls.get(id));urls.delete(id);cache.delete(id);if(largeUrlId===id)largeUrlId=null}
  function touch(id){const b=cache.get(id);if(b){cache.delete(id);cache.set(id,b)}return b}
  function dropThumbnail(id){if(thumbnails.has(id))revokeURL(thumbnails.get(id));thumbnails.delete(id);thumbBytes.delete(id);thumbSynced.delete(id);thumbAttempted.delete(id)}
- function clear(){epoch++;for(const id of thumbnails.keys())dropThumbnail(id);for(const u of urls.values())revokeURL(u);known.clear();cache.clear();urls.clear();published.clear();cachedBytes=0;largeUrlId=null;thumbAttempted.clear();sharedThumbs=true}
- function evict(id){dropThumbnail(id);dropBytes(id);known.delete(id);published.delete(id)}
+ function clear(){epoch++;missingPreviews.clear();for(const id of thumbnails.keys())dropThumbnail(id);for(const u of urls.values())revokeURL(u);known.clear();cache.clear();urls.clear();published.clear();cachedBytes=0;largeUrlId=null;thumbAttempted.clear();sharedThumbs=true}
+ function evict(id){missingPreviews.delete(id);dropThumbnail(id);dropBytes(id);known.delete(id);published.delete(id)}
  function install(rows){for(const m of rows){known.set(m.id,m);published.add(m.id)}}
  function reconcile(rows){const visible=new Set(rows.map(m=>m.id));for(const id of published)if(!visible.has(id))evict(id);install(rows)}
  function get(id){const m=known.get(id);return m?{...m}:null}
@@ -179,27 +179,29 @@ function createConnectedMedia({run,previewRun=run,refreshLimits=null,sendDirect,
   if(b&&b.length===out.length&&b.every((v,i)=>v===out[i])){thumbSynced.add(id);return {ok:true,data:{url:thumbnailUrl(id)}}}
   return storeThumb(id,out,true,p.mime);
  }
- async function preview(id,{explicit=false}={}){
+ function resetPreviewFailures(){missingPreviews.clear()}
+ async function preview(id,{explicit=false,skipRemote=false}={}){
   const e=epoch,m=known.get(id);if(!m||(!m.mime.startsWith("image/")&&m.mime!=="application/pdf"&&!m.mime.startsWith("video/")))return no("MEDIA_TYPE");
   const isImage=m.mime.startsWith("image/"),isVideo=m.mime.startsWith("video/"),runner=explicit?run:previewRun;
+  if(explicit)missingPreviews.delete(id);else if(missingPreviews.has(id)&&!url(id)&&!thumbnailUrl(id))return no(missingPreviews.get(id));
   if(smallImage(m)){const cached=thumbnailUrl(id);if(cached)return {ok:true,data:{url:cached}};const z=await load(id,runner);if(z.ok&&thumbnailUrl(id))return {ok:true,data:{url:thumbnailUrl(id)}};if(!z.ok&&!["BUSY","CANCELLED","UNAUTHENTICATED","SESSION_EXPIRED","FORBIDDEN","NOT_FOUND","FIRESTORE_QUOTA"].includes(z.code)){const fallback=await sharedPreview(id,false,runner);if(fallback.ok)return fallback}return z.ok?no("THUMBNAIL_UNAVAILABLE"):z}
   let prior=thumbnailUrl(id);
   // Prefer bytes already in memory. Never fetch the original again just to
   // create its thumbnail, and don't block the foreground to sync a preview.
   if(!prior&&isImage&&cache.has(id)){const z=await makeLocalThumb(id,cache.get(id),m.mime,e);if(z.ok)prior=z.data.url}
   if(!prior&&isVideo&&url(id)){const z=await makeLocalThumb(id,url(id),m.mime,e);if(z.ok)prior=z.data.url}
-  if(!prior&&!thumbAttempted.has(id)&&sharedThumbs&&published.has(id)){
+  if(!prior&&!skipRemote&&!thumbAttempted.has(id)&&sharedThumbs&&published.has(id)){
    const remote=await sharedPreview(id,false,runner);
    if(remote.ok)return remote;if(e!==epoch)return no("CANCELLED");
    if(["BUSY","CANCELLED","UNAUTHENTICATED","SESSION_EXPIRED","FORBIDDEN","NOT_FOUND","FIRESTORE_QUOTA"].includes(remote.code))return remote;
   }
   if(!prior){
-   if(!isImage)return no("THUMBNAIL_NOT_FOUND");
+   if(!isImage){if(!url(id))missingPreviews.set(id,"THUMBNAIL_NOT_FOUND");return no("THUMBNAIL_NOT_FOUND")}
    if(url(id)&&(!cache.has(id)||!published.has(id)))return {ok:true,data:{url:url(id)}};
    if(!cache.has(id)){
     // Auto-repair ordinary missing image thumbnails only. Huge originals
     // remain explicitly opened, and video/PDF are never fetched here.
-    if(!explicit&&m.size>cacheLimit)return no("ORIGINAL_REQUIRED");
+    if(!explicit&&m.size>cacheLimit){missingPreviews.set(id,"ORIGINAL_REQUIRED");return no("ORIGINAL_REQUIRED")}
     const z=await load(id,runner);if(!z.ok)return z;
    }
    const b=cache.get(id);if(!b||e!==epoch)return url(id)&&e===epoch?{ok:true,data:{url:url(id)}}:no("CANCELLED");
@@ -214,11 +216,12 @@ function createConnectedMedia({run,previewRun=run,refreshLimits=null,sendDirect,
   if(e!==epoch||!known.has(id))return no("CANCELLED");return {ok:true,data:{url:thumbnailUrl(id)||prior}};
  }
  async function previewMany(ids){
-  const out=new Map(),e=epoch,remote=[],local=[];
+  const out=new Map(),e=epoch,remote=[],local=[],skipRemote=new Set();
   for(const id of [...new Set(ids)]){
    const m=known.get(id);if(!m){out.set(id,no("NOT_FOUND"));continue}
    const cached=thumbnailUrl(id);
    if(cached&&!thumbnailNeedsSync(id)){out.set(id,{ok:true,data:{url:cached}});continue}
+   if(missingPreviews.has(id)&&!url(id)&&!cached){out.set(id,no(missingPreviews.get(id)));continue}
    if(!batchPreview||!published.has(id)||cached||thumbAttempted.has(id))local.push(id);else remote.push(id);
   }
   for(let i=0;i<remote.length;i+=4){
@@ -229,13 +232,13 @@ function createConnectedMedia({run,previewRun=run,refreshLimits=null,sendDirect,
    if(!Array.isArray(items)||items.length!==keys.length||items.some((v,j)=>v?.id!==keys[j])){batchPreview=false;local.push(...keys);continue}
    for(const item of items){
     const id=item.id,m=known.get(id);if(!m){out.set(id,no("CANCELLED"));continue}
-    if(!item.ok){if(!["BUSY","CANCELLED","UNAUTHENTICATED","SESSION_EXPIRED","FORBIDDEN","NOT_FOUND","FIRESTORE_QUOTA"].includes(item.code)&&m.mime.startsWith("image/")&&m.size<=cacheLimit){local.push(id)}else out.set(id,item);continue}
+    if(!item.ok){if(!["BUSY","CANCELLED","UNAUTHENTICATED","SESSION_EXPIRED","FORBIDDEN","NOT_FOUND","FIRESTORE_QUOTA"].includes(item.code)&&m.mime.startsWith("image/")&&m.size<=cacheLimit){if(item.code==="THUMBNAIL_NOT_FOUND"&&!smallImage(m))skipRemote.add(id);local.push(id)}else{if(item.code==="THUMBNAIL_NOT_FOUND"&&!url(id))missingPreviews.set(id,item.code);out.set(id,item)}continue}
     if(item.original!==smallImage(m)){local.push(id);continue}
     if(item.original){const r=await acceptNative(id,item,e);if(r.ok&&thumbnailUrl(id))out.set(id,{ok:true,data:{url:thumbnailUrl(id)}});else if(m.mime.startsWith("image/")&&m.size<=cacheLimit)local.push(id);else out.set(id,r.ok?no("THUMBNAIL_UNAVAILABLE"):r)}
     else{const r=await acceptThumb(id,item,e);if(!r.ok&&m.mime.startsWith("image/")&&m.size<=cacheLimit)local.push(id);else out.set(id,r)}
    }
   }
-  for(const id of local){if(e!==epoch){out.set(id,no("CANCELLED"));continue}out.set(id,await preview(id))}
+  for(const id of local){if(e!==epoch){out.set(id,no("CANCELLED"));continue}out.set(id,await preview(id,{skipRemote:skipRemote.has(id)}))}
   return out;
  }
  function canOpenDrive(id){return directView&&published.has(id)}
@@ -244,6 +247,6 @@ function createConnectedMedia({run,previewRun=run,refreshLimits=null,sendDirect,
   return run(async call=>{const r=await call("media.openDrive",{id});if(!r.ok)return r;if(e!==epoch||!known.has(id))return no("CANCELLED");const v=r.data;if(!v||v.id!==id||v.mime!==m.mime||typeof v.driveId!=="string"||!/^[A-Za-z0-9_-]{1,200}$/.test(v.driveId))return no("INVALID_RESPONSE");const base="https://drive.google.com/file/d/"+v.driveId;return {ok:true,code:"OK",data:{view:base+"/view",preview:base+"/preview"}}})
  }
  async function info(id){return run(async call=>{const r=await call("media.info",{id});if(r.ok)install([r.data]);return r})}
- return {add,load,info,canOpenDrive,openDrive,install,reconcile,get,url,bytes,clear,evict,configure,preview,previewMany,thumbnailUrl,thumbnailNeedsSync};
+ return {add,load,info,canOpenDrive,openDrive,install,reconcile,get,url,bytes,clear,evict,configure,preview,previewMany,thumbnailUrl,thumbnailNeedsSync,resetPreviewFailures};
 }
 export {createConnectedMedia};
