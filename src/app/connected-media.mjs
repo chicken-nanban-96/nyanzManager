@@ -123,8 +123,8 @@ function createConnectedMedia({run,previewRun=run,refreshLimits=null,sendDirect,
    const k=known.get(id);if(k&&url(id)){progress({n:k.size,total:k.size});return {ok:true,code:"OK",data:{...k}}}
    // Explicit originals use a browser-owned Drive access token. Background
    // preview work never opens the direct read route or a consent dialog.
-   if(!legacy&&runner===run&&k&&directReader&&(directReader.sessionManaged||directReader.authorized())&&canOpenDrive(id)){
-    if(directReader.sessionManaged&&!directReader.authorized()){const grant=await directReader.authorizeSession(signal);if(cancelled())return no("CANCELLED");if(!grant.ok)return grant;}
+   if(!legacy&&runner===run&&k&&directReader&&canOpenDrive(id)){
+    if(!directReader.authorized()){const grant=await directReader.authorizeSession(signal);if(cancelled())return no("CANCELLED");if(!grant.ok)return grant;}
     const link=await call("media.openDrive",{id},{signal});if(cancelled())return no("CANCELLED");if(!link.ok)return link;
     const v=link.data;if(v?.id!==id||v.mime!==k.mime||typeof v.driveId!=="string"||!/^[A-Za-z0-9_-]{1,200}$/.test(v.driveId))return no("INVALID_RESPONSE");
     // Production view/delta deliberately omits the SHA-256. Fetch the
@@ -271,15 +271,11 @@ function createConnectedMedia({run,previewRun=run,refreshLimits=null,sendDirect,
  }
  function canOpenDrive(id){return directView&&published.has(id)}
  function directAvailable(id){return !!directReader&&canOpenDrive(id)}
- function directAuthorized(){return directReader?.authorized()===true}
- function directSessionManaged(){return directReader?.sessionManaged===true}
- function authorizeDirect(){return directReader?directReader.authorize():Promise.resolve(no("NOT_IMPLEMENTED"))}
- function resetDirect(){directReader?.resetAuthorization()}
  async function openDrive(id){
   const e=epoch,m=known.get(id);if(!m||!canOpenDrive(id))return no("NOT_IMPLEMENTED");
   return run(async call=>{const r=await call("media.openDrive",{id});if(!r.ok)return r;if(e!==epoch||!known.has(id))return no("CANCELLED");const v=r.data;if(!v||v.id!==id||v.mime!==m.mime||typeof v.driveId!=="string"||!/^[A-Za-z0-9_-]{1,200}$/.test(v.driveId))return no("INVALID_RESPONSE");const base="https://drive.google.com/file/d/"+v.driveId;return {ok:true,code:"OK",data:{view:base+"/view",preview:base+"/preview"}}})
  }
  async function info(id){return run(async call=>{const r=await call("media.info",{id});if(r.ok)install([r.data]);return r})}
- return {add,load,info,canOpenDrive,openDrive,directAvailable,directAuthorized,directSessionManaged,authorizeDirect,resetDirect,install,reconcile,get,url,bytes,clear,evict,configure,preview,previewMany,thumbnailUrl,thumbnailNeedsSync,resetPreviewFailures};
+ return {add,load,info,canOpenDrive,openDrive,directAvailable,install,reconcile,get,url,bytes,clear,evict,configure,preview,previewMany,thumbnailUrl,thumbnailNeedsSync,resetPreviewFailures};
 }
 export {createConnectedMedia};

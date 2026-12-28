@@ -51,3 +51,6 @@ await test("ログアウト画面は認可結果を区別しナビを隠す",()=
  render(false);assert.match(view.children[0].children[2].textContent,/失効は未確認/);
 });
 console.table(rows);if(rows.some(x=>!x.ok))process.exitCode=1;
+
+await test("Unified challenge requests Drive only in the ordinary login flow",async()=>{const x=setup();x.challengePatch({unifiedDriveLogin:true});const r=await x.flow.begin();assert.equal(r.ok,true);const q=new URL(r.url).searchParams;assert.equal(q.get("scope"),"openid email https://www.googleapis.com/auth/drive.readonly");assert.equal(q.get("access_type"),"offline");assert.equal(q.get("prompt"),"select_account consent");assert.equal((await x.flow.complete(x.callback())).ok,true);assert.equal(x.requests.length,2);assert.equal(x.entries.size,0)});
+if(rows.some(r=>!r.ok)){console.error(rows.filter(r=>!r.ok));process.exitCode=1}

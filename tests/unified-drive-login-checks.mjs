@@ -1,0 +1,23 @@
+import assert from "node:assert/strict";
+import {createHash,randomBytes} from "node:crypto";
+import {readFileSync} from "node:fs";
+import {createP02b} from "../src/p02b/core.mjs";
+import {createDirectDriveReader} from "../src/app/direct-drive-read.mjs";
+const SCOPE="https://www.googleapis.com/auth/drive.readonly",hash=x=>createHash("sha256").update(x).digest("hex"),h=x=>createHash("sha256").update(x).digest("base64url"),rand=()=>randomBytes(32).toString("base64url");
+const src=readFileSync(new URL("../gas/live/VerifyToken.gs",import.meta.url),"utf8"),{fields,grants}=new Function(src+"\nreturn {fields:liveDriveTokenFields_,grants:liveSessionDriveGrants_}")();
+let t=1700000000,fetches=0,cacheRows=new Map();const cache={put:(k,v,ttl)=>{assert.ok(ttl<=21600);cacheRows.set(k,{v,until:t+ttl})},get:k=>{const x=cacheRows.get(k);return x&&x.until>t?x.v:null},remove:k=>cacheRows.delete(k)};
+const config={clientId:"123-fixture.apps.googleusercontent.com",clientSecret:"fixture-secret",redirectUri:"https://example.invalid/callback/"};
+const d={hash,nowMs:()=>t*1000,fetch:(url,o)=>{fetches++;assert.equal(url,"https://oauth2.googleapis.com/token");assert.equal(o.payload.grant_type,"refresh_token");assert.match(o.payload.refresh_token,/^refresh-/);const suffix=o.payload.refresh_token.slice(8);return {getResponseCode:()=>200,getContentText:()=>JSON.stringify({access_token:"renewed-"+suffix,token_type:"Bearer",expires_in:3600,scope:SCOPE})}}};
+assert.equal(fields({access_token:"a",token_type:"Bearer",expires_in:3600,scope:"openid email"},t,true),null);
+assert.equal(fields({access_token:"a",token_type:"Bearer",expires_in:3600,scope:SCOPE+" https://www.googleapis.com/auth/drive"},t,true),null);
+const store=grants(d,config,()=>cache);
+const state={seq:0,challenges:[],sessions:[],members:[{userId:"fixture-admin",role:"admin",state:"active",subject:"admin-sub",displayName:"A"},{userId:"fixture-member",role:"member",state:"active",subject:"member-sub",displayName:"B"}]};let claims=null;
+const api=createP02b({config,now:()=>t,uuid:rand,derive:h,hash:h,equal:(a,b)=>a===b,exchange:()=>claims,tx:fn=>fn(state),driveGrants:store});
+const call=(action,payload={},auth)=>api.dispatch({apiVersion:1,action,payload,...(auth?{auth}:{})});
+function login(who){const verifier=rand(),c=call("session.challenge",{codeChallenge:h(verifier)});assert.equal(c.data.unifiedDriveLogin,true);claims={iss:"https://accounts.google.com",aud:config.clientId,exp:t+3600,iat:t,nonce:c.data.nonce,sub:who+"-sub",email_verified:true,email:who+"@gmail.com",driveGrant:fields({access_token:"access-"+who,refresh_token:"refresh-"+who,token_type:"Bearer",expires_in:120,scope:SCOPE+" openid email"},t,true)};return call("session.login",{state:c.data.state,code:"fixture",verifier})}
+const a=login("admin"),b=login("member");assert.ok(a.ok&&b.ok);assert.equal(cacheRows.size,2);assert.equal(login("outsider").code,"FORBIDDEN");assert.equal(cacheRows.size,2);assert.ok(!JSON.stringify(a).includes("access-admin"));assert.ok(!JSON.stringify(state).includes("refresh-"));
+const s=a.data.session,m=b.data.session;assert.equal(call("session.driveToken",{},rand()).code,"SESSION_EXPIRED");assert.equal(call("session.driveToken",{userId:"fixture-admin"},m).code,"VALIDATION_ERROR");assert.equal(call("session.driveToken",{},s).data.accessToken,"access-admin");assert.equal(call("session.driveToken",{},m).data.accessToken,"access-member");assert.ok(!JSON.stringify(call("session.driveToken",{},m)).includes("refresh-"));
+t+=121;const renewed=call("session.driveToken",{},m);assert.equal(renewed.data.accessToken,"renewed-member");assert.equal(fetches,1);assert.equal(call("session.driveToken",{},m).data.accessToken,"renewed-member");assert.equal(fetches,1);
+let calls=0;const reader=createDirectDriveReader({now:()=>t*1000,sessionGrant:async()=>{calls++;return call("session.driveToken",{},m)}});assert.ok((await reader.authorizeSession()).ok);assert.ok((await reader.authorizeSession()).ok);assert.equal(calls,1);reader.clear();assert.ok((await reader.authorizeSession()).ok);assert.equal(calls,2);assert.equal(fetches,1);
+assert.ok(call("session.logout",{},m).ok);reader.clear();assert.equal((await reader.authorizeSession()).code,"SESSION_EXPIRED");assert.equal(cacheRows.size,1);assert.equal(call("session.driveToken",{},s).data.accessToken,"renewed-admin");cacheRows.clear();assert.equal(call("session.driveToken",{},s).code,"DIRECT_LOGIN_REQUIRED");assert.ok(call("session.me",{},s).ok);
+console.log("Single login: verified member grant isolation, no persistent/auth-state token, refresh, reload, logout and cache eviction passed.");

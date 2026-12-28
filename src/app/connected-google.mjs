@@ -30,8 +30,8 @@ if(!allowed||!cleaned||!validGoogleConfig(config)){
  let continuityStorage=null;try{continuityStorage=localStorage}catch{}
  const flow=createGoogleFlow({config,client,storage:sessionStorage,continuityStorage});
  const tab=createTabSession({config,storage:sessionStorage});
- const directReader=document.body.dataset.liveUi==="true"?createDirectDriveReader({clientId:config.clientId,sessionGrant:signal=>client.call("session.driveToken",{},{signal})}):null;
- if(directReader){const hint=document.createElement("p");hint.className="muted login-version";hint.textContent="Googleログイン時に添付の高速表示に必要なDrive読み取りを許可できます。編集・削除権限は求めません。";login.after(hint)}
+ const directReader=document.body.dataset.liveUi==="true"?createDirectDriveReader({sessionGrant:signal=>client.call("session.driveToken",{},{signal})}):null;
+ if(directReader){const hint=document.createElement("p");hint.className="muted login-version";hint.textContent="Googleログイン時に、添付の高速表示に必要なDrive全体の読み取りを許可できます。編集・削除権限は求めません。";login.after(hint)}
  const clear=()=>{tab.clear();directReader?.clear();model?.disconnect();model=null;token=null;logout.hidden=true};
  async function run(fn){if(busy)return;busy=true;document.body.dataset.authBusy="true";login.disabled=true;logout.disabled=true;try{await fn()}catch{token=null;msg("通信を確認できませんでした。保存済みの認証があれば更新で再接続できます。")}finally{busy=false;delete document.body.dataset.authBusy;login.disabled=!!model;logout.disabled=false}}
  async function connect(initialView=null){

@@ -2,45 +2,19 @@
 // No server/owner credential or durable token/original storage.
 import {createIncrementalSHA256} from "./incremental-sha256.mjs";
 const SCOPE="https://www.googleapis.com/auth/drive.readonly",no=code=>({ok:false,code}),ok=data=>({ok:true,code:"OK",data});
-function createDirectDriveReader({clientId,fetcher=globalThis.fetch?.bind(globalThis),sdk=()=>globalThis.google?.accounts?.oauth2,document=globalThis.document,now=()=>Date.now(),authTimeout=120000,sessionGrant=null}={}){
- let credential=null,epoch=0,partial=null,loading=false,loadingFailed=false,authorizing=false,forceSelect=false;
+function createDirectDriveReader({fetcher=globalThis.fetch?.bind(globalThis),now=()=>Date.now(),sessionGrant}={}){
+ if(typeof sessionGrant!=="function")throw Error("INVALID_CONFIG");
+ let credential=null,epoch=0,partial=null;
  const validId=x=>typeof x==="string"&&/^[A-Za-z0-9_-]{1,200}$/.test(x),digest=x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
  const authorized=()=>!!credential&&credential.until>now()+15000;
- function prepare(){
-  if(sessionGrant)return;
-  if(sdk()?.initTokenClient||loading||!document?.head)return;
-  loading=true;loadingFailed=false;const s=document.createElement("script");s.src="https://accounts.google.com/gsi/client";s.async=true;s.referrerPolicy="strict-origin-when-cross-origin";
-  s.onload=()=>{loading=false;loadingFailed=!sdk()?.initTokenClient};s.onerror=()=>{loading=false;loadingFailed=true;s.remove()};document.head.append(s);
- }
- function authorize(){
-  if(authorized())return Promise.resolve(ok(null));
-  const api=sdk();if(!api?.initTokenClient){prepare();return Promise.resolve(no(loadingFailed?"DIRECT_AUTH_LOAD_FAILED":"DIRECT_AUTH_LOADING"))}
-  if(authorizing)return Promise.resolve(no("BUSY"));
-  const e=epoch;authorizing=true;
-  return new Promise(resolve=>{
-   let done=false,timer;
-   const finish=r=>{if(done)return;done=true;clearTimeout(timer);if(e===epoch)authorizing=false;resolve(e===epoch?r:no("CANCELLED"))};
-   timer=setTimeout(()=>finish(no("DIRECT_AUTH_TIMEOUT")),authTimeout);
-   try{
-    const client=api.initTokenClient({client_id:clientId,scope:SCOPE,include_granted_scopes:false,callback:r=>{
-     if(done||e!==epoch)return finish(no("CANCELLED"));
-     const seconds=Number(r?.expires_in);
-     if(r?.error||typeof r?.access_token!=="string"||!r.access_token||!String(r.scope||"").split(/\s+/).includes(SCOPE)||!Number.isFinite(seconds)||seconds<30)return finish(no("DIRECT_AUTH_DENIED"));
-     credential={token:r.access_token,until:now()+seconds*1000};finish(ok(null))
-    },error_callback:()=>finish(no("DIRECT_AUTH_DENIED"))});
-    client.requestAccessToken({prompt:forceSelect?"select_account":""});forceSelect=false;
-   }catch{finish(no("DIRECT_AUTH_FAILED"))}
-  })
- }
  async function authorizeSession(signal){
-  if(authorized())return ok(null);if(!sessionGrant)return no("DIRECT_AUTH_REQUIRED");const e=epoch;
+  if(authorized())return ok(null);const e=epoch;
   let r;try{r=await sessionGrant(signal)}catch{return no("DIRECT_AUTH_UNAVAILABLE")}
   if(e!==epoch||signal?.aborted)return no("CANCELLED");if(!r?.ok)return r?.code==="NOT_IMPLEMENTED"?no("DIRECT_LOGIN_REQUIRED"):r??no("DIRECT_AUTH_UNAVAILABLE");
   const v=r.data;if(typeof v?.accessToken!=="string"||!v.accessToken||v.accessToken.length>4096||!Number.isSafeInteger(v.expiresAt)||v.expiresAt*1000<=now()+15000)return no("DIRECT_AUTH_UNAVAILABLE");
   credential={token:v.accessToken,until:v.expiresAt*1000};return ok(null);
  }
- function clear(){epoch++;credential=null;partial=null;authorizing=false;forceSelect=false}
- function resetAuthorization(){clear();forceSelect=true}
+ function clear(){epoch++;credential=null;partial=null}
  function forget(id){if(partial?.mediaId===id)partial=null}
  async function read(driveId,meta,{signal,progress=()=>{}}={}){
   if(!validId(driveId)||!Number.isSafeInteger(meta?.size)||meta.size<1||!digest(meta.sha256)||typeof meta.mime!=="string")return no("INVALID_MEDIA");
@@ -70,6 +44,6 @@ function createDirectDriveReader({clientId,fetcher=globalThis.fetch?.bind(global
   }catch(err){if(err?.message!=="INTEGRITY_ERROR")checkpoint();return no(cancelled()?"CANCELLED":err?.message==="INTEGRITY_ERROR"?"INTEGRITY_ERROR":"DIRECT_NETWORK")}
   finally{if(reader){if(!finished)try{await reader.cancel()}catch{}try{reader.releaseLock()}catch{}}}
  }
- return {prepare,authorize,authorizeSession,sessionManaged:!!sessionGrant,authorized,read,clear,resetAuthorization,forget};
+ return {authorizeSession,authorized,read,clear,forget};
 }
 export {createDirectDriveReader,SCOPE};

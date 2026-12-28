@@ -28,6 +28,7 @@ jobs:
       - run: node tests/connected-large-media-checks.mjs
       - run: node tests/media-recovery-checks.mjs
       - run: node tests/direct-drive-read-checks.mjs
+      - run: node tests/unified-drive-login-checks.mjs
       - run: node tests/quota-daily-checks.mjs
       - run: node tests/provider-large-archive-checks.mjs
       - run: node tests/firestore-logical-archive-checks.mjs
