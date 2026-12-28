@@ -550,7 +550,7 @@ function attachmentActivity(input,total){
  }
  function finish(failures){clear();delete status.dataset.pending;if(!failures.length){status.remove();return}status.dataset.failed="true";message.textContent=failures.length+" 件の添付を追加できませんでした（"+failures.join("、")+"）。元の記録・添付は保持しています。"}
  image.addEventListener("error",clear);
- function progress(p){if(!p||!Number.isFinite(p.n)||!Number.isFinite(p.total)||p.total<=0)return;message.textContent=(p.phase==="hash"?"原本確認中 ":"送信中 ")+currentIndex+" / "+total+" 件・"+Math.min(100,Math.floor(p.n/p.total*100))+"%"}
+ function progress(p){if(!p||!Number.isFinite(p.n)||!Number.isFinite(p.total)||p.total<=0)return;message.textContent=(p.phase==="verify"?"保存結果確認中 ":p.phase==="hash"?"原本確認中 ":"送信中 ")+currentIndex+" / "+total+" 件・"+Math.min(100,Math.floor(p.n/p.total*100))+"%"}
  return {show,progress,finish}
 }
 function mediaBusy(active){document.body.dataset.mediaBusy=String(active);const form=$("edit-form");if(form)for(const b of form.querySelectorAll('button[type="submit"]'))b.disabled=active}

@@ -11,7 +11,7 @@ let uploads=0;
 const gcs={completed:s=>objects.get(s.key)?.o??null,start:s=>{const u="session-"+ ++uploads;sessions.set(u,{s,b:new Uint8Array(s.size),offset:0});return u},status:(s,u)=>objects.has(s.key)?{complete:true,offset:s.size,object:objects.get(s.key).o}:{complete:false,offset:sessions.get(u).offset},chunk:(s,u,o,b)=>{const x=sessions.get(u);assert.equal(x.offset,o);x.b.set(b,o);x.offset+=b.length;return x.offset===s.size?{complete:true,offset:x.offset,object:object(s,x.b)}:{complete:false,offset:x.offset}},range:(s,o,at,n)=>{assert.equal(o.generation,"1");return objects.get(s.key).b.slice(at,at+n)},signedGet:()=>({url:"fixture",expiresAt:1})};
 const drive={verifyOriginal:()=>{legacy++;return true},getOriginalRange:()=>bytes.slice(0,1),openOriginal:()=>({ok:true,data:{driveId:"old"}})},detectMedia=()=>({mime:m.mime,ext:m.ext});
 const port=createVerifiedGcsPort({gcs,drive,getReceipt:k=>receipts.get(k),saveReceipt:(k,v)=>receipts.set(k,copy(v)),reserve,hash,hashBytes:hash,detectMedia});
-const upload=createGcsUploadController({store,gcs,port,hash,reserve,committed:()=>false,adopt:x=>adopted.push(x),detectMedia});
+const upload=createGcsUploadController({store,gcs,port,hash,reserve,committed:()=>false,adopt:x=>adopted.push(x),detectMedia,decode:s=>new Uint8Array(Buffer.from(s,"base64"))});
 const p={uploadId:"upload",name:m.name,mime:m.mime,size:m.size,sha256,direct:true};
 const a=upload.handle("fixture-admin","media.large.begin",p);assert.ok(a.ok);assert.equal(upload.handle("fixture-member","media.large.status",{uploadId:"upload"}).code,"NOT_FOUND");assert.equal(upload.handle("fixture-admin","media.large.begin",{...p,name:"wrong"}).code,"OPERATION_MISMATCH");assert.equal(upload.handle("fixture-admin","media.large.begin",p).data.sessionUrl,a.data.sessionUrl);assert.equal(reserved.store,m.size);
 const state=store.get("gcs-upload-fixture-admin-upload").value;object(state.spec,bytes);
@@ -25,3 +25,11 @@ const b=createGcsBackupCopy({gcs,drive:target,readState:k=>states.get(k),writeSt
 const r=port.receipt(raw,m),arg={source:r.spec,object:r.object,targetRoot:"archive",name:"original-"+sha256+".mp4",meta:m};
 assert.equal(b.step(arg).complete,false);assert.equal(b.step(arg).complete,true);assert.equal(b.step(arg).complete,true);assert.equal(alloc,1);assert.equal(cost,m.size);
 console.log("PASS: direct upload isolation, resumed SHA verification, no early adoption, pinned original reads, backup resume and dedup");
+
+const small=bytes.slice(0,257),smallHash=hash(small),importP={uploadId:"import",name:m.name,mime:m.mime,size:small.length,sha256:smallHash};
+assert.ok(upload.handle("fixture-admin","media.large.begin",importP).ok);
+assert.equal(upload.handle("fixture-admin","media.large.status",{uploadId:"import"}).data.sessionUrl,undefined);
+assert.equal(upload.handle("fixture-admin","media.large.chunk",{uploadId:"import",offset:0,base64:Buffer.from(small).toString("base64")}).data.complete,true);
+assert.ok(upload.handle("fixture-admin","media.large.finish",{uploadId:"import"}).ok);
+assert.equal(adopted.length,2);
+console.log("PASS: existing stable-import chunk route, no capability URL exposed to chunk clients");

@@ -20,6 +20,16 @@ function sendToDrive(url,file,{offset,mime,progress,cancelled}){
   }catch{resolve(0)}
  })
 }
+async function finishVerification(final,file,{invoke,uploadId,progress,cancelled}){
+ let verified=0;
+ for(let i=0;i<Math.ceil(file.size/(8*1024*1024))+2;i++){
+  if(cancelled())return no("CANCELLED");const n=final.data?.verifiedBytes;
+  if(!Number.isSafeInteger(n)||n<=verified||n>=file.size||final.data?.size!==file.size)return no("INVALID_RESPONSE");
+  verified=n;progress({phase:"verify",n,total:file.size});final=await invoke("media.large.finish",{uploadId});
+  if(final.ok||final.code!=="GCS_VERIFY_PENDING")return final;
+ }
+ return no("GCS_VERIFY_STALLED")
+}
 async function directTransfer(file,{invoke,status,initial,mime,progress,cancelled,sendDirect}){
  let z=initial;
  for(let attempt=0;attempt<3;attempt++){
@@ -36,21 +46,7 @@ async function directTransfer(file,{invoke,status,initial,mime,progress,cancelle
   // identity, private root, checksum, type and size at the authenticated GAS.
   let final=await invoke("media.large.finish",{uploadId:initial.uploadId});
   if(final.ok)return final;
-  // GCS has no provider SHA-256 metadata. The server verifies the immutable
-  // generation in bounded steps before adopting the upload. Never reupload
-  // merely because verification is incomplete.
-  if(final.code==="GCS_VERIFY_PENDING"){
-   let verified=0;
-   for(let i=0;i<Math.ceil(file.size/(8*1024*1024))+2;i++){
-    if(cancelled())return no("CANCELLED");
-    const n=final.data?.verifiedBytes;
-    if(!Number.isSafeInteger(n)||n<=verified||n>=file.size||final.data?.size!==file.size)return no("INVALID_RESPONSE");
-    verified=n;progress({phase:"verify",n,total:file.size});
-    final=await invoke("media.large.finish",{uploadId:initial.uploadId});
-    if(final.ok)return final;if(final.code!=="GCS_VERIFY_PENDING")return final;
-   }
-   return no("GCS_VERIFY_STALLED");
-  }
+  if(final.code==="GCS_VERIFY_PENDING")return finishVerification(final,file,{invoke,uploadId:initial.uploadId,progress,cancelled});
   if(!["UPLOAD_INCOMPLETE","OUTCOME_UNKNOWN","TRANSFER_OUTCOME_UNKNOWN","BUSY","UPLOAD_SESSION_EXPIRED"].includes(final.code))return final;
   z=await status();
  }
@@ -80,7 +76,7 @@ async function uploadLargeMedia(file,{call,uploadId,mime,name,progress=()=>{},ca
   }
   if(cancelled())return no("CANCELLED");
   z=await invoke("media.large.finish",{uploadId});if(!z.ok&&transient(z))z=await invoke("media.large.finish",{uploadId});
-  if(!z.ok)return z;const m=z.data;if(!m||typeof m.id!=="string"||m.size!==file.size||m.name!==name||m.mime!==mime||m.sha256!==sha256)return no("INVALID_RESPONSE");return z
+  if(z.code==="GCS_VERIFY_PENDING")z=await finishVerification(z,file,{invoke,uploadId,progress,cancelled});if(!z.ok)return z;const m=z.data;if(!m||typeof m.id!=="string"||m.size!==file.size||m.name!==name||m.mime!==mime||m.sha256!==sha256)return no("INVALID_RESPONSE");return z
  }catch(e){return no(e?.message==="CANCELLED"?"CANCELLED":"READ_FAILED")}
 }
 export {uploadLargeMedia,sendToDrive};

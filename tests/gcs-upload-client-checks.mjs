@@ -11,3 +11,12 @@ const r=await uploadLargeMedia(file,{call:invoke,uploadId:"x",name,mime,knownHas
 assert.ok(r.ok);assert.equal(writes,1);assert.equal(finishes,3);assert.deepEqual(progress.filter(x=>x.phase==="verify").map(x=>x.n),[8*1024*1024,16*1024*1024]);
 const bad=await uploadLargeMedia(file,{call:async a=>a==="media.large.begin"?{ok:true,data:{size,offset:0,complete:false,sessionUrl:session.replace("storage.googleapis.com","evil.invalid")}}:assert.fail("finish"),uploadId:"x",name,mime,knownHash:sha256,direct:true,sendDirect:async()=>assert.fail("upload")});
 assert.equal(bad.code,"DIRECT_UPLOAD_UNAVAILABLE");console.log("PASS: GCS upload URI allowlist and no retransmission during bounded verification");
+
+let offset=0,checked=0;
+const chunkResult=await uploadLargeMedia(file,{call:async (a,p)=>{
+ if(a==="media.large.begin")return {ok:true,data:{size,offset:0,complete:false,chunkBytes:2*1024*1024}};
+ if(a==="media.large.chunk"){assert.equal(p.offset,offset);offset+=Buffer.from(p.base64,"base64").length;return {ok:true,data:{size,offset,complete:offset===size,chunkBytes:2*1024*1024}}}
+ if(a==="media.large.finish"){checked++;return checked<=2?{ok:false,code:"GCS_VERIFY_PENDING",data:{verifiedBytes:checked*8*1024*1024,size}}:{ok:true,data:{id:"local-fixture-admin-x",name,mime,size,sha256}}}
+ assert.fail(a)
+},uploadId:"x",name,mime,knownHash:sha256,direct:false});
+assert.ok(chunkResult.ok);assert.equal(offset,size);assert.equal(checked,3);
