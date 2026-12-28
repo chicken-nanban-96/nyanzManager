@@ -1873,7 +1873,8 @@ function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,n
    // Operational alerts use the same per-recipient preferences and daily JST deduplication.
    // Optional quota/status failures must not interrupt appointment notifications.
    const at=now(),dayKey=t=>Number.isSafeInteger(t)&&t>=0&&t<=at?new Date(t+9*3600000).toISOString().slice(0,10):null,day=dayKey(at),events=[];
-   const add=kind=>events.push({kind,occurrenceId:day,at,recipients:["fixture-admin","fixture-member"],target:null});
+   const add=(kind,occurrenceDay=day)=>events.push({kind,occurrenceId:occurrenceDay,at,recipients:["fixture-admin","fixture-member"],target:null});
+   const backupDay=t=>{const key=dayKey(t);return key&&(key===day||daily&&key===new Date(at-86400000+9*3600000).toISOString().slice(0,10))?key:null};
    const bytes=mediaQuota?.bytes??media.reduce((n,m)=>n+(m.size??m.bytes?.length??0),0);
    let warning=bytes>=maxCommittedBytes*0.8||(mediaQuota?.count??media.length)>=maxCommittedCount*0.8;
    if(typeof storageQuota==="function")try{const q=storageQuota();if(Number.isFinite(q?.used)&&Number.isFinite(q?.limit)&&q.limit>0&&q.used>=0)warning=warning||q.used>=q.limit*0.8}catch{}
@@ -1881,9 +1882,9 @@ function createSyntheticServer({mode,port,hash,hashBytes,byteSize,authEnv,uuid,n
    if(typeof backupControl==="function")try{
     const r=backupControl("status"),b=r.ok?r.data:null;
     if(b?.configured){
-     if(dayKey(b.lastCompleteAt)===day)add("backup_success");
-     const last=b.lastStep;
-     if(last&&dayKey(last.at)===day&&!["OK","BUSY","STALE_GENERATION","DISABLED"].includes(last.code))add("backup_failure");
+     const completed=backupDay(b.lastCompleteAt);if(completed)add("backup_success",completed);
+     const last=b.lastStep,failed=last&&backupDay(last.at);
+     if(failed&&!["OK","BUSY","STALE_GENERATION","DISABLED"].includes(last.code))add("backup_failure",failed);
     }
    }catch{}
    const extra=model.notifications.generate(events);if(!extra.ok)return extra;
