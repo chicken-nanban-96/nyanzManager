@@ -66,10 +66,20 @@ const driveFactory=new Function("createDrivePort","nfLargeEnabled_","nfTransfer_
 const live=driveFactory({drive:{},properties:{}});
 live.getOriginalRange({},meta,0,1);live.getOriginalRange({},meta,1,1);live.getOriginalRange({},meta,2,1);assert.equal(checked,1);assert.equal(metadata,2);assert.equal(ranges,3);
 failHash=true;assert.throws(()=>live.getOriginalRange({},meta,0,1),/INTEGRITY_ERROR/);assert.equal(ranges,3);
-let row=null;
-const store={get:()=>row,commit:rows=>{const x=rows[0];assert.equal(x.version,row?.version??null);row={version:"v"+ ++seq,value:x.value}}};
+let row=null,previewReads=0;
+const store={get:()=>{previewReads++;return row},commit:rows=>{const x=rows[0];assert.equal(x.version,row?.version??null);row={version:"v"+ ++seq,value:x.value}}};
 const makeStore=new Function("nfAssert_",section("function nfPreviewStore_(","function nfServer_(")+";return nfPreviewStore_")((yes,code)=>{if(!yes)throw Error(code)});
 const previewStore=makeStore(store,{readDerived:()=>null}),key="a".repeat(64);
-assert.equal(previewStore.readDerived(key),null);previewStore.writeDerived(key,"bad");previewStore.repairDerived(key,"good");assert.equal(previewStore.readDerived(key),"good");
+assert.equal(previewStore.readDerived(key),null);previewStore.writeDerived(key,"bad");assert.equal(previewReads,1);previewStore.repairDerived(key,"good");assert.equal(previewStore.readDerived(key),"good");
 row={version:"wrong",value:{kind:"record",key}};assert.throws(()=>previewStore.repairDerived(key,"do-not-overwrite"),/INTEGRITY_ERROR/);assert.equal(row.value.kind,"record");
 console.log("Native GAS: checksum once, metadata every range, hash mismatch stops, derivative-only repair with version precondition passed.");
+
+let missingCalls=0;
+const missing=createConnectedMedia({run:fn=>fn(async(action,p)=>{missingCalls++;if(action==="media.preview.batch")return ok({items:p.ids.map(id=>({id,ok:false,code:"THUMBNAIL_NOT_FOUND"}))});return no("THUMBNAIL_NOT_FOUND")}),uuid:()=>"unused"});
+missing.configure({nativeOriginals:true,batchPreview:true});missing.install([meta]);
+assert.equal((await missing.previewMany([meta.id])).get(meta.id).code,"THUMBNAIL_NOT_FOUND");
+assert.equal((await missing.previewMany([meta.id])).get(meta.id).code,"THUMBNAIL_NOT_FOUND");
+assert.equal((await missing.preview(meta.id)).code,"THUMBNAIL_NOT_FOUND");assert.equal(missingCalls,1);
+missing.resetPreviewFailures();await missing.previewMany([meta.id]);assert.equal(missingCalls,2);
+await missing.preview(meta.id,{explicit:true});assert.equal(missingCalls,3);missing.clear();
+console.log("Missing derivative: no repeated request on rerender; refresh and explicit retry still work.");
