@@ -112,6 +112,24 @@ function nfPrepareOriginalSharing_(d){
  });
 }
 function prepareNyanzOriginalSharing(){return nfOwner_(nfPrepareOriginalSharing_)}
+ // Explicit owner-only cleanup. No deletion of data, files, auth or backup state.
+ function nfCleanupRetiredProperties_(d,props,triggerNames){
+  return nfLock_(d.lock,()=>{
+   nfAssert_(nfRoute_(d)&&d.properties.get("P03L_INIT")==="COMPLETE","NOT_READY");
+   const prefix="P03L_RECORD_TRIAL_",keys=new Set(props.getKeys()),remove=[],skipped=[],state=props.getProperty(prefix+"STATE");
+   const trialKeys=["AUTH","ENABLE","HEAD","INITIALIZED","LEGACY_HEAD","MIGRATION","ROOT_ID","STAGE_HEAD","STAGE_INITIALIZED","STATE"].map(x=>prefix+x);
+   if(trialKeys.some(k=>keys.has(k))){
+    const root=props.getProperty(prefix+"ROOT_ID"),safeRoot=root&&root!==d.rootId&&root!==props.getProperty("P03L_FS_ARCHIVE_ROOT_ID")&&root!==props.getProperty("P03L_FS_RESTORE_ROOT_ID")&&root!==props.getProperty("P03L_BACKUP_ROOT_ID");
+    let retired=false;try{retired=!!state&&JSON.parse(state).phase==="done"}catch{}
+    if(retired&&safeRoot&&!triggerNames.includes("tickNyanzRecordTrial")&&!triggerNames.includes("resumeNyanzRecordTrial"))remove.push(...trialKeys.filter(k=>keys.has(k)));
+    else skipped.push("RECORD_TRIAL_NOT_CONFIRMED_RETIRED");
+   }
+   if(!triggerNames.includes("tickNyanzOriginalNames"))remove.push(...["P03L_NAME_GENERATION","P03L_NAME_OFFSET"].filter(k=>keys.has(k)));else skipped.push("LEGACY_NAME_TRIGGER_PRESENT");
+   if(props.getProperty("P03L_DAILY_MAINTENANCE")==="v2"&&!triggerNames.includes("tickNyanzDailyNotifications")&&keys.has("P03L_NOTIFICATION_DAILY_ATTEMPT"))remove.push("P03L_NOTIFICATION_DAILY_ATTEMPT");
+   for(const k of remove)props.deleteProperty(k);return nfOk_({deleted:remove.length,keys:remove,remaining:props.getKeys().length,skipped});
+  });
+ }
+ function cleanupOldProperties(){return nfOwner_(d=>nfCleanupRetiredProperties_(d,PropertiesService.getScriptProperties(),ScriptApp.getProjectTriggers().map(t=>t.getHandlerFunction())))}
 // Compatibility only: a ver.46 trigger, if installed, retires itself once.
 function tickNyanzDirectViewLeases(){
  const d=p03gLiveDeps_();return nfLock_(d.lock,()=>{
@@ -188,13 +206,29 @@ function nfActivate_(d){
  return port.withLock(()=>{nfAssert_(nfSame_(port.readHead(),s.plan.head)&&nfSame_(nfState_(d),s)&&p.get("P03L_HTTP_ENABLE")==="0","STALE_GENERATION");const auth=port.readAuth();auth.sessions=[];auth.challenges=[];port.writeAuth(auth);s.phase="active";p.set(NYANZ_FS_LIVE_STATE_,JSON.stringify(s));p.set(NYANZ_FS_LIVE_BACKEND_,"NATIVE");p.set("P03L_LEGACY_BACKUP_PAUSED","YES");p.set("P03L_HTTP_ENABLE","LIVE_PRIVATE");return nfOk_({phase:"active"})})
 }
 function nfCancel_(d){return nfLock_(d.lock,()=>{const s=nfState_(d),p=d.properties;nfAssert_(s&&s.phase!=="active"&&s.phase!=="cancelled"&&p.get(NYANZ_FS_LIVE_BACKEND_)==="DRIVE"&&p.get("P03L_HTTP_ENABLE")==="0","NOT_READY");s.phase="cancelled";p.set(NYANZ_FS_LIVE_STATE_,JSON.stringify(s));p.set("P03L_HTTP_ENABLE",s.previousHttp);return nfOk_({phase:s.phase})})}
-// One daily reminder pass. No polling Firestore in the other 95 slots.
+// Lightweight timed reminders: only read the head unless due, changed or a new day.
 function nfBackupState_(p){const raw=p.get("P03L_FS_BACKUP_STATE");if(raw!==null)return JSON.parse(raw);const setting=p.get("P03L_BACKUP_SCHEDULE");return {schedule:["off","daily","weekly","monthly"].includes(setting)?setting:"weekly",requestedAt:null,lastStep:null,lastCompleteAt:null,lastCompleteGeneration:null,lastCheckedAt:null,history:[],active:null,next:0,restorePlan:null}}
 function nfBackupDue_(s,now){const days={off:0,daily:1,weekly:7,monthly:30}[s.schedule];return !!(s.active?!s.active.paused:s.requestedAt!==null||days&&(s.lastCheckedAt===null||now-s.lastCheckedAt>=days*86400000))}
 function nfBackupContinuation_(d){const s=nfBackupState_(d.properties);liveReconcileMaintenanceTrigger_("tickNyanzBackupContinuation",!!(s.active?!s.active.paused:s.requestedAt!==null),5)}
-function nfDailyMaintenance_(d,force=false){return nfLock_(d.lock,()=>{const p=d.properties;if(!force&&p.get("P03L_DAILY_MAINTENANCE")==="v1")return nfOk_({unchanged:true});const daily=["tickNyanzDailyNotifications","tickNyanzDailyBackup"],obsolete=new Set(["runP03gNotifications","tickNyanzLiveBackup","tickNyanzLiveImport","tickNyanzOriginalNames","tickNyanzPortableBackup","tickNyanzPortableRestore","tickNyanzRecordTrial","tickNyanzRecordMigration","tickNyanzFreshBackup","tickNyanzThumbnailWarmup","tickNyanzLiveStorageOptimization","resumeNyanzRecordTrial","tickNyanzFirestoreMigration"]),rows=ScriptApp.getProjectTriggers();/* Keep old triggers until both replacements have been created successfully. */for(const name of daily){const found=rows.filter(t=>t.getHandlerFunction()===name);if(!found.length)ScriptApp.newTrigger(name).timeBased().atHour(name==="tickNyanzDailyNotifications"?8:9).everyDays(1).inTimezone("Asia/Tokyo").create();for(const t of found.slice(1))ScriptApp.deleteTrigger(t)}for(const t of rows)if(obsolete.has(t.getHandlerFunction()))ScriptApp.deleteTrigger(t);nfBackupContinuation_(d);p.set("P03L_DAILY_MAINTENANCE","v1");return nfOk_({notificationChecksPerDay:1,backupChecksPerDay:1})})}
-function nfNotificationTick_(d){try{nfAssert_(nfRoute_(d)&&p03gHttpEnabled_(d.properties),"DISABLED");nfDailyMaintenance_(d);return nfLock_(LockService.getUserLock(),()=>{const p=d.properties,day=new Date(d.nowMs()+9*3600000).toISOString().slice(0,10),key="P03L_NOTIFICATION_DAILY_ATTEMPT";if(!nfLock_(d.lock,()=>{if(p.get(key)===day)return false;p.set(key,day);return true}))return {ok:true,code:"ALREADY_CHECKED_TODAY"};const r=nfServer_(d,{http:true}).runScheduledNotifications({daily:true});if(r.code==="BUSY")nfLock_(d.lock,()=>{if(p.get(key)===day)p.remove(key)});return r})}catch(e){return nfError_(e)}}
-function tickNyanzDailyNotifications(){const r=nfNotificationTick_(p03gLiveDeps_());console.log(JSON.stringify(r));return r}
+function nfDailyMaintenance_(d,force=false){return nfLock_(d.lock,()=>{const p=d.properties;if(!force&&p.get("P03L_DAILY_MAINTENANCE")==="v2")return nfOk_({unchanged:true});const daily="tickNyanzDailyBackup",timed="tickNyanzTimedNotifications",obsolete=new Set(["tickNyanzDailyNotifications","runP03gNotifications","tickNyanzLiveBackup","tickNyanzLiveImport","tickNyanzOriginalNames","tickNyanzPortableBackup","tickNyanzPortableRestore","tickNyanzRecordTrial","tickNyanzRecordMigration","tickNyanzFreshBackup","tickNyanzThumbnailWarmup","tickNyanzLiveStorageOptimization","resumeNyanzRecordTrial","tickNyanzFirestoreMigration"]),rows=ScriptApp.getProjectTriggers();
+ const backups=rows.filter(t=>t.getHandlerFunction()===daily),notices=rows.filter(t=>t.getHandlerFunction()===timed);
+ if(!backups.length)ScriptApp.newTrigger(daily).timeBased().atHour(9).everyDays(1).inTimezone("Asia/Tokyo").create();
+ if(!notices.length)ScriptApp.newTrigger(timed).timeBased().everyMinutes(15).create();
+ for(const t of [...backups.slice(1),...notices.slice(1),...rows.filter(t=>obsolete.has(t.getHandlerFunction()))])ScriptApp.deleteTrigger(t);
+ nfBackupContinuation_(d);p.set("P03L_DAILY_MAINTENANCE","v2");return nfOk_({notificationIntervalMinutes:15,backupChecksPerDay:1})})}
+function nfNotificationTick_(d){try{nfAssert_(nfRoute_(d)&&p03gHttpEnabled_(d.properties),"DISABLED");nfDailyMaintenance_(d);return nfLock_(LockService.getUserLock(),()=>{
+ const p=d.properties,now=d.nowMs(),day=new Date(now+9*3600000).toISOString().slice(0,10),key="P03L_NOTIFICATION_SCHEDULE_V2",raw=p.get(key);let prior=null;try{prior=raw?JSON.parse(raw):null}catch{}
+ if(Number.isFinite(prior?.retryAt)&&prior.retryAt>now)return {ok:true,code:"NOTIFICATION_BACKOFF"};
+ const defer=code=>{if(code==="FIRESTORE_QUOTA"||code==="FIRESTORE_ACCESS")p.set(key,JSON.stringify({...prior,retryAt:now+3600000}));return nfNo_(code)};
+ let h;try{h=nfStore_(d,nfState_(d)).get("head")}catch(e){return defer(nfError_(e).code)}
+ const generation=h?.value?.generation;nfAssert_(Number.isSafeInteger(generation)&&generation>=0,"INTEGRITY_ERROR");
+ if(prior?.day===day&&prior.generation===generation&&(prior.nextDue===null||Number.isFinite(prior.nextDue)&&prior.nextDue>now))return {ok:true,code:"NOT_DUE"};
+ const r=nfServer_(d,{http:true}).runScheduledNotifications({sparse:true});if(!r.ok)return defer(r.code);
+ const nextDue=r.data.nextDue;nfAssert_(nextDue===null||Number.isFinite(nextDue)&&nextDue>now,"INTEGRITY_ERROR");
+ p.set(key,JSON.stringify({day,generation:r.data.generation,nextDue}));return r
+ })}catch(e){return nfError_(e)}}
+function tickNyanzTimedNotifications(){const r=nfNotificationTick_(p03gLiveDeps_());console.log(JSON.stringify(r));return r}
+function tickNyanzDailyNotifications(){return tickNyanzTimedNotifications()}
 function tickNyanzDailyBackup(){const r=nfBackupTick_(p03gLiveDeps_());console.log(JSON.stringify(r));return r}
 function tickNyanzBackupContinuation(){return tickNyanzDailyBackup()}
 function nfBackup_(d,s,{worker=false}={}){

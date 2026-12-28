@@ -19,3 +19,8 @@ for(let i=0;i<20;i++)assert.throws(()=>store.get("head"),/FIRESTORE_QUOTA/);
 assert.throws(()=>store.query({kinds:["record"]}),/FIRESTORE_QUOTA/);
 assert.equal(providerCalls,1);
 console.log("Provider quota rejection: one request per transport instance, no rejected retry.");
+
+// A timed pass never announces an afternoon event in the morning.
+n=make();const first=n.generate([today,tomorrow],{includeNextDue:true});assert.deepEqual(first.data,{count:0,nextDue:today.at});
+n=createNotifications({now:()=>today.at});assert.deepEqual(n.generate([today,tomorrow],{includeNextDue:true}).data,{count:2,nextDue:tomorrow.at});
+console.log("Timed due check and next due selection passed.");

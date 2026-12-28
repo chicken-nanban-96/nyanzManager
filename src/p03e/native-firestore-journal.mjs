@@ -166,8 +166,8 @@ function createNativeFirestoreJournal({store,backend,mode,hash,hashBytes,byteSiz
  function initialize(s,lookup=()=>null){return locked(()=>{if(head()||store.get("restore"))return no("ALREADY_INITIALIZED");return write(s,collect(s,[],lookup),null,0)})}
  // The owner scheduler depends on cats, reservations, plans, memberships,
  // benefit uses, relations and notification state. It never needs old ledgers.
- function readScheduledCurrent({daily=false}={}){return locked(()=>{
-  const h=head();assert(validHead(h));if(!isIndexedHead(h.value)||!scope)return no("NOT_IMPLEMENTED");const compact=h.value.format==="native-v3",targeted=compact&&daily,docs=store.query({kinds:[...(!targeted?["notification"]:[]),"aux","setting",...(!compact?["media"]:[])]});
+ function readScheduledCurrent({daily=false,targetedOnly=false}={}){return locked(()=>{
+  const h=head();assert(validHead(h));if(!isIndexedHead(h.value)||!scope)return no("NOT_IMPLEMENTED");const compact=h.value.format==="native-v3",targeted=compact&&(daily||targetedOnly),docs=store.query({kinds:[...(!targeted?["notification"]:[]),"aux","setting",...(!compact?["media"]:[])]});
   const types=["cat","appointment","examinationPlan","membership","benefitUse","relation"],rows=store.query({lookups:types.map(t=>"type:"+t)});
   for(const type of types)if(rows.filter(d=>d.value.type===type).length!==(h.value.recordCounts[type]??0))return no("NOT_IMPLEMENTED");
   assert(rows.every(d=>d.value.kind==="record"&&types.includes(d.value.type)&&d.id===recordId(d.value.type,d.value.value.id)&&d.value.value.type===d.value.type));
