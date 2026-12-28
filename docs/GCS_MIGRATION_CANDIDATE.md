@@ -45,3 +45,5 @@ Test preparation uses a one-day lifecycle rule restricted to `nyanz-bench-` obje
 
 ## Owner handoff and budget distinction
 The initial setup wrapper obtains the signed-in Cloud Shell account, checks the linked billing account, provisions private test buckets and budget alerts, then prepares the bounded benchmark. The production setup script verifies public access prevention, uniform bucket access, region and no automatic deletion policy after creating the selected production bucket. Tokyo uses a provisional aggregate outbound reservation of 12 GiB/month, Oregon 80 GiB/month, counting serve, verification and backup together. These are app-side guardrails, not a guarantee of a 500 JPY hard billing limit. No real cloud operation has been executed by the development agent.
+
+The generated single-replacement GAS candidate and matching manifest are retained in gas/gcs-live-candidate; CI byte-compares them to the source build. The owner handoff is docs/GCS_OWNER_HANDOFF.md. Do not deploy until preflight and the appropriate user-controlled stage.

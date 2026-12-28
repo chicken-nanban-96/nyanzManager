@@ -23,6 +23,10 @@ jobs:
       - run: bash -n scripts/gcs-initial-setup.sh
       - run: node tests/gcs-benchmark-checks.mjs
       - run: node scripts/build-gcs-owner-candidate.mjs --out "$RUNNER_TEMP/gcs-owner-candidate"
+      - name: Verify single-replacement GAS package matches source
+        run: |
+          cmp gas/gcs-live-candidate/Code.gs "$RUNNER_TEMP/gcs-owner-candidate/Code.gs"
+          cmp gas/gcs-live-candidate/appsscript.json "$RUNNER_TEMP/gcs-owner-candidate/appsscript.json"
       - run: node tests/gcs-owner-candidate-checks.mjs
       - run: node tests/gcs-read-trial-checks.mjs
       - run: node tests/gcs-storage-adapter-checks.mjs
