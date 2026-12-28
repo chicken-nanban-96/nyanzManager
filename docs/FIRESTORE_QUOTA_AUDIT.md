@@ -73,3 +73,8 @@
 
 初回の現在投影、対象履歴、完全削除、明示バックアップ、限定処理に未対応の複合操作は残る。残存経路すべてが理論上最小IOという保証ではない。通常UIでの実測と、変更の安全性・頻度を踏まえて判断する。端末への永続保存、履歴削除、データ移行、追加課金は行わない。
 配布版: nyanzManager-test の quota-maintenance-ver53 ブランチ、86718e1fe6a2fb9d3931c468f560128ef84b9b18。47ファイル全てのGit blob SHAとバイト数が一致。GAS更新後の既存トリガー再構成と実プロジェクトの使用量・iPhoneは未確認。公開mainは変更していない。
+
+## ver.55 regression repair candidate
+- Reinstates the omitted archive-original export manifest-only route and guarded owner-only retirement of known obsolete properties. Never removes files, records, authentication or backup/recovery properties.
+- Timed reminders check one Firestore head each 15 minutes, scan indexed candidates only for changed generation, next due time or new day; no early day-only reminders. A quota/access failure backs off for one hour. Up to 96 head reads/day, no guarantee of exact minute or background iOS push. Daily backup remains.
+- Direct binary original acquisition is separate from Drive iframe navigation. Requires explicit browser-owned Google Drive read-only OAuth consent (scope covers all Drive reads, code requests only app-authorized file IDs); no owner credentials, public ACL, token storage or silent fallback. Original remains unmodified. Existing GAS range path remains an explicit fallback. Actual Cloud Console consent configuration and iPhone transfer speed are not yet verified.

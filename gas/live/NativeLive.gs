@@ -219,13 +219,13 @@ function nfDailyMaintenance_(d,force=false){return nfLock_(d.lock,()=>{const p=d
 function nfNotificationTick_(d){try{nfAssert_(nfRoute_(d)&&p03gHttpEnabled_(d.properties),"DISABLED");nfDailyMaintenance_(d);return nfLock_(LockService.getUserLock(),()=>{
  const p=d.properties,now=d.nowMs(),day=new Date(now+9*3600000).toISOString().slice(0,10),key="P03L_NOTIFICATION_SCHEDULE_V2",raw=p.get(key);let prior=null;try{prior=raw?JSON.parse(raw):null}catch{}
  if(Number.isFinite(prior?.retryAt)&&prior.retryAt>now)return {ok:true,code:"NOTIFICATION_BACKOFF"};
- const defer=code=>{if(code==="FIRESTORE_QUOTA"||code==="FIRESTORE_ACCESS")p.set(key,JSON.stringify({...prior,retryAt:now+3600000}));return nfNo_(code)};
+ const defer=code=>{if(code==="FIRESTORE_QUOTA"||code==="FIRESTORE_ACCESS")nfLock_(d.lock,()=>p.set(key,JSON.stringify({...prior,retryAt:now+3600000})));return nfNo_(code)};
  let h;try{h=nfStore_(d,nfState_(d)).get("head")}catch(e){return defer(nfError_(e).code)}
  const generation=h?.value?.generation;nfAssert_(Number.isSafeInteger(generation)&&generation>=0,"INTEGRITY_ERROR");
  if(prior?.day===day&&prior.generation===generation&&(prior.nextDue===null||Number.isFinite(prior.nextDue)&&prior.nextDue>now))return {ok:true,code:"NOT_DUE"};
  const r=nfServer_(d,{http:true}).runScheduledNotifications({sparse:true});if(!r.ok)return defer(r.code);
  const nextDue=r.data.nextDue;nfAssert_(nextDue===null||Number.isFinite(nextDue)&&nextDue>now,"INTEGRITY_ERROR");
- p.set(key,JSON.stringify({day,generation:r.data.generation,nextDue}));return r
+ nfLock_(d.lock,()=>p.set(key,JSON.stringify({day,generation:r.data.generation,nextDue})));return r
  })}catch(e){return nfError_(e)}}
 function tickNyanzTimedNotifications(){const r=nfNotificationTick_(p03gLiveDeps_());console.log(JSON.stringify(r));return r}
 function tickNyanzDailyNotifications(){return tickNyanzTimedNotifications()}

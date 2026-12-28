@@ -14,7 +14,7 @@ function createCommandClient({send,getToken,requestId,byteSize}){
   if(byteSize(body)>(action==="media.upload"?34*1024*1024:action==="media.large.chunk"?3*1024*1024:524288))return no("PAYLOAD_TOO_LARGE");
   // Even a timeout or malformed response may occur after a committed write.
   try{
-   const raw=await send(body,["media.info","media.read","media.readNative","media.readLarge"].includes(action)?{signal:options.signal}:{});
+   const raw=await send(body,["media.info","media.read","media.readNative","media.readLarge","media.openDrive"].includes(action)?{signal:options.signal}:{});
    if(typeof raw!=="string"||byteSize(raw)>(["media.readNative","media.readLarge"].includes(action)?34:16)*1024*1024)return no("OUTCOME_UNKNOWN");
    const r=JSON.parse(raw);
    if(!plain(r)||r.apiVersion!==1||r.requestId!==rid||typeof r.ok!=="boolean"||typeof r.code!=="string"||r.ok&&r.code!=="OK")return no("OUTCOME_UNKNOWN");
