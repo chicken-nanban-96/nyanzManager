@@ -3649,7 +3649,7 @@ function enableNyanzLive(){const d=p03gLiveDeps_(),p=d.properties;if(!nfLegacyAl
 function disableNyanzLive(){return disableP03g()}
 
  // Owner-only upgrade; never route through doPost or trigger on ordinary record saves.
- function liveOptimizeStorage_(d){
+ function liveOptimizeStorage_(d){if(!nfLegacyAllowed_(d))return {ok:false,code:"DISABLED"};
   const no=code=>({ok:false,code});try{
    if(d.mode!=="LIVE_PRIVATE"||d.nativeOriginals!==true)return no("DISABLED");
    const p=d.properties;if(p.get("P03L_HTTP_ENABLE")!=="0")return no("HTTP_MUST_BE_DISABLED");
@@ -3664,7 +3664,7 @@ function disableNyanzLive(){return disableP03g()}
  }
  function optimizeNyanzLiveStorage(){const z=liveOptimizeStorage_(p03gLiveDeps_());console.log(JSON.stringify(z));return z}
  function stopNyanzLiveStorageOptimization(){for(const t of ScriptApp.getProjectTriggers())if(t.getHandlerFunction()==="tickNyanzLiveStorageOptimization")ScriptApp.deleteTrigger(t)}
- function startNyanzLiveStorageOptimization(){const d=p03gLiveDeps_();if(d.properties.get("P03L_HTTP_ENABLE")!=="0")return {ok:false,code:"HTTP_MUST_BE_DISABLED"};stopNyanzLiveStorageOptimization();ScriptApp.newTrigger("tickNyanzLiveStorageOptimization").timeBased().everyMinutes(1).create();const r={ok:true,code:"OPTIMIZATION_SCHEDULED"};console.log(JSON.stringify(r));return r}
+ function startNyanzLiveStorageOptimization(){const d=p03gLiveDeps_();if(!nfLegacyAllowed_(d))return {ok:false,code:"DISABLED"};if(d.properties.get("P03L_HTTP_ENABLE")!=="0")return {ok:false,code:"HTTP_MUST_BE_DISABLED"};stopNyanzLiveStorageOptimization();ScriptApp.newTrigger("tickNyanzLiveStorageOptimization").timeBased().everyMinutes(1).create();const r={ok:true,code:"OPTIMIZATION_SCHEDULED"};console.log(JSON.stringify(r));return r}
  function tickNyanzLiveStorageOptimization(){
   const z=optimizeNyanzLiveStorage();
   if(z.ok&&z.data.complete){const enabled=enableNyanzLive();console.log(JSON.stringify(enabled));if(enabled.ok)stopNyanzLiveStorageOptimization()}
@@ -3743,7 +3743,7 @@ function installNyanzLiveMaintenance(){
 
 // Rename only the current manifest's verified native originals. Progress is separate from seed/import.
 function tickNyanzOriginalNames(){
- const d=p03gLiveDeps_(),p=d.properties;if(!nfLegacyAllowed_(d))return {ok:false,code:"DISABLED"};let result;
+ const d=p03gLiveDeps_(),p=d.properties;if(!nfLegacyAllowed_(d)){liveReconcileMaintenanceTrigger_("tickNyanzOriginalNames",false,5);return {ok:false,code:"DISABLED"}}let result;
  try{if(p.get("P03L_INIT")!=="COMPLETE")return {ok:false,code:"NOT_READY"};
   const port=createDrivePort(d),j=createP03gJournal_({mode:"LIVE_PRIVATE",backend:port,hash:d.hash,hashBytes:d.hashBytes,byteSize:d.byteSize,detectMedia:p03gDetectMedia_,compact:true,reuseParts:true,deferMedia:true,...p03gCapacityProfile_(p)});
   const before=Number(p.get("P03L_NAME_OFFSET")||0),last=p.get("P03L_NAME_GENERATION"),current=j.readCurrent({metadataOnly:true});if(!current.ok)result=current;else{
@@ -3753,7 +3753,7 @@ function tickNyanzOriginalNames(){
  }catch{result={ok:false,code:"NAME_REVIEW_REQUIRED"}}
  console.log(JSON.stringify(result));if(result?.ok&&result.data?.complete||!result?.ok&&result?.code!=="BUSY")for(const t of ScriptApp.getProjectTriggers())if(t.getHandlerFunction()==="tickNyanzOriginalNames")ScriptApp.deleteTrigger(t);return result
 }
-function startNyanzOriginalNames(){for(const t of ScriptApp.getProjectTriggers())if(t.getHandlerFunction()==="tickNyanzOriginalNames")ScriptApp.deleteTrigger(t);ScriptApp.newTrigger("tickNyanzOriginalNames").timeBased().everyMinutes(5).create();console.log("原本ファイル名の整理を予約しました");return {ok:true,code:"NAME_JOB_SCHEDULED"}}
+function startNyanzOriginalNames(){if(!nfLegacyAllowed_(p03gLiveDeps_()))return {ok:false,code:"DISABLED"};for(const t of ScriptApp.getProjectTriggers())if(t.getHandlerFunction()==="tickNyanzOriginalNames")ScriptApp.deleteTrigger(t);ScriptApp.newTrigger("tickNyanzOriginalNames").timeBased().everyMinutes(5).create();console.log("原本ファイル名の整理を予約しました");return {ok:true,code:"NAME_JOB_SCHEDULED"}}
 
 
 // Owner-only portable pre-migration archive; never touches auth, the running
@@ -3978,7 +3978,7 @@ function liveRecordTrialStep_(d,{create=false}={}){if(!nfLegacyAllowed_(d))retur
 }
 // Real Drive measurement for a new record, including a native original. Run
 // separately so a slow attachment cannot cause a partial trial to be repeated.
-function liveRecordTrialFinish_(d){
+function liveRecordTrialFinish_(d){if(!nfLegacyAllowed_(d))return {ok:false,code:"DISABLED"};
  const p=d.properties,stateKey="P03L_RECORD_TRIAL_V2_STATE",no=code=>({ok:false,code});
  const jobLock=LockService.getUserLock();if(!jobLock.tryLock(1000))return no("BUSY");
  try{
@@ -4098,7 +4098,7 @@ function activateNyanzRecordMigration(){const r=liveRecordMigration_(p03gLiveDep
 // Existing trial only: the outer UserLock in Step_/Finish_ serializes the
 // isolated trial root. A local port lock avoids contention with live HTTP,
 // notification and backup jobs. Never pass this port to production code.
-function liveRecordTrialResume_(d){
+function liveRecordTrialResume_(d){if(!nfLegacyAllowed_(d))return {ok:false,code:"DISABLED"};
  const p=d.properties,root=p.get("P03L_RECORD_TRIAL_V2_ROOT_ID");
  if(!root||root===d.rootId)return {ok:false,code:"UNSAFE_ROOT"};
  let held=false;

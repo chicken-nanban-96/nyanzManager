@@ -21,6 +21,12 @@ function buildNativeLiveGas(){
  must('function tickNyanzOriginalNames(){\n const d=p03gLiveDeps_(),p=d.properties;','function tickNyanzOriginalNames(){\n const d=p03gLiveDeps_(),p=d.properties;if(!nfLegacyAllowed_(d))return {ok:false,code:"DISABLED"};');
  must('function installNyanzLiveMaintenance(){\n const d=p03gLiveDeps_(),p=d.properties,id=p.get("P03L_BACKUP_ROOT_ID");','function installNyanzLiveMaintenance(){\n const d=p03gLiveDeps_(),p=d.properties,id=p.get("P03L_BACKUP_ROOT_ID");if(p.get(NYANZ_FS_LIVE_BACKEND_)==="NATIVE"){if(!nfRoute_(d))return {ok:false,code:"DISABLED"};return nfDailyMaintenance_(d,true)}if(!nfLegacyAllowed_(d))return {ok:false,code:"DISABLED"};');
  must('function p03gNotificationTick_(d){','function p03gNotificationTick_(d){\n if(nfRoute_(d))return nfNotificationTick_(d);');
+ must("function liveOptimizeStorage_(d){","function liveOptimizeStorage_(d){if(!nfLegacyAllowed_(d))return {ok:false,code:\"DISABLED\"};");
+ must("function liveRecordTrialFinish_(d){","function liveRecordTrialFinish_(d){if(!nfLegacyAllowed_(d))return {ok:false,code:\"DISABLED\"};");
+ must("function liveRecordTrialResume_(d){","function liveRecordTrialResume_(d){if(!nfLegacyAllowed_(d))return {ok:false,code:\"DISABLED\"};");
+ must("function startNyanzLiveStorageOptimization(){const d=p03gLiveDeps_();","function startNyanzLiveStorageOptimization(){const d=p03gLiveDeps_();if(!nfLegacyAllowed_(d))return {ok:false,code:\"DISABLED\"};");
+ must("function startNyanzOriginalNames(){","function startNyanzOriginalNames(){if(!nfLegacyAllowed_(p03gLiveDeps_()))return {ok:false,code:\"DISABLED\"};");
+ must("const d=p03gLiveDeps_(),p=d.properties;if(!nfLegacyAllowed_(d))return {ok:false,code:\"DISABLED\"};let result;","const d=p03gLiveDeps_(),p=d.properties;if(!nfLegacyAllowed_(d)){liveReconcileMaintenanceTrigger_(\"tickNyanzOriginalNames\",false,5);return {ok:false,code:\"DISABLED\"}}let result;");
  base+=wrap("nyanzLiveTransport_","src/p03e/native-firestore-transport.mjs","createNativeFirestoreTransport");
  base+=wrap("nyanzLiveStage_","src/p03e/native-stage-port.mjs","createNativeStagePort");
  base+=wrap("nyanzLiveJournal_","src/p03e/native-firestore-journal.mjs","createNativeFirestoreJournal","const {validateSnapshot,originalNamePlan}="+module+";");
