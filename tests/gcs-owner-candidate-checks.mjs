@@ -32,3 +32,9 @@ assert.equal(store.get("gcs-storage-budget").value.reservedBytes,6);
 assert.equal(mod.stepNyanzGcsMigrationCandidate().data.cursor,1);
 assert.equal(store.get("gcs-usage-2026-12").value.usage.counts.copy,3);
 console.log("PASS: unrelated updates do not restart migration; changed inventory reuses existing proofs");
+
+// The Tokyo policy accounts for outbound verification, backup and reads together.
+const reserveFn=new Function(...args,source+"\nreturn nfGcsReserveCandidate_;")(assertion,()=>true,()=>store,()=>({}),migration,same,data=>({ok:true,data}),fn=>fn(d),()=>({}),()=>({}),{});
+props.set("P03L_GCS_CANDIDATE_BUCKET","nyanz-live-123-asia-northeast1");
+reserveFn(d,store,"serve",11*1024**3);assert.throws(()=>reserveFn(d,store,"backup",2*1024**3),/GCS_BUDGET_LIMIT/);
+assert.equal(store.get("gcs-usage-2026-12").value.usage.counts.serve,11*1024**3);

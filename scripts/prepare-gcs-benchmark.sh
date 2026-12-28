@@ -23,13 +23,17 @@ run_id=$(python3 -c 'import secrets;print(secrets.token_hex(12))')
 sa="nyanz-gcs-test@$project.iam.gserviceaccount.com"
 for region in us-west1 asia-northeast1; do
  bucket="nyanz-test-$number-$region"
- gcloud storage buckets describe "gs://$bucket" --project="$project" --format=json >"$tmp/$region-bucket.json"
+ gcloud storage buckets describe "gs://$bucket" --project="$project" --raw --format=json >"$tmp/$region-bucket.json"
  python3 - "$tmp/$region-bucket.json" "$region" <<'PY'
 import json,sys
 b=json.load(open(sys.argv[1])); expected=sys.argv[2].upper()
 assert str(b.get("location","")).upper()==expected, "Unexpected test location"
 # Refuse any bucket without a scoped benchmark-only delete rule.
-rules=b.get("lifecycle_config",b.get("lifecycle",{})).get("rule",[])
+iam=b.get("iamConfiguration",{})
+assert iam.get("publicAccessPrevention")=="enforced" and iam.get("uniformBucketLevelAccess",{}).get("enabled") is True,"Test bucket must be private"
+assert b.get("storageClass")=="STANDARD","Unexpected storage class"
+assert int(b.get("softDeletePolicy",{}).get("retentionDurationSeconds",0))==0,"Soft delete must be disabled on test bucket"
+rules=b.get("lifecycle",{}).get("rule",[])
 assert any(r.get("action",{}).get("type")=="Delete" and r.get("condition",{}).get("age")==1 and r.get("condition",{}).get("matchesPrefix",r.get("condition",{}).get("matches_prefix",[]))==["nyanz-bench-"] for r in rules), "Missing benchmark-only lifecycle rule"
 PY
  gcloud storage cp "$tmp/fixture.bin" "gs://$bucket/nyanz-bench-$run_id-read.bin" --content-type=application/octet-stream --cache-control="private,no-store" --if-generation-match=0 --quiet

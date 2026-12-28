@@ -9,7 +9,7 @@ function validate(input){
   const v=obj[r];if(!v||Object.keys(v).length!==2)throw Error("TEST_INPUT");
   for(const k of ["read","write"]){
    const u=new URL(v[k]),m=new RegExp("^/nyanz-test-([0-9]+)-"+r+"/nyanz-bench-([a-f0-9]{24})-"+k+"\\.bin$").exec(u.pathname);
-   if(u.origin!=="https://storage.googleapis.com"||u.username||u.password||u.hash||!m||u.searchParams.get("X-Goog-Algorithm")!=="GOOG4-RSA-SHA256"||!u.searchParams.get("X-Goog-Signature")||!u.searchParams.get("X-Goog-Date")||!u.searchParams.get("X-Goog-Credential")||Number(u.searchParams.get("X-Goog-Expires"))>600)throw Error("TEST_INPUT");
+   if(u.origin!=="https://storage.googleapis.com"||u.username||u.password||u.hash||!m||u.searchParams.get("X-Goog-Algorithm")!=="GOOG4-RSA-SHA256"||!/^(?:[0-9a-f]{2}){128,512}$/.test(u.searchParams.get("X-Goog-Signature")||"")||!/^\d{8}T\d{6}Z$/.test(u.searchParams.get("X-Goog-Date")||"")||!u.searchParams.get("X-Goog-Credential")||!/^\d{1,3}$/.test(u.searchParams.get("X-Goog-Expires")||"")||Number(u.searchParams.get("X-Goog-Expires"))<1||Number(u.searchParams.get("X-Goog-Expires"))>600)throw Error("TEST_INPUT");
    if(run!==null&&(run!==m[2]||project!==m[1]))throw Error("TEST_INPUT");run=m[2];project=m[1];
    if(k==="write"&&!u.searchParams.get("X-Goog-SignedHeaders")?.includes("x-goog-if-generation-match"))throw Error("TEST_INPUT");
   }

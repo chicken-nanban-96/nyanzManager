@@ -52,8 +52,12 @@ function nfGcsReserveCandidate_(d,store,kind,bytes){
  // Conservative per-operation reservations are persisted BEFORE any byte
  // request. An ambiguous or failed request cannot silently spend twice.
  const month=new Date(d.nowMs()).toISOString().slice(0,7),id="gcs-usage-"+month,doc=store.get(id),old=doc?.value?.usage??null;
- const limit=kind==="serve"?nyanzGcsMigration_.limits.liveServe:kind==="backup"?8*1024**3:kind==="copy"||kind==="verify"?4*1024**3:nyanzGcsMigration_.limits.testTransfer;
+ // The Tokyo rate is not covered by the US free transfer allocation.
+ // Both limits are conservative request reservations, not billing hard caps.
+ const tokyo=(d.properties.get("P03L_GCS_CANDIDATE_BUCKET")||"").endsWith("-asia-northeast1"),egressLimit=(tokyo?12:80)*1024**3;
+ const limit=kind==="serve"?egressLimit:kind==="backup"?8*1024**3:kind==="copy"||kind==="verify"?4*1024**3:nyanzGcsMigration_.limits.testTransfer;
  const usage=nyanzGcsMigration_.reserveUsage(old,{month,kind,bytes,limit});
+ nfAssert_(["serve","backup","verify"].reduce((n,k)=>n+(usage.counts[k]??0),0)<=egressLimit,"GCS_BUDGET_LIMIT");
  nfGcsSaveCandidate_(store,[{id,version:doc?.version??null,value:{kind:"gcsUsage",usage,reservation:d.uuid()}}])
 }
 function nfGcsStepCandidate_(d){

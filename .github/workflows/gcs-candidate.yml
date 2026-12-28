@@ -20,6 +20,7 @@ jobs:
       - run: bash -n scripts/prepare-gcs-test.sh
       - run: bash -n scripts/prepare-gcs-production.sh
       - run: bash -n scripts/prepare-gcs-benchmark.sh
+      - run: bash -n scripts/gcs-initial-setup.sh
       - run: node tests/gcs-benchmark-checks.mjs
       - run: node scripts/build-gcs-owner-candidate.mjs --out "$RUNNER_TEMP/gcs-owner-candidate"
       - run: node tests/gcs-owner-candidate-checks.mjs

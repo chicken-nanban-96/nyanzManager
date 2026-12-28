@@ -28,4 +28,7 @@ run gcloud storage buckets add-iam-policy-binding "$bucket" --member="serviceAcc
 run gcloud storage buckets add-iam-policy-binding "$bucket" --member="user:$principal" --role=roles/storage.objectCreator
 run gcloud storage buckets add-iam-policy-binding "$bucket" --member="user:$principal" --role=roles/storage.objectViewer
 printf "\nCandidate script property values (non-secret):\nP03L_GCS_CANDIDATE_BUCKET=%s\nP03L_GCS_CANDIDATE_SIGNER=%s\n" "${bucket#gs://}" "$sa"
+if [[ "$mode" == "--apply" ]]; then
+ gcloud storage buckets describe "$bucket" --project="$project" --raw --format=json | python3 -c 'import json,sys;b=json.load(sys.stdin);i=b.get("iamConfiguration",{});assert i.get("publicAccessPrevention")=="enforced" and i.get("uniformBucketLevelAccess",{}).get("enabled") is True and b.get("storageClass")=="STANDARD" and str(b.get("location","")).lower()==sys.argv[1] and not b.get("lifecycle",{}).get("rule",[]),"Production bucket safety check failed"' "$location"
+fi
 echo "No migration approval or storage-mode flags set. No originals copied."
