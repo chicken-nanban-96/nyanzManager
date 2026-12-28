@@ -18,3 +18,6 @@ Read-only folder inventory on 2026-12-28: 88 media-like files (1,167,384,410 byt
 5. Run full regressions and actual bounded region comparison, then prepare a single final GAS deployment and cutover. Do not switch production before all gates pass.
 
 References: https://cloud.google.com/storage/pricing ; https://docs.cloud.google.com/storage/docs/access-control/signed-urls ; https://docs.cloud.google.com/storage/docs/performing-resumable-uploads .
+
+## Budget-first setup
+The test provisioning script now creates a 500 JPY project budget with 100/200/300/500 JPY notification thresholds before creating buckets. Existing named budget is not duplicated; inspect its settings. Unlinked billing or currency mismatch stops the setup; no automatic billing linking or card registration. Dry run by default. Actual execution needs owner's authenticated Cloud Shell. No original files are transferred. Official command reference: https://docs.cloud.google.com/sdk/gcloud/reference/billing/budgets/create .

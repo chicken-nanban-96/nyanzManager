@@ -13,6 +13,16 @@ gcloud billing projects describe "$project" --format='value(billingEnabled)'
 if [[ "$mode" == "--apply" ]]; then
  [[ "$(gcloud billing projects describe "$project" --format='value(billingEnabled)')" == "True" ]] || { echo "Billing not enabled; stop" >&2; exit 3; }
 fi
+billing=$(gcloud billing projects describe "$project" --format='value(billingAccountName)')
+billing="${billing#billingAccounts/}"
+[[ "$billing" =~ ^[A-Za-z0-9-]+$ ]] || { echo "No linked billing account; stop" >&2; exit 3; }
+budget_name="Nyanz Cloud Storage 500 JPY $project"
+budget_id=$(gcloud billing budgets list --billing-account="$billing" --filter="displayName='$budget_name'" --format='value(name)')
+if [[ -z "$budget_id" ]]; then
+ run gcloud billing budgets create --billing-account="$billing" --display-name="$budget_name" --budget-amount=500JPY --filter-projects="projects/$number" --threshold-rule=percent=0.2 --threshold-rule=percent=0.4 --threshold-rule=percent=0.6 --threshold-rule=percent=1.0
+else
+ echo "Existing budget found; verify its amount, project filter and notification recipients before use."
+fi
 run gcloud services enable storage.googleapis.com iamcredentials.googleapis.com --project="$project"
 sa="nyanz-gcs-test@$project.iam.gserviceaccount.com"
 if ! gcloud iam service-accounts describe "$sa" --project="$project" >/dev/null 2>&1; then run gcloud iam service-accounts create nyanz-gcs-test --display-name="Nyanz test read signer" --project="$project"; fi
@@ -30,4 +40,4 @@ for location in us-west1 asia-northeast1; do
  run gcloud storage buckets add-iam-policy-binding "$bucket" --member="user:$principal" --role=roles/storage.objectCreator
  run gcloud storage buckets add-iam-policy-binding "$bucket" --member="user:$principal" --role=roles/storage.objectViewer
 done
-echo "No uploads performed. Configure budget alerts, verify bucket IAM/CORS and the test ledger before tests."
+echo "No uploads performed. Confirm budget recipients and amount, bucket IAM/CORS and test ledger before tests."
