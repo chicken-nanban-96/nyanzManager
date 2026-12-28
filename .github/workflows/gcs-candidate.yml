@@ -1,0 +1,23 @@
+name: Cloud Storage candidate (offline)
+on:
+  push:
+    branches: [cloud-storage-migration-candidate]
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node tests/gcs-candidate-checks.mjs
+      - run: node tests/incremental-sha256-checks.mjs
+      - run: bash -n scripts/prepare-gcs-test.sh
+      - run: node tests/native-firestore-checks.mjs
+      - run: node tests/firestore-logical-archive-checks.mjs
+      - run: node tests/direct-drive-read-checks.mjs

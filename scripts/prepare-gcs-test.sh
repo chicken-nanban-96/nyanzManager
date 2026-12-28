@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# No automatic billing changes, no production creation, no data upload.
+# Dry run unless --apply is specified. Run in Cloud Shell after checking billing.
+project="${1:-}"; principal="${2:-}"; mode="${3:-}"
+[[ "$project" =~ ^[a-z][a-z0-9-]{4,28}[a-z0-9]$ ]] || { echo "Usage: $0 PROJECT OWNER_EMAIL [--apply]" >&2; exit 2; }
+[[ "$principal" =~ ^[A-Za-z0-9._+%-]+@gmail\.com$ ]] || { echo "Expected owner Gmail" >&2; exit 2; }
+[[ -z "$mode" || "$mode" == "--apply" ]] || exit 2
+run() { printf '%q ' "$@"; printf '\n'; if [[ "$mode" == "--apply" ]]; then "$@"; fi; }
+number=$(gcloud projects describe "$project" --format='value(projectNumber)')
+[[ "$number" =~ ^[0-9]+$ ]] || exit 2
+gcloud billing projects describe "$project" --format='value(billingEnabled)' 
+if [[ "$mode" == "--apply" ]]; then
+ [[ "$(gcloud billing projects describe "$project" --format='value(billingEnabled)')" == "True" ]] || { echo "Billing not enabled; stop" >&2; exit 3; }
+fi
+run gcloud services enable storage.googleapis.com iamcredentials.googleapis.com --project="$project"
+sa="nyanz-gcs-test@$project.iam.gserviceaccount.com"
+if ! gcloud iam service-accounts describe "$sa" --project="$project" >/dev/null 2>&1; then run gcloud iam service-accounts create nyanz-gcs-test --display-name="Nyanz test read signer" --project="$project"; fi
+run gcloud iam service-accounts add-iam-policy-binding "$sa" --member="user:$principal" --role=roles/iam.serviceAccountTokenCreator --project="$project"
+cors=$(mktemp); trap 'rm -f "$cors"' EXIT
+printf '%s\n' '[{"origin":["https://chicken-nanban-96.github.io"],"method":["GET","HEAD","PUT","POST"],"responseHeader":["Content-Type","Content-Range","Range","Location","ETag","x-goog-generation"],"maxAgeSeconds":3600}]' >"$cors"
+for location in us-west1 asia-northeast1; do
+ bucket="gs://nyanz-test-$number-$location"
+ if gcloud storage buckets describe "$bucket" --project="$project" >/dev/null 2>&1; then
+   echo "Existing bucket: $bucket; inspect manually, no modifications made" >&2; continue
+ fi
+ run gcloud storage buckets create "$bucket" --project="$project" --location="$location" --default-storage-class=STANDARD --uniform-bucket-level-access --public-access-prevention --soft-delete-duration=0s
+ run gcloud storage buckets update "$bucket" --cors-file="$cors"
+ run gcloud storage buckets add-iam-policy-binding "$bucket" --member="serviceAccount:$sa" --role=roles/storage.objectViewer
+ run gcloud storage buckets add-iam-policy-binding "$bucket" --member="user:$principal" --role=roles/storage.objectCreator
+ run gcloud storage buckets add-iam-policy-binding "$bucket" --member="user:$principal" --role=roles/storage.objectViewer
+done
+echo "No uploads performed. Configure budget alerts, verify bucket IAM/CORS and the test ledger before tests."
