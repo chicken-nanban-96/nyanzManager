@@ -90,6 +90,7 @@ try{
   await a.set('#edit-form [name="title"]',"架空スキャン入力");
   await a.click('.attachment-source-trigger');
   assert.ok(await a.evaluate("(()=>{const f=document.querySelector('[data-source-choice=file]'),s=document.querySelector('[data-source-choice=scan]');const a=getComputedStyle(f),b=getComputedStyle(s);return !!s.querySelector('svg')&&['borderColor','borderWidth','borderRadius','backgroundColor','fontSize','fontWeight','minHeight','padding'].every(k=>a[k]===b[k])})()"));
+  assert.equal(await a.evaluate("document.querySelectorAll('.attachment-source-options .attachment-source-icon svg').length"),4);
   await a.click('[data-action="scanDocument"]');
   await a.ready("!!document.querySelector('dialog.document-scan[open]')");
   assert.equal(await a.evaluate("document.querySelectorAll('.document-scan [data-scan-input]').length"),2);
