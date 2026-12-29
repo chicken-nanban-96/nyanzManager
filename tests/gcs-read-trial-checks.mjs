@@ -54,3 +54,17 @@ console.log("PASS: 3.4 MiB PDF direct route, explicit-only legacy, small-image d
  c.clear();
 }
 console.log("PASS: opened GCS video thumbnail generation and shared reuse without a GAS binary read");
+
+{
+ const images=[{...m,id:"local-small-photo",mime:"image/jpeg",name:"small.jpg",ext:"jpg",size:100000},{...m,id:"local-large-photo",mime:"image/png",name:"large.png",ext:"png",size:8*1024*1024},{...m,id:"local-heic-photo",mime:"image/heic",name:"photo.heic",ext:"heic",size:3*1024*1024}],actions=[];
+ const runner=fn=>fn(async(action,p)=>{actions.push(action);assert.equal(action,"media.openDrive");const x=images.find(i=>i.id===p.id);return {ok:true,data:{id:x.id,mime:x.mime,size:x.size,url,expiresAt:Math.floor(Date.now()/1000)+300}}});
+ const c=createConnectedMedia({signedLinks:true,run:runner,previewRun:runner,uuid:()=>"unused",makeThumbnail:()=>{throw Error("no image conversion")},makeURL:()=>{throw Error("no image bytes")},revokeURL:()=>{}});
+ c.configure({maxFile:1024**3,largeUploads:true,directView:true,batchPreview:true});c.install(images);
+ const out=await c.previewMany(images.map(x=>x.id));for(const x of images){assert.equal(out.get(x.id).data.url,url);assert.equal(c.thumbnailUrl(x.id),url);assert.equal(c.thumbnailNeedsSync(x.id),false);assert.equal(c.bytes(x.id),null)}
+ assert.deepEqual(actions,["media.openDrive","media.openDrive","media.openDrive"]);
+ await c.previewMany(images.map(x=>x.id));assert.equal(actions.length,3);
+ c.clear();c.configure({maxFile:1024**3,largeUploads:true,directView:false,batchPreview:true});c.install(images);
+ assert.equal((await c.preview(images[1].id)).code,"GCS_DIRECT_UNAVAILABLE");
+ assert.equal(actions.length,3);
+}
+console.log("PASS: original-quality signed photo previews irrespective of size, without derivatives or GAS binary reads");
