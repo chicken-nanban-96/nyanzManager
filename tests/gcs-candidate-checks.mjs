@@ -10,7 +10,7 @@ const m={id:"local-fixture-admin-a",name:"fixture.mp4",mime:"video/mp4",ext:"mp4
 const rows=[{id:"m-"+m.id,version:"v1",value:{kind:"media",value:m,order:1024,access:["fixture-admin","fixture-member"]}}],entry=inventory(head,rows,hash).entries[0];
 const h=createIncrementalSHA256();h.update(bytes.subarray(0,65));const cp=h.checkpoint(),h2=createIncrementalSHA256(cp);h2.update(bytes.subarray(65));assert.equal(h2.digest(),digest);assert.throws(()=>createIncrementalSHA256({...cp,total:66}));
 const bucket="nyanz-test-123-us-west1",signer="nyanz-gcs-test@fixture-project.iam.gserviceaccount.com",startUrl="https://storage.googleapis.com/upload/storage/v1/b/"+bucket+"/o",session=startUrl+"?uploadType=resumable&upload_id=fixture",clock=Date.parse("2026-12-28T00:00:00Z");
-let saved=null,uploaded=0,signed=0,requests=0,corrupt=false;
+let saved=null,uploaded=0,signed=0,requests=0,corrupt=false,lastRangeUrl=null;
 const meta=()=>({bucket,name:entry.key,size:String(bytes.length),contentType:m.mime,metadata:{nyanzSha256:digest},generation:"123456",crc32c:"AAAAAA=="});
 const response=(status,body=null,headers={})=>({status,text:body?JSON.stringify(body):"",headers});
 const gcs=createGcsObjectPort({bucket,signer,hash,base64Text:enc,base64Hex:hex,now:()=>clock,request:r=>{
@@ -18,7 +18,7 @@ const gcs=createGcsObjectPort({bucket,signer,hash,base64Text:enc,base64Hex:hex,n
  if(r.url.startsWith("https://iamcredentials.googleapis.com/")){assert.equal(r.authenticated,true);const s=Buffer.from(JSON.parse(r.text).payload,"base64").toString();assert.match(s,/GOOG4-RSA-SHA256\n20261228T000000Z\n20261228\/auto\/storage\/goog4_request\n[a-f0-9]{64}/);signed++;return response(200,{signedBlob:Buffer.alloc(256,1).toString("base64")})}
  if(r.method==="post"){assert.ok(r.url.includes("ifGenerationMatch=0"));assert.equal(JSON.parse(r.text).cacheControl,"private, no-store");assert.equal(r.authenticated,true);return response(200,null,{Location:session})}
  if(r.method==="put"){assert.equal(r.url,session);assert.equal(r.authenticated,false);if(r.headers["Content-Range"].startsWith("bytes */"))return saved?response(200,meta()):response(308,null,uploaded?{Range:"bytes=0-"+(uploaded-1)}:{});const p=/^bytes (\d+)-(\d+)\/(\d+)$/.exec(r.headers["Content-Range"]);assert.equal(Number(p[1]),uploaded);assert.deepEqual(r.bytes,bytes.slice(uploaded,uploaded+r.bytes.length));uploaded+=r.bytes.length;if(uploaded===bytes.length){saved=bytes.slice();return response(200,meta())}return response(308,null,{Range:"bytes=0-"+(uploaded-1)})}
- if(r.headers?.Range){assert.ok(r.url.includes("generation=123456"));if(r.url.includes("response-content-type"))assert.equal(r.url,"https://storage.googleapis.com/"+bucket+"/"+entry.key+"?generation=123456&response-content-type=application%2Foctet-stream");const [a,b]=r.headers.Range.slice(6).split("-").map(Number),out=saved.slice(a,b+1);if(corrupt&&a===0)out[0]^=1;return {...response(206,null,{"Content-Range":"bytes "+a+"-"+b+"/"+bytes.length}),bytes:out}}
+ if(r.headers?.Range){lastRangeUrl=r.url;assert.ok(r.url.includes("generation=123456"));if(r.url.includes("response-content-type"))assert.equal(r.url,"https://storage.googleapis.com/"+bucket+"/"+entry.key+"?generation=123456&response-content-type=application%2Foctet-stream");const [a,b]=r.headers.Range.slice(6).split("-").map(Number),out=saved.slice(a,b+1);if(corrupt&&a===0)out[0]^=1;return {...response(206,null,{"Content-Range":"bytes "+a+"-"+b+"/"+bytes.length}),bytes:out}}
  return saved?response(200,meta()):response(404);
 }});
 const source={verify:(r,e)=>r.key===m.raw.key&&r.sha256===e.sha256,range:(r,o,n)=>bytes.slice(o,o+n)};
@@ -34,6 +34,9 @@ console.log("PASS: SHA checkpoint, resumable migration, independent digest, CAS 
 
 const heic={...entry,mime:"image/heic"},heicObject=state.object;
 assert.deepEqual(gcs.range(heic,heicObject,0,17),bytes.slice(0,17));
+assert.equal(lastRangeUrl,"https://storage.googleapis.com/"+bucket+"/"+entry.key+"?generation=123456&response-content-type=application%2Foctet-stream");
+assert.deepEqual(gcs.range(entry,state.object,0,17),bytes.slice(0,17));
+assert.equal(lastRangeUrl,"https://storage.googleapis.com/storage/v1/b/"+bucket+"/o/"+entry.key+"?alt=media&generation=123456");
 const nativeLink=gcs.signedGet(heic,heicObject);
 assert.equal(new URL(nativeLink.url).searchParams.has("response-content-type"),false);
 const gasLink=gcs.signedGet(heic,heicObject,{binaryProbe:true});
