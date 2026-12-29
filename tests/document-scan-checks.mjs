@@ -1,0 +1,5 @@
+import assert from "node:assert/strict";
+import {validQuad,projection,pagesPdf} from "../src/app/document-scan.mjs";
+const p=[{x:10,y:20},{x:190,y:30},{x:160,y:280},{x:25,y:260}];assert.ok(validQuad(p,200,300));assert.equal(validQuad([p[0],p[2],p[1],p[3]],200,300),false);
+const map=projection(p);for(const [i,[u,v]] of [[0,0],[1,0],[1,1],[0,1]].entries()){const q=map(u,v);assert.ok(Math.hypot(q.x-p[i].x,q.y-p[i].y)<1e-7)}
+const pdf=pagesPdf([{blob:new Blob([Uint8Array.from([255,216,255,217])]),width:200,height:300},{blob:new Blob([Uint8Array.from([255,216,255,217])]),width:300,height:200}]);const bytes=new Uint8Array(await pdf.arrayBuffer()),text=new TextDecoder("latin1").decode(bytes);assert.ok(text.startsWith("%PDF-1.4"));assert.match(text,/\/Count 2/);const x=Number(/startxref\n(\d+)/.exec(text)[1]);assert.equal(text.slice(x,x+4),"xref");const lines=text.slice(x).split("\n");for(let i=1;i<=8;i++){const o=Number(lines[i+2].slice(0,10));assert.ok(text.slice(o).startsWith(i+" 0 obj"))}console.log("PASS: quadrilateral validation, perspective mapping, multi-page PDF and xref");

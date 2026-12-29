@@ -85,6 +85,16 @@ try{
   await a.resize(390);await a.click('#nav [data-value=home]');
  });
  const title="架空ブラウザ試験メモ",body="下書きから本文を復元";
+ await test("共通添付の書類スキャンを必要時だけ開く・キャンセルで入力保持",async()=>{
+  await a.click('[data-action="go"][data-value="add"]');await a.click('[data-action="new"][data-value="note"]');
+  await a.set('#edit-form [name="title"]',"架空スキャン入力");
+  await a.click('.attachment-source-trigger');await a.click('[data-action="scanDocument"]');
+  await a.ready("!!document.querySelector('dialog.document-scan[open]')");
+  assert.equal(await a.evaluate("document.querySelectorAll('.document-scan [data-scan-input]').length"),2);
+  await a.click('.document-scan [data-scan=cancel]');await a.ready("!document.querySelector('.document-scan')&&!document.querySelector('#view').inert");
+  assert.equal(await a.evaluate("document.querySelector('#edit-form [name=title]').value"),"架空スキャン入力");
+  await a.click('#header [data-action=back]');await a.click('[data-trash-confirm]');await a.ready("!document.querySelector('#edit-form')");
+ });
  await test("実DOMのメモ入力・下書きなし・明示保存",async()=>{await a.click('[data-action="go"][data-value="add"]');await a.click('[data-action="new"][data-value="note"]');await a.set('#edit-form [name="title"]',title);await a.set('[data-rich="body"] textarea',body);assert.equal(await a.evaluate("document.querySelectorAll('[data-action=persistDraft]').length"),0);assert.equal(await a.evaluate("document.querySelector('#nav').hidden"),false);await a.click('#edit-form button[type=submit]');await a.ready("!document.querySelector('#edit-form')&&document.querySelector('#view').textContent.includes("+JSON.stringify(title)+")")});
  const b=await tab(debug);await b.role("member");
  const c=await tab(debug);await c.role("admin");

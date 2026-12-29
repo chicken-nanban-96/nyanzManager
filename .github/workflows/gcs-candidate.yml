@@ -34,6 +34,7 @@ jobs:
           cmp gas/gcs-live-candidate/appsscript.json "$RUNNER_TEMP/gcs-owner-candidate/appsscript.json"
       - run: node tests/gcs-owner-candidate-checks.mjs
       - run: node tests/gcs-read-trial-checks.mjs
+      - run: node tests/document-scan-checks.mjs
       - run: node tests/gcs-storage-adapter-checks.mjs
       - run: node tests/gcs-upload-client-checks.mjs
       - run: node tests/gcs-cutover-checks.mjs
