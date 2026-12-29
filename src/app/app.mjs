@@ -82,7 +82,7 @@ const navSession=crypto.randomUUID(),trail=new Map();let pending=null,restore=nu
 const entry=()=>({nyanz:true,navSession,depth,state});
 const url=()=>"#screen="+depth;
 function remember(){trail.set(depth,state);try{history.replaceState(entry(),"",url())}catch{}}
-function changeState(patch){state={...state,...(Object.hasOwn(patch,"recordPage")?{}:{recordPage:0}),...patch};remember();render()}
+function changeState(patch){const panel=view.querySelector?.("[data-medical-filter-details]");state={...state,...(panel&&["visits","examinations"].includes(state.route)?{medicalDetailsOpen:panel.open===true}:{}),...(Object.hasOwn(patch,"recordPage")?{}:{recordPage:0}),...patch};remember();render()}
 // Bound the DOM for long lists. Filtering/sorting still covers the complete loaded view.
 const recordPageSize=30;
 function recordPage(rs){const pages=Math.max(1,Math.ceil(rs.length/recordPageSize)),page=Math.min(pages-1,Math.max(0,Number.isSafeInteger(state.recordPage)?state.recordPage:0)),start=page*recordPageSize,end=Math.min(rs.length,start+recordPageSize);const controls=pages>1?'<div class="toolbar" aria-label="ページ移動">'+(page?btn("前の30件","recordPage",String(page-1)):"")+'<span>'+String(start+1)+'〜'+end+' / '+rs.length+'件</span>'+(page+1<pages?btn("次の30件","recordPage",String(page+1)):"")+'</div>':"";return {items:rs.slice(start,end),controls};}
@@ -177,7 +177,7 @@ function profile(c){
 }
 function profileSettingsScreen(){const sections=settings().profileSections;return head("プロフィールの表示項目",btn("キャンセル","back"))+section("個人設定",'<form id="profile-settings-form"><p class="muted">全猫共通の個人設定です。記録や代表写真は変更しません。</p>'+sections.slice().sort((a,b)=>a.rank-b.rank).map(x=>'<div class="home-setting">'+check(profileLabels[x.key],"profileSection",x.visible,x.key)+select("順番","profile-"+x.key,sections.map((_,i)=>[String(i),String(i+1)]),String(x.rank))+'</div>').join("")+'<p id="profile-settings-error" class="error"></p><button class="primary wide" type="submit">保存</button></form>')}
 
-function medicalFilters(type){const f=state.recordFilters||{};return '<details'+(Object.values(f).some(Boolean)?" open":"")+'><summary>期間・病院'+(type==="examination"?"・検査種類":"")+'で絞り込む</summary><form id="medical-filter-form">'+field("開始日","from",f.from||"","date")+field("終了日","to",f.to||"","date")+select("病院","hospital",[["","すべて"],...opts("hospital")],f.hospitalId||"")+(type==="examination"?select("検査種類","examtype",[["","すべて"],...opts("examinationType")],f.examTypeId||""):"")+'<div class="toolbar"><button type="submit">適用</button>'+btn("解除","clearMedicalFilters")+'</div><p id="medical-filter-error" role="alert" class="error"></p></form></details>'}
+function medicalFilters(type){const f=state.recordFilters||{};return '<details data-medical-filter-details'+(state.medicalDetailsOpen===true?" open":"")+'><summary>期間・病院'+(type==="examination"?"・検査種類":"")+'で絞り込む</summary><form id="medical-filter-form">'+field("開始日","from",f.from||"","date")+field("終了日","to",f.to||"","date")+select("病院","hospital",[["","すべて"],...opts("hospital")],f.hospitalId||"")+(type==="examination"?select("検査種類","examtype",[["","すべて"],...opts("examinationType")],f.examTypeId||""):"")+'<div class="toolbar"><button type="submit">適用</button>'+btn("解除","clearMedicalFilters")+'</div><p id="medical-filter-error" role="alert" class="error"></p></form></details>'}
 // Imported visit headings are preserved in the original editable body; hide
 // only a redundant, exact leading date on the read-only display.
 function visitCommonView(r){

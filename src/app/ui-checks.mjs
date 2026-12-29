@@ -138,6 +138,8 @@ function uiChecks(makeBrowser){
   b.api.changeState({filter:[otherCat]});if(b.html().includes(link(hit)))return false;
   b.api.changeState({filter:[],recordFilters:{from:date,to:"2001-02-04"}});return b.html().includes(link(hit))&&b.html().includes(link(miss))&&b.html().includes('data-action="examFilter" data-value="" aria-pressed="false"');
  });
+
+ test("診察の独立トグル・期間指定は詳細条件を自動展開しない",()=>{const b=makeBrowser();b.api.route("visits");const open=()=>b.html().includes("<details data-medical-filter-details open>");if(open())return false;for(const f of [{solensiaOnly:true},{examOnly:true},{solensiaOnly:true,examOnly:true},{from:"2000-01-01"}]){b.api.changeState({recordFilters:f});if(open())return false}b.api.changeState({medicalDetailsOpen:true});if(!open())return false;b.api.changeState({recordFilters:{examOnly:true}});if(!open())return false;b.api.changeState({medicalDetailsOpen:false});return !open()});
  return out;
 }
 export {uiChecks};
