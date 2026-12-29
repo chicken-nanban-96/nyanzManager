@@ -128,6 +128,16 @@ function uiChecks(makeBrowser){
   b.api.route("detail",{type:"examination",id:good.item.id});if(!b.html().includes(base.title))return false;
   if(!d.save("examination",{...base,date:"2000-01-02"},good.item).ok)return false;b.api.route("detail",{type:"visit",id:v.id});return !b.html().includes(link)&&d.get("visit",v.id).revision===v.revision;
  });
+
+ test("検査結果ありトグルは猫・ソレンシア・日付の絞り込みと併用できる",()=>{const b=makeBrowser(),d=b.api.data,v=d.get("visit","visit-a"),cat=v.cats[0].catId,otherCat=v.cats[1].catId,t=d.list("examinationType")[0],date="2001-02-03";
+  const payload={date,hospitalId:v.hospitalId,doctorKind:"none",doctorName:"",cats:v.cats.map((c,i)=>({catId:c.catId,weightGrams:null,body:i===0?b.api.solensiaPacket({value:c.body,attachments:c.attachments},true):{value:c.body,attachments:c.attachments}})),commonBody:""};
+  const hit=d.save("visit",payload),miss=d.save("visit",{...payload,date:"2001-02-04"}),exam=d.save("examination",{date,hospitalId:v.hospitalId,catId:cat,examinationTypeId:t.id,title:"検査絞り込み試験",body:""});if(!hit.ok||!miss.ok||!exam.ok)return false;
+  const link=r=>'data-value="visit|'+r.item.id+'"',pressed='data-action="examFilter" data-value="" aria-pressed="true"';
+  b.api.route("visits",{recordFilters:{examOnly:true,from:date,to:"2001-02-04"}});let h=b.html();if(!h.includes(pressed)||!h.includes(link(hit))||h.includes(link(miss)))return false;
+  b.api.changeState({recordFilters:{examOnly:true,solensiaOnly:true,from:date,to:"2001-02-04"}});if(!b.html().includes(link(hit))||b.html().includes(link(miss)))return false;
+  b.api.changeState({filter:[otherCat]});if(b.html().includes(link(hit)))return false;
+  b.api.changeState({filter:[],recordFilters:{from:date,to:"2001-02-04"}});return b.html().includes(link(hit))&&b.html().includes(link(miss))&&b.html().includes('data-action="examFilter" data-value="" aria-pressed="false"');
+ });
  return out;
 }
 export {uiChecks};
