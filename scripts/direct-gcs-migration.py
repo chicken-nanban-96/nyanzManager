@@ -55,6 +55,8 @@ class API:
                 self.token=cmd("gcloud","auth","print-access-token","--account="+OWNER)
                 self.issued=time.monotonic()
             h["Authorization"]="Bearer "+self.token
+            # Explicit consumer project for Drive API; never send to resumable session URLs.
+            if u.hostname=="www.googleapis.com": h["X-Goog-User-Project"]=GCS
         # Retry only explicitly transient Drive GET responses, before any
         # successful response body is consumed. No replay of writes or partial downloads.
         service="DRIVE" if u.hostname=="www.googleapis.com" else "FIRESTORE" if u.hostname=="firestore.googleapis.com" else "GCS"
