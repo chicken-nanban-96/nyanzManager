@@ -11,3 +11,21 @@ const cfg={bucket:"fixture-bucket",signer:"fixture@fixture-project.iam.gservicea
 const portfn=new Function("nfAssert_","nfSame_","nfOk_","nfNo_","nyanzGcsPort_","nyanzGcsMigration_",src+"\nnfGcsReserveCandidate_=(d,s,k,n)=>{if(k!=='serve')throw Error('bad kind');s.reserve(n)};return nfGcsReadTrialPort_;")((x,c)=>{if(!x)throw Error(c)},(a,b)=>JSON.stringify(a)===JSON.stringify(b),data=>({ok:true,data}),code=>({ok:false,code}),{createGcsObjectPort:()=>({signedGet:(spec,obj)=>{count++;assert.equal(obj.key,key);return {url,expiresAt:now+300}}})},{});
 const store={get:k=>docs.get(k),reserve:n=>reserved+=n},drive={openOriginal:()=>({ok:true,data:{driveId:"drive-original"}})};assert.equal(portfn(d,store,drive),drive);p.set("P03L_GCS_READ_TRIAL","YES");const trial=portfn(d,store,drive);assert.equal(trial.openOriginal(raw,meta,"fixture-member",["fixture-admin"]).code,"NOT_FOUND");assert.equal(count,0);assert.equal(trial.openOriginal(raw,meta,"fixture-member",["fixture-admin","fixture-member"]).data.url,url);assert.equal(reserved,m.size);assert.equal(count,1);docs.delete("gcs-proof-"+key);assert.equal(trial.openOriginal(raw,meta,"fixture-admin",["fixture-admin"]).data.driveId,"drive-original");assert.equal(count,1);
 console.log("PASS: native signed media URL, no extra Google authorization, URL disposal, ACL, quota reservation, disabled-by-default read trial");
+
+
+// Foreground and visible-image preview never silently revert to the old binary
+// transport when the direct read trial is disabled or a proof is missing.
+{
+ const pdf={...m,id:"local-pdf",mime:"application/pdf",name:"fixture.pdf",ext:"pdf",size:3565158},pic={...m,id:"local-image",mime:"image/jpeg",name:"fixture.jpg",ext:"jpg",size:200000};
+ let actions=[],stages=[],available=false;
+ const runner=fn=>fn(async(action,p)=>{actions.push(action);if(action==="media.openDrive"){const x=p.id===pdf.id?pdf:pic;return {ok:true,data:available?{id:x.id,mime:x.mime,size:x.size,url,expiresAt:Math.floor(Date.now()/1000)+300}:{id:x.id,mime:x.mime,driveId:"old-drive"}}}if(action==="media.thumbnail.get")return {ok:false,code:"THUMBNAIL_NOT_FOUND"};if(action==="media.readNative")return {ok:false,code:"TEST_LEGACY"};throw Error(action)});
+ const c=createConnectedMedia({signedLinks:true,run:runner,previewRun:runner,uuid:()=>"unused",makeURL:()=>{throw Error("unexpected bytes")}});
+ c.configure({maxFile:1024**3,largeUploads:true,directView:true,nativeOriginals:true,batchPreview:true});c.install([pdf,pic]);
+ assert.equal((await c.load(pdf.id,undefined,x=>stages.push(x.phase))).code,"GCS_DIRECT_UNAVAILABLE");
+ assert.deepEqual(actions,["media.openDrive"]);assert.deepEqual(stages,["prepare","link"]);
+ available=true;actions=[];stages=[];assert.ok((await c.load(pdf.id,undefined,x=>stages.push(x.phase))).ok);assert.deepEqual(actions,["media.openDrive"]);assert.deepEqual(stages,["prepare","link","direct"]);assert.equal(c.bytes(pdf.id),null);
+ actions=[];assert.ok((await c.previewMany([pic.id])).get(pic.id).ok);assert.deepEqual(actions,["media.openDrive"]);assert.equal(c.bytes(pic.id),null);
+ actions=[];assert.equal((await c.load(pdf.id,undefined,()=>{},undefined,{legacy:true})).code,"TEST_LEGACY");assert.deepEqual(actions,["media.readNative"]);
+ c.clear();c.configure({maxFile:1024**3,largeUploads:true,nativeOriginals:true,directView:false});c.install([pdf]);actions=[];assert.equal((await c.load(pdf.id)).code,"GCS_DIRECT_UNAVAILABLE");assert.deepEqual(actions,[]);assert.equal(c.signedAvailable(pdf.id),true)
+}
+console.log("PASS: 3.4 MiB PDF direct route, explicit-only legacy, small-image direct preview and unavailable route reporting");

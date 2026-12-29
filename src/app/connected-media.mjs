@@ -120,18 +120,23 @@ function createConnectedMedia({run,previewRun=run,refreshLimits=null,sendDirect,
  async function load(id,runner=run,progress=()=>{},signal,{legacy=false}={}){
   const e=epoch,cancelled=()=>signal?.aborted||e!==epoch;
   if(cancelled())return no("CANCELLED");
-  const initial=known.get(id);if(initial)progress({n:0,total:initial.size});
+  const initial=known.get(id);if(legacy)forgetSigned(id);if(initial)progress({phase:"prepare",n:0,total:initial.size});
   return runner(async call=>{
    if(cancelled())return no("CANCELLED");
    const k=known.get(id);if(k&&url(id)){progress({n:k.size,total:k.size});return {ok:true,code:"OK",data:{...k}}}
    // Native GCS media source: obtain one authorized short-lived URL, not bytes.
-   if(!legacy&&runner===run&&signedLinks&&k&&canOpenDrive(id)){
+   if(!legacy&&signedLinks&&k&&published.has(id)){
+    // Do not silently download the full original through GAS if direct
+    // storage access is disabled or this original is not migrated yet.
+    if(!directView)return no("GCS_DIRECT_UNAVAILABLE");
+    progress({phase:"link",n:0,total:k.size});
     const z=await call("media.openDrive",{id},{signal});if(cancelled())return no("CANCELLED");
-    if(!z.ok)return z;
-    if(z.data?.url!==undefined){const link=signedOriginal(z.data,k);if(!link)return no("GCS_INVALID_RESPONSE");signedUrls.set(id,link);return {ok:true,code:"OK",data:{...k}}}
-    // A server without the read trial still returns the old Drive ID.
-    // Continue using the server-mediated transfer, without extra consent.
+    if(!z.ok)return z.code==="NOT_IMPLEMENTED"?no("GCS_DIRECT_UNAVAILABLE"):z;
+    if(z.data?.url===undefined)return no("GCS_DIRECT_UNAVAILABLE");
+    const link=signedOriginal(z.data,k);if(!link)return no("GCS_INVALID_RESPONSE");
+    signedUrls.set(id,link);progress({phase:"direct",n:0,total:k.size});return {ok:true,code:"OK",data:{...k}}
    }
+   if(k)progress({phase:"legacy",n:0,total:k.size});
    if(largeUploads&&k?.size>Math.min(hardMax,cacheLimit)){
     if(partial&&(partial.id!==id||partial.size!==k.size||partial.sha256!==k.sha256))partial=null;
     const saved=partial;partial=null;
@@ -203,6 +208,12 @@ function createConnectedMedia({run,previewRun=run,refreshLimits=null,sendDirect,
   const e=epoch,m=known.get(id);if(!m||(!m.mime.startsWith("image/")&&m.mime!=="application/pdf"&&!m.mime.startsWith("video/")))return no("MEDIA_TYPE");
   const isImage=m.mime.startsWith("image/"),isVideo=m.mime.startsWith("video/"),runner=explicit?run:previewRun;
   if(explicit)missingPreviews.delete(id);else if(missingPreviews.has(id)&&!url(id)&&!thumbnailUrl(id))return no(missingPreviews.get(id));
+  if(smallImage(m)&&signedLinks&&published.has(id)&&!cache.has(id)){
+   const cached=thumbnailUrl(id)||url(id);if(cached)return {ok:true,data:{url:cached}};
+   const z=await load(id,runner);if(z.ok&&url(id))return {ok:true,data:{url:url(id)}};
+   if(!z.ok&&!["BUSY","CANCELLED","UNAUTHENTICATED","SESSION_EXPIRED","FORBIDDEN","NOT_FOUND","FIRESTORE_QUOTA"].includes(z.code)){const fallback=await sharedPreview(id,false,runner);if(fallback.ok)return fallback}
+   return z.ok?no("THUMBNAIL_UNAVAILABLE"):z
+  }
   if(smallImage(m)){const cached=thumbnailUrl(id);if(cached)return {ok:true,data:{url:cached}};const z=await load(id,runner);if(z.ok&&thumbnailUrl(id))return {ok:true,data:{url:thumbnailUrl(id)}};if(!z.ok&&!["BUSY","CANCELLED","UNAUTHENTICATED","SESSION_EXPIRED","FORBIDDEN","NOT_FOUND","FIRESTORE_QUOTA"].includes(z.code)){const fallback=await sharedPreview(id,false,runner);if(fallback.ok)return fallback}return z.ok?no("THUMBNAIL_UNAVAILABLE"):z}
   let prior=thumbnailUrl(id);
   // Prefer bytes already in memory. Never fetch the original again just to
@@ -241,7 +252,7 @@ function createConnectedMedia({run,previewRun=run,refreshLimits=null,sendDirect,
    const cached=thumbnailUrl(id);
    if(cached&&!thumbnailNeedsSync(id)){out.set(id,{ok:true,data:{url:cached}});continue}
    if(missingPreviews.has(id)&&!url(id)&&!cached){out.set(id,no(missingPreviews.get(id)));continue}
-   if(!batchPreview||!published.has(id)||cached||thumbAttempted.has(id))local.push(id);else remote.push(id);
+   if(!batchPreview||!published.has(id)||cached||thumbAttempted.has(id)||(signedLinks&&smallImage(m)))local.push(id);else remote.push(id);
   }
   for(let i=0;i<remote.length;i+=4){
    const keys=remote.slice(i,i+4);if(!batchPreview){local.push(...keys);continue}const z=await previewRun(call=>call("media.preview.batch",{ids:keys}));
@@ -261,7 +272,7 @@ function createConnectedMedia({run,previewRun=run,refreshLimits=null,sendDirect,
   return out;
  }
  function canOpenDrive(id){return directView&&published.has(id)}
- function signedAvailable(id){return signedLinks&&canOpenDrive(id)}
+ function signedAvailable(id){return signedLinks&&published.has(id)}
  async function openDrive(id){
   const e=epoch,m=known.get(id);if(!m||!canOpenDrive(id))return no("NOT_IMPLEMENTED");
   return run(async call=>{const r=await call("media.openDrive",{id});if(!r.ok)return r;if(e!==epoch||!known.has(id))return no("CANCELLED");const v=r.data;if(!v||v.id!==id||v.mime!==m.mime||typeof v.driveId!=="string"||!/^[A-Za-z0-9_-]{1,200}$/.test(v.driveId))return no("INVALID_RESPONSE");const base="https://drive.google.com/file/d/"+v.driveId;return {ok:true,code:"OK",data:{view:base+"/view",preview:base+"/preview"}}})
