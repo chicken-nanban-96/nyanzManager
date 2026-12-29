@@ -26,3 +26,9 @@ assert.equal(ctx.nfGcsProbeError_({message:"private credential text"}),"OTHER");
 let options;const link={url:"https://storage.googleapis.com/test/path?X-Goog-Credential=a%2Fb"};const good=ctx.nfGcsSignedProbe_({fetch:(u,o)=>{assert.equal(u,link.url);options=o;return {getResponseCode:()=>206,getContent:()=>[1]}}},link,1);assert.equal(good.ok,true);assert.equal(options.escaping,false);assert.equal(options.headers.Range,"bytes=0-0");
 assert.equal(ctx.nfGcsSignedProbe_({fetch:()=>{throw Error("Address unavailable: secret")}},link,1).detail,"ADDRESS_UNAVAILABLE");
 assert.equal(ctx.nfGcsSignedProbe_({fetch:()=>({getResponseCode:()=>403})},link,1).code,"GCS_SIGNED_HTTP_403");
+
+const diagDeps={nowMs:()=>1,hashBytes:()=>"digest",fetch:()=>({getResponseCode:()=>206,getContent:()=>[1],getAllHeaders:()=>({"Content-Range":"bytes 0-0/2"})})};
+assert.equal(ctx.nfGcsDiagRequest_(diagDeps,"https://storage.googleapis.com/example",{},true,1,2,"digest").ok,true);
+assert.equal(ctx.nfGcsDiagRequest_({...diagDeps,fetch:()=>{throw Error("Bandwidth quota exceeded: secret")}},"https://storage.googleapis.com/example",{},true,1,2,"digest").error,"BANDWIDTH_QUOTA");
+assert.equal(ctx.nfGcsDiagRequest_({...diagDeps,fetch:()=>({getResponseCode:()=>403})},"https://storage.googleapis.com/example",{},true,1,2,"digest").status,403);
+assert.equal(typeof ctx.diagnoseNyanzGcsTransport,"function");

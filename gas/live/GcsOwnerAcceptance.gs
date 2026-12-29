@@ -131,3 +131,68 @@ function nfGcsAcceptance_(d){
  }
 }
 function verifyNyanzGcsProviderAcceptance(){return nfOwner_(nfGcsAcceptance_)}
+
+// Read-only transport matrix. No upload, deletion, reference switch or approval.
+// Small existing verified originals only. Charge reservation covers a full
+// response even if a server ignores the range header.
+function nfGcsTransportDiagnostic_(d){
+ const p=d.properties,cfg=nfGcsRequireApproved_(d),st=nfStore_(d,nfState_(d)),gcs=nfGcsCandidatePort_(d,cfg);
+ nfAssert_(p.get("P03L_GCS_STORAGE_MODE")!=="GCS"&&p.get("P03L_GCS_CUTOVER_STATE")===null&&nfGcsWorkerState_(d).phase!=="running","GCS_ACCEPTANCE_STATE");
+ const doc=st.get("gcs-migration-plan")?.value;
+ nfAssert_(doc?.kind==="gcsMigrationPlan"&&doc.cursor===doc.plan.count&&nfSame_(doc.config,cfg),"GCS_NOT_READY");
+ const sorted=doc.plan.entries.filter(e=>e.size<=8*1024*1024).sort((a,b)=>a.size-b.size);
+ nfAssert_(sorted.length>0,"GCS_DIAG_NO_SMALL_FILE");
+ const e=sorted.find(x=>x.mime==="image/heic")||sorted[0],r=nfGcsReceipt_(st,e.key);
+ nfAssert_(r&&nfSame_(gcs.completed(r.spec),r.object),"GCS_OBJECT_CHANGED");
+ const b=encodeURIComponent(cfg.bucket),k=encodeURIComponent(e.key),g=encodeURIComponent(r.object.generation);
+ const jsonPath="/storage/v1/b/"+b+"/o/"+k+"?alt=media&generation="+g;
+ const xmlPath="/"+b+"/"+k+"?generation="+g;
+ const downloadPath="/download"+jsonPath;
+ const token=ScriptApp.getOAuthToken(),n=Math.min(e.size,65536),results=[];
+ const auth={Authorization:"Bearer "+token};
+ let signed=null;
+ try{signed=gcs.signedGet(r.spec,r.object,{ttl:300})}catch(err){results.push({test:"SIGN",error:nfGcsDiagException_(err)})}
+ const probes=[
+ ["JSON_RANGE","https://storage.googleapis.com"+jsonPath,true,true],
+ ["DOWNLOAD_RANGE","https://storage.googleapis.com"+downloadPath,true,true],
+ ["GOOGLEAPIS_RANGE","https://www.googleapis.com"+jsonPath,true,true],
+ ["XML_RANGE","https://storage.googleapis.com"+xmlPath,true,true]
+ ];
+ if(signed)probes.push(["SIGNED_RANGE",signed.url,false,true]);
+ // Full-response controls on small files only, independently digest-verified.
+ if(e.size<=2*1024*1024){
+  probes.push(["DOWNLOAD_FULL","https://storage.googleapis.com"+downloadPath,true,false]);
+  if(signed)probes.push(["SIGNED_FULL",signed.url,false,false])
+ }
+ const hashes=new Map();
+ for(const [test,url,authenticated,range] of probes){
+  const headers={...(authenticated?auth:{}),...(range?{Range:"bytes=0-"+(n-1)}:{})};
+  nfGcsReserveCandidate_(d,st,"serve",e.size);
+  const z=nfGcsDiagRequest_(d,url,headers,range,n,e.size,e.sha256);
+  const {digest,...safe}=z;
+  results.push({test,...safe});
+  if(digest)hashes.set(test,digest)
+ }
+ const rangeHashes=results.filter(x=>x.ok&&x.range).map(x=>hashes.get(x.test));
+ const agreement=rangeHashes.length>=2?new Set(rangeHashes).size===1:null;
+ return nfOk_({diagnostic:true,mime:e.mime,bytes:e.size,sampleBytes:n,agreement,results,cutover:false})
+}
+function nfGcsDiagException_(e){
+ const m=String(e?.message||"");
+ return /bandwidth quota exceeded/i.test(m)?"BANDWIDTH_QUOTA":/response too large|response size|maximum response|limit exceeded.*urlfetch/i.test(m)?"RESPONSE_LIMIT":/address unavailable/i.test(m)?"ADDRESS_UNAVAILABLE":/could not fetch|failed to fetch/i.test(m)?"FETCH_FAILED":/unexpected error/i.test(m)?"UNEXPECTED_ERROR":nfGcsProbeError_(e)
+}
+function nfGcsDiagRequest_(d,url,headers,range,n,size,sha){
+ const start=d.nowMs();
+ try{
+  const res=d.fetch(url,{method:"get",headers,escaping:false,followRedirects:false,muteHttpExceptions:true});
+  const status=res.getResponseCode(),ms=d.nowMs()-start;
+  if(status!==(range?206:200))return {ok:false,range,status,ms};
+  const bytes=new Uint8Array(res.getContent());
+  const digest=d.hashBytes(bytes);
+  const h=res.getAllHeaders(),raw=Object.entries(h).find(([k])=>k.toLowerCase()==="content-range")?.[1];
+  const contentRange=Array.isArray(raw)?raw.length===1?String(raw[0]):null:raw==null?null:String(raw);
+  const ok=range?bytes.length===n&&contentRange==="bytes 0-"+(n-1)+"/"+size:bytes.length===size&&digest===sha;
+  return {ok,range,status,ms,bytes:bytes.length,...(ok?{digest}:{})}
+ }catch(e){return {ok:false,range,error:nfGcsDiagException_(e),ms:d.nowMs()-start}}
+}
+function diagnoseNyanzGcsTransport(){return nfOwner_(nfGcsTransportDiagnostic_)}
