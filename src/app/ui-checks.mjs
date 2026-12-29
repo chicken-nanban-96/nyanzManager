@@ -121,6 +121,9 @@ function uiChecks(makeBrowser){
   if(!good.ok||!wrongDate.ok||wrongHospital&&!wrongHospital.ok||wrongCat&&!wrongCat.ok)return false;
   for(const f of ["list","card","full"]){if(!b.api.recordFormat("visit",f).ok)return false;b.api.route("home");b.api.route("visits");if(!b.html().includes("検査結果あり（"))return false}
   b.api.route("detail",{type:"visit",id:v.id});let html=b.html();const link='data-value="examination|'+good.item.id+'"';if(!html.includes(link)||!html.includes("検査結果（")||html.includes('data-value="examination|'+wrongDate.item.id+'"')||[wrongHospital,wrongCat].filter(Boolean).some(x=>html.includes('data-value="examination|'+x.item.id+'"')))return false;
+  const catStart=html.indexOf('data-visit-cat="'+cat+'"'),catEnd=html.indexOf('data-visit-cat="',catStart+1),linkAt=html.indexOf(link),memoAt=html.indexOf('class="rich-view',catStart);
+  if(catStart<0||memoAt<0||memoAt>=linkAt||linkAt<catStart||(catEnd>=0&&linkAt>=catEnd))return false;
+  b.api.route("reader",{type:"visit",id:v.id});html=b.html();if(!html.includes(link))return false;
   if(d.relations(v).some(x=>x.kind==="visit_examination"&&x.to.id===good.item.id))return false;
   b.api.route("detail",{type:"examination",id:good.item.id});if(!b.html().includes(base.title))return false;
   if(!d.save("examination",{...base,date:"2000-01-02"},good.item).ok)return false;b.api.route("detail",{type:"visit",id:v.id});return !b.html().includes(link)&&d.get("visit",v.id).revision===v.revision;

@@ -390,3 +390,8 @@ body[data-logged-out=true] #header,body[data-logged-out=true] #nav{display:none!
 /* Keep the dialog in the app palette; keyboard focus on controls remains visible. */
 #media-dialog [data-original-progress]{font-variant-numeric:tabular-nums}
 #media-dialog [data-media-cancel]{min-height:44px}
+
+/* Examination links follow each cat’s memo and attachments. */
+.visit-cat-exam-links{margin-top:10px;padding-top:8px;border-top:1px solid var(--line)}
+.visit-cat-exam-links>h4{margin:0 0 4px;font-size:.9rem;font-weight:600;color:var(--accent)}
+.visit-cat-exam-links>.item{min-height:44px;padding-block:5px}
