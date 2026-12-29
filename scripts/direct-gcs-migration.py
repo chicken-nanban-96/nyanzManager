@@ -89,6 +89,19 @@ class Store:
         v=json.loads(x["fields"]["value"]["stringValue"])
         need(x["name"]==NAME+self.ns+"/"+id and v["kind"]==x["fields"]["kind"]["stringValue"],"DOCUMENT_MISMATCH")
         return (x["updateTime"],v)
+    def inventory_rows(self):
+        query={"structuredQuery":{"from":[{"collectionId":self.ns}],"where":{"fieldFilter":{"field":{"fieldPath":"kind"},"op":"IN","value":{"arrayValue":{"values":[{"stringValue":"head"},{"stringValue":"media"}]}}}}}}
+        with self.api.request("POST",BASE+":runQuery",json=query) as r: rows=r.json()
+        result={}
+        for row in rows:
+            doc=row.get("document")
+            if doc is None:continue
+            prefix=NAME+self.ns+"/";name=doc["name"]
+            need(name.startswith(prefix),"DOCUMENT_MISMATCH")
+            id=name[len(prefix):];v=json.loads(doc["fields"]["value"]["stringValue"])
+            need(id not in result and v["kind"]==doc["fields"]["kind"]["stringValue"] and v["kind"] in ("head","media"),"DOCUMENT_MISMATCH")
+            result[id]=(doc["updateTime"],v)
+        return result
     def commit(self,rows,checks=()):
         writes=[]
         for id,old,value in rows:
@@ -120,6 +133,44 @@ def locate(api):
         if not token:break
     need(len(candidates)==1,"MIGRATION_PLAN_NOT_UNIQUE")
     return candidates[0]
+
+def refresh_current_plan(st):
+    """Refresh migration metadata only; leave all clinical records and originals intact."""
+    need(not st.get("gcs-cutover-receipt"),"ALREADY_CUT_OVER")
+    old=st.get("gcs-migration-plan");need(old is not None,"NO_PLAN")
+    v=old[1];cfg={"bucket":BUCKET,"signer":SIGNER}
+    need(v["kind"]=="gcsMigrationPlan" and v["config"]==cfg and v.get("active") is None,"PAUSE_OR_COMPLETE_PREVIOUS_WORKER")
+    rows=st.inventory_rows();h=rows.get("head")
+    need(h and h[1]["kind"]=="head" and h[1]["format"]=="native-v3","INVALID_HEAD")
+    hv=h[1];es=[];seen=set()
+    for id,(_,row) in rows.items():
+        if id=="head":continue
+        m=row["value"];raw=m["raw"];size=m["size"];digest=m["sha256"];mid=m["id"]
+        need(row["kind"]=="media" and id=="m-"+mid and validid(mid) and mid.startswith("local-") and mid not in seen and isinstance(row["access"],list) and len(set(row["access"]))==len(row["access"]) and all(x in ("fixture-admin","fixture-member") for x in row["access"]),"INVALID_ENTRY")
+        need(type(size) is int and size>0 and re.fullmatch(r"[a-f0-9]{64}",digest) and validid(raw["key"]) and not raw["key"].startswith("gcs-") and raw["bytes"]==size and raw["sha256"]==digest and re.fullmatch(r"[a-z0-9.+-]+/[a-z0-9.+-]+",m["mime"]),"INVALID_ENTRY")
+        seen.add(mid)
+        es.append({"id":mid,"rowId":id,"source":raw,"size":size,"sha256":digest,"mime":m["mime"],"name":m["name"],"ext":m["ext"],"key":"gcs-"+sha(compact([mid,raw["key"],digest]))})
+    # Use the same V8 localeCompare ordering as GAS.
+    proc=subprocess.run(["node","-e","let s='';process.stdin.on('data',x=>s+=x);process.stdin.on('end',()=>process.stdout.write(JSON.stringify(JSON.parse(s).sort((a,b)=>a.localeCompare(b)))));"],input=compact([e["id"] for e in es]),capture_output=True,text=True)
+    need(proc.returncode==0,"INVENTORY_SORT_FAILED")
+    byid={e["id"]:e for e in es};es=[byid[id] for id in json.loads(proc.stdout)]
+    total=sum(e["size"] for e in es)
+    need(len(es)==hv["mediaCount"] and total==hv["mediaBytes"] and len(es)<=448 and total<=20*GIB,"INVENTORY_CHANGED")
+    plan={"generation":hv["generation"],"entries":es,"bytes":total,"count":len(es)}
+    before={e["key"] for e in v["plan"]["entries"]}
+    print("CURRENT_INVENTORY: total="+str(len(es))+" unchanged_keys="+str(sum(e["key"] in before for e in es))+" new_keys="+str(sum(e["key"] not in before for e in es)),flush=True)
+    if v["plan"]["entries"]==es:
+        need(st.get("head")==h,"INVENTORY_CHANGED")
+        return old
+    budget=st.get("gcs-storage-budget")
+    prior=budget[1]["reservedBytes"] if budget else v["plan"]["bytes"]
+    reserved=prior+sum(e["size"] for e in es if e["key"] not in before)
+    need(type(prior) is int and prior>=0 and reserved<=20*GIB,"STORAGE_BUDGET")
+    nextv={"kind":"gcsMigrationPlan","config":cfg,"plan":plan,"cursor":0,"active":None}
+    writes=[("gcs-migration-plan",old,nextv)]
+    if budget is None or reserved!=prior:writes.append(("gcs-storage-budget",budget,{"kind":"gcsStorageBudget","reservedBytes":reserved,"reservation":str(uuid.uuid4())}))
+    st.commit(writes,checks=[("head",h),("gcs-cutover-receipt",None)])
+    return st.get("gcs-migration-plan")
 
 def validate_plan(st):
     need(not st.get("gcs-cutover-receipt"),"ALREADY_CUT_OVER")
@@ -188,16 +239,22 @@ def preflight(api):
     b=api.get("https://storage.googleapis.com/storage/v1/b/"+BUCKET)
     need(b["name"]==BUCKET and b["projectNumber"]=="671424795102" and b["location"].upper()=="ASIA-NORTHEAST1" and b["storageClass"]=="STANDARD" and b["iamConfiguration"]["publicAccessPrevention"]=="enforced" and b["iamConfiguration"]["uniformBucketLevelAccess"]["enabled"] is True and not b.get("lifecycle",{}).get("rule",[]),"BUCKET_MISMATCH")
 
-def run(api,apply):
-    preflight(api); st=locate(api); row=validate_plan(st); v=row[1]; p=v["plan"]
+def run(api,apply,refresh=False):
+    preflight(api); st=locate(api)
+    if refresh:
+        need(apply,"REFRESH_REQUIRES_APPLY")
+        refresh_current_plan(st)
+    row=validate_plan(st); v=row[1]; p=v["plan"]
     print("PREFLIGHT_OK: verified="+str(v["cursor"])+"/"+str(p["count"])+" bytes="+str(p["bytes"]),flush=True)
     if not apply:return
+    copied=0; reused=0
     for i,e in enumerate(p["entries"]):
         row=st.get("gcs-migration-plan"); v=row[1]
         need(v["plan"]==p and v["config"]=={"bucket":BUCKET,"signer":SIGNER},"PLAN_CHANGED")
         src=media(st,e); proofid="gcs-proof-"+e["key"]; old=st.get(proofid); o=object_info(api,e)
         if old:
             need(o is not None and old[1]==proof(e,o),"PREVIOUS_PROOF_MISMATCH")
+            reused+=1
         else:
             need(v["cursor"]==i,"CURSOR_MISMATCH")
             print("PROCESSING "+str(i+1)+"/"+str(p["count"])+" bytes="+str(e["size"])+" mime="+e["mime"],flush=True)
@@ -210,6 +267,7 @@ def run(api,apply):
                     source_meta(api,e)
                     upload(api,e,path)
                 o=object_info(api,e);need(o is not None,"MISSING_OBJECT")
+                copied+=1
             reserve(st,row,"verify",e["size"])
             stream_hash(api,"https://storage.googleapis.com/download/storage/v1/b/"+BUCKET+"/o/"+e["key"],e,params={"alt":"media","generation":o["generation"]})
             need(object_info(api,e)==o,"OBJECT_CHANGED")
@@ -222,12 +280,12 @@ def run(api,apply):
         st.commit(rows,checks=[(e["rowId"],src),("gcs-cutover-receipt",None)])
         print("VERIFIED "+str(i+1)+"/"+str(p["count"]),flush=True)
     final=validate_plan(st)[1];need(final["cursor"]==p["count"],"INCOMPLETE")
-    print("DIRECT_MIGRATION_OK: "+str(p["count"])+" verified; no cutover",flush=True)
+    print("DIRECT_MIGRATION_OK: "+str(p["count"])+" verified; newly_copied="+str(copied)+" reused_proofs="+str(reused)+"; no cutover",flush=True)
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument("--apply-after-gas-paused",action="store_true");a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument("--apply-after-gas-paused",action="store_true");p.add_argument("--refresh-current-plan",action="store_true");a=p.parse_args()
     os.umask(0o077)
-    try: run(API(),a.apply_after_gas_paused)
+    try: run(API(),a.apply_after_gas_paused,a.refresh_current_plan)
     except Stop as e: print("STOP: "+str(e),flush=True);raise SystemExit(1) from None
     except (KeyError,ValueError,TypeError,AttributeError,requests.RequestException,OSError):print("STOP: UNEXPECTED_RESPONSE_OR_IO",flush=True);raise SystemExit(1) from None
 if __name__=="__main__":main()

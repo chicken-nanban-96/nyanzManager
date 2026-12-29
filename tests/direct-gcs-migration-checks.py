@@ -6,6 +6,7 @@ s=importlib.util.spec_from_file_location("migration",p);m=importlib.util.module_
 class FakeStore:
  def __init__(self):self.rows={};self.writes=[]
  def get(self,k):return self.rows.get(k)
+ def inventory_rows(self):return {k:v for k,v in self.rows.items() if v[1].get("kind") in ("head","media")}
  def commit(self,rows,checks=()):
   for k,old in checks:assert self.rows.get(k)==old
   for k,old,v in rows:assert self.rows.get(k)==old;self.rows[k]=("new",v)
@@ -24,6 +25,24 @@ class Test(unittest.TestCase):
   self.assertEqual(m.proof(e,o)["state"]["offset"],5)
  def test_hash(self):
   self.assertEqual(m.sha(m.compact(["abc","123","f"])),__import__("hashlib").sha256(b'["abc","123","f"]').hexdigest())
+class RefreshTest(unittest.TestCase):
+ def test_delta_preserves_originals(self):
+  from unittest.mock import patch
+  st=FakeStore();cfg={"bucket":m.BUCKET,"signer":m.SIGNER};digest="a"*64
+  def media(mid,rawid,n):
+   return {"id":mid,"name":"sample.pdf","mime":"application/pdf","ext":"pdf","size":n,"sha256":digest,"raw":{"key":rawid,"bytes":n,"sha256":digest}}
+  def entry(x):return {"id":x["id"],"rowId":"m-"+x["id"],"source":x["raw"],"size":x["size"],"sha256":x["sha256"],"mime":x["mime"],"name":x["name"],"ext":x["ext"],"key":"gcs-"+m.sha(m.compact([x["id"],x["raw"]["key"],x["sha256"]]))}
+  a=media("local-a","drive-a",5);b=media("local-b","drive-b",7);e=entry(a)
+  st.rows={"head":("h",{"kind":"head","format":"native-v3","generation":2,"mediaCount":2,"mediaBytes":12}),"m-local-a":("a",{"kind":"media","value":a,"access":["fixture-admin"]}),"m-local-b":("b",{"kind":"media","value":b,"access":["fixture-member"]}),"gcs-migration-plan":("p",{"kind":"gcsMigrationPlan","config":cfg,"plan":{"generation":1,"entries":[e],"count":1,"bytes":5},"cursor":1,"active":None}),"gcs-proof-"+e["key"]:("proof",{"kind":"gcsProof"}),"gcs-storage-budget":("budget",{"kind":"gcsStorageBudget","reservedBytes":5})}
+  original={k:st.rows[k] for k in ("head","m-local-a","m-local-b","gcs-proof-"+e["key"])}
+  with patch.object(m.subprocess,"run",return_value=types.SimpleNamespace(returncode=0,stdout='["local-a","local-b"]')):
+   row=m.refresh_current_plan(st)
+   self.assertEqual(row[1]["plan"]["entries"],[e,entry(b)])
+   self.assertEqual(row[1]["cursor"],0)
+   self.assertEqual(st.rows["gcs-storage-budget"][1]["reservedBytes"],12)
+   self.assertEqual(st.writes,["gcs-migration-plan","gcs-storage-budget"])
+   self.assertEqual({k:st.rows[k] for k in original},original)
+   st.writes.clear();m.refresh_current_plan(st);self.assertEqual(st.writes,[])
 class FakeResponse:
  def __init__(self,status,reason):self.status_code=status;self.reason=reason;self.closed=False
  def json(self):return {"error":{"errors":[{"reason":self.reason}]}}
