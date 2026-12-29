@@ -29,3 +29,28 @@ console.log("PASS: native signed media URL, no extra Google authorization, URL d
  c.clear();c.configure({maxFile:1024**3,largeUploads:true,nativeOriginals:true,directView:false});c.install([pdf]);actions=[];assert.equal((await c.load(pdf.id)).code,"GCS_DIRECT_UNAVAILABLE");assert.deepEqual(actions,[]);assert.equal(c.signedAvailable(pdf.id),true)
 }
 console.log("PASS: 3.4 MiB PDF direct route, explicit-only legacy, small-image direct preview and unavailable route reporting");
+
+
+// A missing thumbnail of an explicitly opened GCS video is generated once,
+// using its existing signed URL, then stored using the shared preview API.
+{
+ const actions=[],decodes=[],jpeg=new Uint8Array([255,216,255,0,255,217]),h=Buffer.from(jpeg).toString("hex");
+ const runner=fn=>fn(async(action,p)=>{
+  actions.push(action);
+  if(action==="media.openDrive")return {ok:true,data:{id:m.id,mime:m.mime,size:m.size,url,expiresAt:Math.floor(Date.now()/1000)+300}};
+  if(action==="media.thumbnail.get")return {ok:false,code:"THUMBNAIL_NOT_FOUND"};
+  if(action==="media.thumbnail.put"){assert.equal(p.hex,h);return {ok:true,data:{id:m.id,mime:"image/jpeg",hex:h,sha256:hash(h)}}}
+  throw Error("unexpected "+action)
+ });
+ const c=createConnectedMedia({signedLinks:true,run:runner,previewRun:runner,uuid:()=>"unused",makeVideoThumbnail:async(source,mime)=>{decodes.push([source,mime]);return jpeg},makeURL:()=>"blob:thumb",revokeURL:()=>{}});
+ c.configure({maxFile:1024**3,largeUploads:true,directView:true});c.install([m]);
+ assert.ok((await c.load(m.id)).ok);
+ assert.equal(decodes.length,0);
+ assert.ok((await c.generateOpenedVideoThumbnail(m.id)).ok);
+ assert.deepEqual(decodes,[[url,m.mime]]);
+ assert.equal(c.thumbnailUrl(m.id),"blob:thumb");assert.equal(c.thumbnailNeedsSync(m.id),false);
+ assert.deepEqual(actions,["media.openDrive","media.thumbnail.get","media.thumbnail.put"]);
+ assert.ok((await c.generateOpenedVideoThumbnail(m.id)).ok);assert.equal(decodes.length,1);assert.equal(actions.length,3);
+ c.clear();
+}
+console.log("PASS: opened GCS video thumbnail generation and shared reuse without a GAS binary read");
