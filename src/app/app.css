@@ -395,3 +395,6 @@ body[data-logged-out=true] #header,body[data-logged-out=true] #nav{display:none!
 .visit-cat-exam-links{margin-top:10px;padding-top:8px;border-top:1px solid var(--line)}
 .visit-cat-exam-links>h4{margin:0 0 4px;font-size:.9rem;font-weight:600;color:var(--accent)}
 .visit-cat-exam-links>.item{min-height:44px;padding-block:5px}
+
+/* Fixed header title is also an accessible scroll-to-top control. */
+#header button.shell-title{border:0;background:transparent;padding:0;text-align:left;min-height:44px;border-radius:8px;justify-content:flex-start;width:100%;color:var(--ink)}

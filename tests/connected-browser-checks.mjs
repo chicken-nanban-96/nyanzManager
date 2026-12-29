@@ -112,6 +112,22 @@ try{
   await c.click('[data-action="go"][data-value="menu"]');await c.click('[data-action="go"][data-value="notes"]');await c.ready("document.querySelector('#view').textContent.includes('架空の複数試験A')&&document.querySelector('#view').textContent.includes('架空の複数試験B')");
   assert.deepEqual(c.errors,[]);
  });
+ await test("一覧のスクロール位置をアプリ戻る・ブラウザ履歴戻るで復元しヘッダーから先頭へ",async()=>{
+  await c.resize(390,320);
+  const before=await c.evaluate("(()=>{const m=document.querySelector('main');m.scrollTop=Math.min(160,m.scrollHeight-m.clientHeight);return m.scrollTop})()");
+  assert.ok(before>0);
+  const item=await c.evaluate("(()=>{const m=document.querySelector('main'),rows=[...document.querySelectorAll('#view button[data-action=detail]')];return (rows.find(e=>e.getBoundingClientRect().bottom>m.getBoundingClientRect().top&&e.getBoundingClientRect().top<m.getBoundingClientRect().bottom)||rows[0]).dataset.value})()");
+  const selector='#view button[data-action=detail][data-value="'+item+'"]',depth=await c.evaluate("history.state.depth");
+  await c.click(selector);await c.ready("history.state.depth==="+(depth+1)+"&&history.state.state.route==='detail'&&!document.querySelector('#view').inert");
+  assert.equal(await c.evaluate("document.querySelector('main').scrollTop"),0);
+  await c.click('#header [data-action=back]');await c.ready("history.state.depth==="+depth+"&&history.state.state.route==='notes'&&!document.querySelector('#view').inert");
+  assert.ok(Math.abs(await c.evaluate("document.querySelector('main').scrollTop")-before)<=2);
+  await c.click(selector);await c.ready("history.state.depth==="+(depth+1)+"&&history.state.state.route==='detail'&&!document.querySelector('#view').inert");
+  await c.evaluate("history.back();true");await c.ready("history.state.depth==="+depth+"&&history.state.state.route==='notes'&&!document.querySelector('#view').inert");
+  assert.ok(Math.abs(await c.evaluate("document.querySelector('main').scrollTop")-before)<=2);
+  await c.click('#header [data-action=scrollTop]');await c.ready("document.querySelector('main').scrollTop===0");
+  await c.resize(390);assert.deepEqual(c.errors,[]);
+ });
  await test("変更ありの戻るは確認・拒否時保持・承認時破棄",async()=>{
   await c.click('[data-action="go"][data-value="add"]');await c.click('[data-action="new"][data-value="note"]');
   await c.set('#edit-form [name="title"]',"架空破棄試験");await c.set('[data-rich="body"] textarea',"未保存の入力");
