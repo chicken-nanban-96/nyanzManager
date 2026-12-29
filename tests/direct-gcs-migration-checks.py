@@ -24,4 +24,27 @@ class Test(unittest.TestCase):
   self.assertEqual(m.proof(e,o)["state"]["offset"],5)
  def test_hash(self):
   self.assertEqual(m.sha(m.compact(["abc","123","f"])),__import__("hashlib").sha256(b'["abc","123","f"]').hexdigest())
+class FakeResponse:
+ def __init__(self,status,reason):self.status_code=status;self.reason=reason;self.closed=False
+ def json(self):return {"error":{"errors":[{"reason":self.reason}]}}
+ def close(self):self.closed=True
+class RetryTest(unittest.TestCase):
+ def test_reason_redaction(self):
+  self.assertEqual(m.error_reason(FakeResponse(403,"downloadQuotaExceeded")),"downloadQuotaExceeded")
+  self.assertEqual(m.error_reason(FakeResponse(403,"private-id-or-message")),"UNKNOWN_REASON")
+ def test_retry_only_transient(self):
+  from unittest.mock import patch
+  a=object.__new__(m.API);a.token="test";a.issued=m.time.monotonic()
+  first=FakeResponse(403,"userRateLimitExceeded");ok=FakeResponse(200,"")
+  a.session=types.SimpleNamespace(request=lambda *a,**k:next(responses))
+  responses=iter([first,ok])
+  with patch.object(m.time,"sleep"):
+   self.assertIs(a.request("GET",m.DRIVE+"/files/a",auth=False),ok)
+  self.assertTrue(first.closed)
+  forbidden=FakeResponse(403,"cannotDownloadAbusiveFile")
+  responses=iter([forbidden])
+  with patch.object(m.time,"sleep") as sleep:
+   with self.assertRaisesRegex(m.Stop,"DRIVE_HTTP_403_METADATA_cannotDownloadAbusiveFile"):
+    a.request("GET",m.DRIVE+"/files/a",auth=False)
+   sleep.assert_not_called()
 if __name__=="__main__":unittest.main()

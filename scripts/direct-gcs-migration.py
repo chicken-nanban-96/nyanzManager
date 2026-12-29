@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Owner-operated direct migration. No app deployment, original deletion or live reference writes."""
-import argparse, datetime, hashlib, json, os, re, subprocess, tempfile, time, uuid
+import argparse, datetime, hashlib, json, os, re, subprocess, tempfile, time, uuid, random
 from urllib.parse import urlsplit, parse_qs
 import requests
 
@@ -29,6 +29,18 @@ def sha(x): return hashlib.sha256(x.encode("utf-8")).hexdigest()
 def validkey(x): return isinstance(x,str) and re.fullmatch(r"gcs-[a-f0-9]{64}",x) is not None
 def validid(x): return isinstance(x,str) and re.fullmatch(r"[A-Za-z0-9_-]{1,200}",x) is not None
 
+def error_reason(response):
+    try:
+        e=response.json().get("error",{})
+        reason=next((x.get("reason") for x in e.get("errors",[]) if isinstance(x,dict) and x.get("reason")),None)
+        # Fixed allowlist prevents arbitrary server text or IDs entering logs.
+        allowed={"rateLimitExceeded","userRateLimitExceeded","downloadQuotaExceeded","dailyLimitExceeded","insufficientFilePermissions","insufficientPermissions","forbidden","fileNotDownloadable","cannotDownloadAbusiveFile","downloadRestrictedForRevision","appNotAuthorizedToFile","domainPolicy","accessNotConfigured","backendError","notFound","authError","storageQuotaExceeded"}
+        if reason in allowed:return reason
+        status=e.get("status")
+        if status in ("PERMISSION_DENIED","RESOURCE_EXHAUSTED","UNAUTHENTICATED","NOT_FOUND","UNAVAILABLE","INTERNAL"):return status
+    except (ValueError,TypeError,AttributeError):pass
+    return "UNKNOWN_REASON"
+
 class API:
     def __init__(self):
         self.session = requests.Session()
@@ -43,15 +55,28 @@ class API:
                 self.token=cmd("gcloud","auth","print-access-token","--account="+OWNER)
                 self.issued=time.monotonic()
             h["Authorization"]="Bearer "+self.token
-        try:
-            r=self.session.request(method,url,headers=h,timeout=(20,180),allow_redirects=False,**kw)
-        except requests.RequestException:
-            raise Stop("NETWORK_ERROR") from None
-        if r.status_code not in expected:
-            status=r.status_code; r.close()
-            service="DRIVE" if u.hostname=="www.googleapis.com" else "FIRESTORE" if u.hostname=="firestore.googleapis.com" else "GCS"
-            raise Stop(service+"_HTTP_"+str(status))
-        return r
+        # Retry only explicitly transient Drive GET responses, before any
+        # successful response body is consumed. No replay of writes or partial downloads.
+        service="DRIVE" if u.hostname=="www.googleapis.com" else "FIRESTORE" if u.hostname=="firestore.googleapis.com" else "GCS"
+        stage=("DOWNLOAD" if kw.get("params",{}).get("alt")=="media" else "METADATA") if service=="DRIVE" else "REQUEST"
+        for attempt in range(5):
+            try:
+                r=self.session.request(method,url,headers=h,timeout=(20,180),allow_redirects=False,**kw)
+            except requests.RequestException:
+                raise Stop(service+"_"+stage+"_NETWORK_ERROR") from None
+            if r.status_code in expected:return r
+            status=r.status_code
+            # Do not log the response body, file identifiers, or authorization.
+            reason=error_reason(r)
+            r.close()
+            transient=service=="DRIVE" and method=="GET" and (status in (429,500,502,503,504) or status==403 and reason in ("rateLimitExceeded","userRateLimitExceeded"))
+            if transient and attempt<4:
+                delay=2**attempt+random.random()
+                print("RETRY: DRIVE_"+stage+"_HTTP_"+str(status)+"_"+reason+" attempt="+str(attempt+1),flush=True)
+                time.sleep(delay)
+                continue
+            raise Stop(service+"_HTTP_"+str(status)+"_"+stage+"_"+reason)
+
     def get(self,url,**kw):
         with self.request("GET",url,**kw) as r:
             return r.json() if r.status_code!=404 else None
@@ -175,6 +200,7 @@ def run(api,apply):
             need(o is not None and old[1]==proof(e,o),"PREVIOUS_PROOF_MISMATCH")
         else:
             need(v["cursor"]==i,"CURSOR_MISMATCH")
+            print("PROCESSING "+str(i+1)+"/"+str(p["count"])+" bytes="+str(e["size"])+" mime="+e["mime"],flush=True)
             if o is None:
                 source_meta(api,e)
                 reserve(st,row,"copy",e["size"])
