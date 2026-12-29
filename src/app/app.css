@@ -402,7 +402,7 @@ body[data-logged-out=true] #header,body[data-logged-out=true] #nav{display:none!
 /* Scanner resources are loaded only when explicitly opened. */
 .attachment-source-options>[data-source-choice=scan]{justify-content:center;grid-column:1/-1}
 .document-scan{width:min(94vw,580px);max-height:90dvh;overflow:auto;border:1px solid var(--line);border-radius:14px;color:var(--ink);background:var(--card);padding:12px}
-.document-scan .scan-canvas{display:block;width:100%;height:auto;max-height:52dvh;object-fit:contain;touch-action:none;background:#222;border-radius:5px}
+.document-scan .scan-canvas{display:block;max-width:100%;width:auto;height:auto;max-height:52dvh;margin-inline:auto;touch-action:none;background:#222;border-radius:5px}
 .document-scan .scan-corners{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;margin:8px 0}
 .document-scan .scan-corners button{min-height:34px;padding:4px}
 .document-scan .scan-actions{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}

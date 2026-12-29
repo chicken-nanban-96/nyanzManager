@@ -91,6 +91,15 @@ try{
   await a.click('.attachment-source-trigger');await a.click('[data-action="scanDocument"]');
   await a.ready("!!document.querySelector('dialog.document-scan[open]')");
   assert.equal(await a.evaluate("document.querySelectorAll('.document-scan [data-scan-input]').length"),2);
+  const scanPage=async()=>{
+   await a.evaluate("(async()=>{const c=document.createElement('canvas');c.width=300;c.height=420;const x=c.getContext('2d');x.fillStyle='#333';x.fillRect(0,0,300,420);x.fillStyle='#fff';x.fillRect(20,20,260,380);x.fillStyle='#000';x.fillRect(50,70,100,10);const blob=await new Promise(r=>c.toBlob(r,'image/jpeg'));const dt=new DataTransfer();dt.items.add(new File([blob],'fixture.jpg',{type:'image/jpeg'}));const input=document.querySelector('.document-scan [data-scan-input]');input.files=dt.files;input.dispatchEvent(new Event('change',{bubbles:true}));return true})()");
+   await a.ready("!document.querySelector('.document-scan [data-crop]').hidden&&!document.querySelector('.document-scan [data-scan=keep]').disabled");
+   await a.click('.document-scan [data-scan=keep]');
+   await a.ready("document.querySelector('.document-scan [data-crop]').hidden&&!document.querySelector('.document-scan [data-scan-input]').disabled");
+  };
+  await scanPage();await scanPage();
+  assert.equal(await a.evaluate("document.querySelector('.document-scan [data-count]').textContent"),"2ページ");
+  assert.equal(await a.evaluate("document.querySelector('.document-scan [data-scan=pdf]').disabled"),false);
   await a.click('.document-scan [data-scan=cancel]');await a.ready("!document.querySelector('.document-scan')&&!document.querySelector('#view').inert");
   assert.equal(await a.evaluate("document.querySelector('#edit-form [name=title]').value"),"架空スキャン入力");
   await a.click('#header [data-action=back]');await a.click('[data-trash-confirm]');await a.ready("!document.querySelector('#edit-form')");
