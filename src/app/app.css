@@ -440,3 +440,7 @@ body[data-logged-out=true] #header,body[data-logged-out=true] #nav{display:none!
 .reservation-search .reservation-slots span{padding:7px 10px;border:1px solid var(--line);border-radius:7px;background:var(--card);font-variant-numeric:tabular-nums}
 .reservation-search .reservation-month{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .reservation-search .reservation-month button{min-width:44px}
+
+.reservation-search .reservation-slots button{padding:7px 10px;min-height:40px;border-radius:7px;font-variant-numeric:tabular-nums}
+.reservation-search .reservation-chosen{display:grid;gap:6px;margin-top:12px;padding:10px;border:1px solid var(--line);border-radius:10px;background:var(--card)}
+.reservation-search .reservation-chosen p{margin:2px 0}
