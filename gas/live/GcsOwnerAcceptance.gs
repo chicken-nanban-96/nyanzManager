@@ -196,3 +196,68 @@ function nfGcsDiagRequest_(d,url,headers,range,n,size,sha){
  }catch(e){return {ok:false,range,error:nfGcsDiagException_(e),ms:d.nowMs()-start}}
 }
 function diagnoseNyanzGcsTransport(){return nfOwner_(nfGcsTransportDiagnostic_)}
+
+// Distinguish transport, HTTP status and response accessor failures. Use only
+// verified small existing media, never print media contents or bearer URLs.
+function nfGcsSafeProbeMessage_(e,secrets=[]){
+ let m=String(e?.message||"");
+ for(const v of secrets.filter(x=>typeof x==="string"&&x.length>=8).sort((a,b)=>b.length-a.length))m=m.split(v).join("[redacted]");
+ m=m.replace(/https?:(?:\/\/|%2[fF]%2[fF])[^\s"'<>]*/gi,"[URL]").replace(/Bearer\s+[^\s"'<>]+/gi,"[token]").replace(/[\w.+%-]+@[\w.-]+\.[a-z]{2,}/gi,"[email]").replace(/[A-Za-z0-9_+%/=-]{24,}/g,"[redacted]").replace(/[\r\n\t]+/g," ");
+ // Do not return provider response bodies, arbitrary JSON, or media strings.
+ m=m.split(/(?:truncated server response|response body|response content|response text|payload|<\?xml|<html|<Error>|\{)/i)[0];
+ return m.slice(0,180);
+}
+function nfGcsDetailedRead_(fetch,url,opts,expected,expectedBytes,hashBytes,sha,secrets){
+ const result={ok:false,phase:"FETCH"};
+ try{
+  const res=fetch(url,opts);
+  result.phase="STATUS";result.status=res.getResponseCode();
+  if(result.status!==expected)return result;
+  result.phase="CONTENT";
+  const bytes=res.getContent();
+  result.bytes=bytes.length;
+  result.phase="DIGEST";
+  const hash=hashBytes(new Uint8Array(bytes));
+  result.ok=result.bytes===expectedBytes&&(!sha||hash===sha);
+  result.phase="DONE";
+  return result
+ }catch(e){return {...result,error:nfGcsDiagException_(e),message:nfGcsSafeProbeMessage_(e,[url,...secrets])}}
+}
+function nfGcsBinaryDiagnostic_(d){
+ const p=d.properties,cfg=nfGcsRequireApproved_(d),st=nfStore_(d,nfState_(d)),gcs=nfGcsCandidatePort_(d,cfg);
+ nfAssert_(p.get("P03L_GCS_STORAGE_MODE")!=="GCS"&&p.get("P03L_GCS_CUTOVER_STATE")===null&&nfGcsWorkerState_(d).phase!=="running","GCS_ACCEPTANCE_STATE");
+ const doc=st.get("gcs-migration-plan")?.value;
+ nfAssert_(doc?.kind==="gcsMigrationPlan"&&doc.cursor===doc.plan.count&&nfSame_(doc.config,cfg),"GCS_NOT_READY");
+ const sorted=doc.plan.entries.filter(e=>e.size<=2*1024*1024).sort((a,b)=>a.size-b.size),results=[];
+ const token=ScriptApp.getOAuthToken(),auth={Authorization:"Bearer "+token};
+ // Direct calls to the official service, independent of application adapters.
+ const fetch=(url,opts)=>UrlFetchApp.fetch(url,opts);
+ const probe=(test,url,opts,status,n,sha,secrets=[])=>results.push({test,...nfGcsDetailedRead_(fetch,url,{method:"get",muteHttpExceptions:true,followRedirects:false,...opts},status,n,d.hashBytes,sha,[token,cfg.bucket,cfg.signer,...secrets])});
+ // A public text control, with no user data or credentials.
+ try{
+  const z=fetch("https://www.google.com/generate_204",{muteHttpExceptions:true,followRedirects:false});
+  results.push({test:"PUBLIC_CONTROL",status:z.getResponseCode()})
+ }catch(e){results.push({test:"PUBLIC_CONTROL",error:nfGcsDiagException_(e),message:nfGcsSafeProbeMessage_(e)})}
+ const samples=[sorted.find(e=>e.mime==="image/heic"),sorted.find(e=>e.mime==="image/jpeg"||e.mime==="image/png"),sorted.find(e=>e.mime==="application/pdf")].filter(Boolean);
+ nfAssert_(samples.length>0,"GCS_DIAG_NO_SMALL_FILE");
+ for(const e of samples){
+  const r=nfGcsReceipt_(st,e.key);
+  nfAssert_(r&&nfSame_(gcs.completed(r.spec),r.object),"GCS_OBJECT_CHANGED");
+  const b=encodeURIComponent(cfg.bucket),k=encodeURIComponent(e.key),g=encodeURIComponent(r.object.generation),n=Math.min(e.size,65536);
+  const url="https://storage.googleapis.com/download/storage/v1/b/"+b+"/o/"+k+"?alt=media&generation="+g;
+  const label=e.mime.replace(/[^a-z0-9]+/gi,"_").toUpperCase(),secrets=[e.key,e.source.key,e.name,r.object.generation];
+  // Compare direct authenticated full and partial media, and signed full
+  // reads. Reserve the full object size before each possible download.
+  for(const range of [false,true]){
+   nfGcsReserveCandidate_(d,st,"serve",e.size);
+   probe(label+(range?"_RANGE":"_FULL"),url,{headers:{...auth,...(range?{Range:"bytes=0-"+(n-1)}:{})}},range?206:200,range?n:e.size,range?null:e.sha256,secrets)
+  }
+  try{
+   const link=gcs.signedGet(r.spec,r.object,{ttl:300});
+   nfGcsReserveCandidate_(d,st,"serve",e.size);
+   probe(label+"_SIGNED_FULL",link.url,{escaping:false},200,e.size,e.sha256,secrets)
+  }catch(e){results.push({test:label+"_SIGN",error:nfGcsDiagException_(e),message:nfGcsSafeProbeMessage_(e,[token,cfg.bucket,cfg.signer,...secrets])})}
+ }
+ return nfOk_({diagnostic:true,results,cutover:false})
+}
+function diagnoseNyanzGcsBinary(){return nfOwner_(nfGcsBinaryDiagnostic_)}

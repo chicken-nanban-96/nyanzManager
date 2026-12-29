@@ -32,3 +32,12 @@ assert.equal(ctx.nfGcsDiagRequest_(diagDeps,"https://storage.googleapis.com/exam
 assert.equal(ctx.nfGcsDiagRequest_({...diagDeps,fetch:()=>{throw Error("Bandwidth quota exceeded: secret")}},"https://storage.googleapis.com/example",{},true,1,2,"digest").error,"BANDWIDTH_QUOTA");
 assert.equal(ctx.nfGcsDiagRequest_({...diagDeps,fetch:()=>({getResponseCode:()=>403})},"https://storage.googleapis.com/example",{},true,1,2,"digest").status,403);
 assert.equal(typeof ctx.diagnoseNyanzGcsTransport,"function");
+
+assert.equal(typeof ctx.diagnoseNyanzGcsBinary,"function");
+const details=ctx.nfGcsDetailedRead_(()=>{throw Error("Service error: UrlFetchApp") },"https://storage.googleapis.com/example",{},200,1,()=>"x","x",[]);
+assert.equal(details.phase,"FETCH");
+assert.equal(details.message,"Service error: UrlFetchApp");
+const contentFail=ctx.nfGcsDetailedRead_(()=>({getResponseCode:()=>200,getContent:()=>{throw Error("content failure")}}),"https://storage.googleapis.com/example",{},200,1,()=>"x","x",[]);
+assert.equal(contentFail.phase,"CONTENT");assert.equal(contentFail.status,200);
+assert.equal(ctx.nfGcsDetailedRead_(()=>({getResponseCode:()=>200,getContent:()=>[1]}),"https://storage.googleapis.com/example",{},200,1,()=>"x","x",[]).ok,true);
+const secret="https://storage.googleapis.com/signed?X-Goog-Signature=private";const redacted=ctx.nfGcsSafeProbeMessage_({message:"Failed "+secret+" Bearer private-token-value"},[secret,"private-token-value"]);assert.ok(!redacted.includes("private"));
