@@ -241,8 +241,8 @@ function visitExamLookup(){
  const byDate=new Map(),byId=new Map();
  for(const e of data.list("examination")){if(e.deletedAt)continue;byId.set(e.id,e);const day=e.date?.value;if(e.date?.precision!=="day"||!/^\d{4}-\d{2}-\d{2}$/.test(day??""))continue;if(!byDate.has(day))byDate.set(day,[]);byDate.get(day).push(e)}
  return v=>{if(v?.type!=="visit")return [];const day=v.date?.value,cats=new Set(data.ids(v)),out=new Map();
-  if(v.date?.precision==="day"&&/^\d{4}-\d{2}-\d{2}$/.test(day??""))for(const e of byDate.get(day)??[]){if(cats.has(e.catId)&&(!v.hospitalId||!e.hospitalId||v.hospitalId===e.hospitalId))out.set(e.id,e)}
-  for(const l of data.relations(v)){if(l.kind!=="visit_examination"||l.from.type!=="visit"||l.from.id!==v.id||l.to.type!=="examination")continue;const e=byId.get(l.to.id);if(e)out.set(e.id,e)}
+  if(v.date?.precision==="day"&&/^\d{4}-\d{2}-\d{2}$/.test(day??""))for(const e of byDate.get(day)??[]){if(cats.has(e.catId))out.set(e.id,e)}
+  for(const l of data.relations(v)){if(l.kind!=="visit_examination"||l.from.type!=="visit"||l.from.id!==v.id||l.to.type!=="examination")continue;const e=byId.get(l.to.id);if(e&&cats.has(e.catId))out.set(e.id,e)}
   return [...out.values()].sort((a,b)=>data.date(b).localeCompare(data.date(a))||String(a.catId).localeCompare(String(b.catId))||a.id.localeCompare(b.id))
  }
 }
