@@ -2,16 +2,23 @@
 // live record creation, approval flag, deployment, or reference cutover.
 // Synthetic originals and temporary private Drive folders only.
 function nfGcsAcceptance_(d){
+ let stage="CONFIG", cleanupStage=null;
+ try{
  const p=d.properties, cfg=nfGcsRequireApproved_(d), st=nfStore_(d,nfState_(d)), gcs=nfGcsCandidatePort_(d,cfg);
  nfAssert_(p.get("P03L_GCS_STORAGE_MODE")!=="GCS"&&p.get("P03L_GCS_CUTOVER_STATE")===null&&nfGcsWorkerState_(d).phase!=="running","GCS_ACCEPTANCE_STATE");
+ stage="CHECK_PLAN";
  const check=nfGcsCheckCutoverCandidate_(d);nfAssert_(check.ok&&check.data.ready,"GCS_NOT_READY");
  const plan=st.get("gcs-migration-plan").value.plan, reports=[];
  function reserve(kind,n){nfGcsReserveCandidate_(d,st,kind,n)}
  function signedSample(spec,object,n){
-  reserve("serve",2*n);
+  const sampleStage=stage;
+  stage=sampleStage+"_BUDGET";reserve("serve",2*n);
+  stage=sampleStage+"_SIGN";
   const link=gcs.signedGet(spec,object,{ttl:60});
+  stage=sampleStage+"_SIGNED_GET";
   const res=d.fetch(link.url,{method:"get",headers:{Range:"bytes=0-"+(n-1)},followRedirects:false,muteHttpExceptions:true});
   nfAssert_(res.getResponseCode()===206,"GCS_SIGNED_RANGE_FAILED");
+  stage=sampleStage+"_AUTH_RANGE";
   const b=new Uint8Array(res.getContent()),ref=gcs.range(spec,object,0,n);
   nfAssert_(b.length===n&&d.hashBytes(b)===d.hashBytes(ref),"GCS_SIGNED_RANGE_MISMATCH");
  }
@@ -19,8 +26,10 @@ function nfGcsAcceptance_(d){
  const samples=new Map();
  for(const e of plan.entries)if(!samples.has(e.mime))samples.set(e.mime,e);
  for(const e of samples.values()){
+  stage="READ_"+e.mime.replace(/[^a-z0-9]+/gi,"_").toUpperCase()+"_META";
   const r=nfGcsReceipt_(st,e.key);
   nfAssert_(r&&nfSame_(gcs.completed(r.spec),r.object),"GCS_OBJECT_CHANGED");
+  stage="READ_"+e.mime.replace(/[^a-z0-9]+/gi,"_").toUpperCase();
   signedSample(r.spec,r.object,Math.min(65536,e.size));
   reports.push(e.mime)
  }
@@ -39,8 +48,10 @@ function nfGcsAcceptance_(d){
   }
   nfLargeSmokeCleanup_(d,temp.roots);p.remove(cleanupKey)
  }
+ stage="STALE_CLEANUP";
  const stale=p.get(cleanupKey);if(stale)clean(JSON.parse(stale));
- const tag=nfUid_(d), bytes=new Uint8Array(Utilities.base64Decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X6f8AAAAASUVORK5CYII=")),sha=d.hashBytes(bytes);
+ stage="SYNTHETIC_SETUP";
+ const tag=nfUid_(d), bytes=new Uint8Array(Utilities.base64Decode("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGMMyo1kYGBgYmBgYGBgAAANQwEcCiuxXQAAAABJRU5ErkJggg==")),sha=d.hashBytes(bytes);
  const docs=new Map(), receipts=new Map(), states=new Map();let seq=0,adopted=null;
  const mem={get:k=>docs.get(k)??null,commit:rows=>{for(const r of rows)nfAssert_((docs.get(r.id)?.version??null)===r.version,"GCS_ACCEPTANCE_CAS");for(const r of rows)docs.set(r.id,{id:r.id,version:String(++seq),value:r.value})}};
  const accountReserve=(k,n)=>k==="store"?nfGcsReserveStorage_(d,st,n):reserve(k,n);
@@ -53,23 +64,32 @@ function nfGcsAcceptance_(d){
  objects.push(spec,restoredSpec);persist();
  let out,error;
  try{
+  stage="UPLOAD_BEGIN";
   const begun=controller.handle(actor,"media.large.begin",{uploadId,name:"smoke.png",mime:spec.mime,size:spec.size,sha256:sha,direct:true});
-  nfAssert_(begun.ok&&begun.data.sessionUrl&&begun.data.offset===0,"GCS_ACCEPTANCE_BEGIN");
+  nfAssert_(begun.ok,begun.code||"GCS_ACCEPTANCE_BEGIN");
+  nfAssert_(begun.data.sessionUrl&&begun.data.offset===0,"GCS_ACCEPTANCE_BEGIN");
   nfAssert_(controller.handle("fixture-member","media.large.status",{uploadId}).code==="NOT_FOUND","GCS_ACCEPTANCE_ACL");
+  stage="UPLOAD_BYTES";
   const sent=gcs.chunk(spec,begun.data.sessionUrl,0,bytes);nfAssert_(sent.complete,"GCS_ACCEPTANCE_UPLOAD");
+  stage="UPLOAD_FINISH";
   const finish=controller.handle(actor,"media.large.finish",{uploadId});
-  nfAssert_(finish.ok&&adopted&&adopted.raw.key===spec.key,"GCS_ACCEPTANCE_FINISH");
+  nfAssert_(finish.ok,finish.code||"GCS_ACCEPTANCE_FINISH");
+  nfAssert_(adopted&&adopted.raw.key===spec.key,"GCS_ACCEPTANCE_FINISH");
+  stage="UPLOAD_ACL";
   const m=finish.data, raw=adopted.raw, receipt=port.receipt(raw,m);
   nfAssert_(port.openOriginal(raw,m,"fixture-member",[actor]).code==="NOT_FOUND","GCS_ACCEPTANCE_ACL");
   const member=port.openOriginal(raw,m,"fixture-member",[actor,"fixture-member"]);nfAssert_(member.ok,"GCS_ACCEPTANCE_MEMBER_READ");
-  signedSample(receipt.spec,receipt.object,bytes.length);
+  stage="UPLOAD_READ";signedSample(receipt.spec,receipt.object,bytes.length);
+  stage="BACKUP_FOLDER";
   const name="NyanzManager-LargeCheck-"+tag+"-archive",root=DriveApp.createFolder(name).getId();roots.push({id:root,name});persist();
   const folder=d.drive.folder(root);nfAssert_(folder.name===name&&livePrivate_(folder,d.ownerEmail)&&d.drive.empty(root),"UNSAFE_ROOT");
   const transfer=nfTransfer_(d),backup=nyanzGcsBackup_.createGcsBackupCopy({gcs,drive:transfer,hash:d.hash,readState:k=>states.get(k),writeState:(k,v)=>states.set(k,v),reserve:n=>reserve("backup",n)});
   const args={source:receipt.spec,object:receipt.object,targetRoot:root,name:"smoke.png",meta:m};
+  stage="BACKUP_COPY";
   const backed=backup.step(args);nfAssert_(backed.complete&&backed.raw.sha256===sha,"GCS_ACCEPTANCE_BACKUP");
   nfCheckFile_(d,root,d.drive.file(backed.raw.key),args.name,m);
   nfAssert_(nfSame_(backup.step(args).raw,backed.raw),"GCS_ACCEPTANCE_BACKUP_REPLAY");
+  stage="RESTORE";
   nfGcsReserveStorage_(d,st,bytes.length);
   const e={...restoredSpec,id:m.id,source:backed.raw};
   const source={verify:(r,x)=>nfSame_(nfCheckFile_(d,root,d.drive.file(r.key),args.name,m),r),range:(r,o,n)=>transfer.range(r,o,n).bytes};
@@ -79,9 +99,17 @@ function nfGcsAcceptance_(d){
   const restored=port.remember(m,restoredSpec,state.object,{complete:true,offset:bytes.length,checkpoint:null});
   nfAssert_(d.hashBytes(port.getOriginal(restored,m))===sha,"GCS_ACCEPTANCE_RESTORE_SHA");
   out={originals:plan.count,readTypes:reports,upload:true,serverAcl:true,backup:true,restore:true,syntheticBytes:bytes.length,deviceTests:false,cutover:false}
- }catch(e){error=e}
- clean({roots,objects});
- if(error)throw error;
+ }catch(e){error=e;cleanupStage=stage}
+ stage="CLEANUP";clean({roots,objects});
+ if(error){stage=cleanupStage;throw error}
  return nfOk_(out)
+ }catch(e){
+  // Only fixed diagnostic labels. Never expose request URLs, IDs or credentials.
+  const message=String(e?.message||""),code=/^[A-Z_]{3,60}$/.test(message)?message:"MAINTENANCE";
+  const kind=["TypeError","ReferenceError","RangeError","SyntaxError","Error","Exception"].includes(e?.name)?e.name:"UNKNOWN";
+  const detail=/is not a function/.test(message)?"NOT_A_FUNCTION":/is not defined/.test(message)?"UNDEFINED_NAME":/Cannot read propert/.test(message)?"MISSING_PROPERTY":/too many times|quota|rate limit/i.test(message)?"QUOTA":/permission|authoriz|access denied/i.test(message)?"PERMISSION":/timeout|timed out/i.test(message)?"TIMEOUT":/argument|parameter/i.test(message)?"ARGUMENT":"OTHER";
+  const frames=String(e?.stack||"").split("\n").map(x=>/\bat\s+([A-Za-z_$][\w$]*)\s+\((?:[^():\n]*):([0-9]+):([0-9]+)\)/.exec(x)).filter(Boolean).slice(0,4).map(x=>({fn:x[1],line:Number(x[2]),column:Number(x[3])}));
+  return {ok:false,code,data:{stage,kind,detail,frames,...(cleanupStage?{failedStage:cleanupStage}:{})}}
+ }
 }
 function verifyNyanzGcsProviderAcceptance(){return nfOwner_(nfGcsAcceptance_)}
