@@ -15,3 +15,6 @@ Install the separate owner-only GcsOwnerAcceptance.gs file beside the existing c
 
 ## 2026-12-29 12:46 JST — HEIC response override
 Actual authenticated XML reads with response-content-type=application/octet-stream passed full SHA checks and 64 KiB ranges for 2 of 20 HEIC objects. Apply the same authenticated route to the production adapter for HEIC only. Owner signed probes use a separately signed MIME override; normal browser links keep the original MIME. No object or record changes. Narrow adapter acceptance and browser-native viewing remain to be verified.
+
+## 2026-12-29 12:50 JST — patched adapter accepted
+Owner log: ok=true, heicCount=20, sampled=2, both hashVerified=true and signedRange=true, deviceTests=false, cutover=false. Offline CI 52443866638 and 52443834962 passed. Existing UI main ver.56 and prepared candidate ver.57 share identical public OAuth/API config; keep existing deployment ID, deploy verified HEAD while read trial disabled, then publish matching UI before enabling the read trial. Browser viewing, actual browser upload and integrated backup/restore remain open. No production reference changes or approval flags.
