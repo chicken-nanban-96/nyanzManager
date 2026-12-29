@@ -675,7 +675,7 @@ async function inlineMedia(button,id){
  // Stop the pending lazy preview from replacing the player or its progress.
  delete target.dataset.lazyPreview;previewObserver?.unobserve(target);
  try{if(!activeMedia.url(id)){target.textContent="原本を取得中…";const z=await loadMediaWithDialog(id);const d=$("media-dialog");if(d?.open)d.close();if(!z.ok){if(target.isConnected)target.textContent=mediaKind(activeMedia.get(id))+(z.code==="CANCELLED"?" · 取得を中止しました":" · 取得できませんでした");if(z.code!=="CANCELLED")mediaTransferError(id,z,target);return}}if(!target.isConnected)return;const m=activeMedia.get(id),src=activeMedia.url(id);if(!m||!src)return;
-  if(m.mime==="application/pdf"){const frame=document.createElement("iframe");frame.title="PDFの本文内表示";frame.className="inline-pdf";frame.setAttribute("sandbox","");frame.src=src;target.replaceChildren(frame,pdfNativeLink(src))}
+  if(m.mime==="application/pdf"){target.textContent="PDFを読み込み中…";try{const {mountInlinePdf}=await import("./inline-pdf.mjs");if(target.isConnected)mountInlinePdf(target,{src,size:m.size,nativeLink:pdfNativeLink(src)})}catch{if(target.isConnected){target.textContent="本文内でPDFを表示できませんでした。";target.append(pdfNativeLink(src))}}}
   else{const tag=m.mime.startsWith("audio/")?"audio":"video",el=document.createElement(tag);el.controls=true;el.preload="auto";if(tag==="video"){el.playsInline=true;el.setAttribute("playsinline","")}watchMediaFailure(el,id,target);el.src=src;target.replaceChildren(el);startNativePlayback(el)}
   delete target.dataset.lazyPreview;
  }finally{button.disabled=false}

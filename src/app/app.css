@@ -414,3 +414,13 @@ body[data-logged-out=true] #header,body[data-logged-out=true] #nav{display:none!
 .document-scan .scan-page button{min-height:34px;padding:3px 7px}
 .document-scan [hidden]{display:none!important}
 .document-scan .scan-status{font-size:.85rem;color:var(--muted);margin:6px 0}
+
+/* Only a selected PDF has a renderer; the page is never clipped by an iframe. */
+.nyanz-pdf-viewer{width:100%;min-width:0;display:grid;gap:6px}
+.nyanz-pdf-controls{display:grid;grid-template-columns:1fr auto 1fr;gap:6px;align-items:center;text-align:center}
+.nyanz-pdf-controls button{min-height:36px;padding:5px 7px;font-size:.8rem;white-space:nowrap;border-radius:7px}
+.nyanz-pdf-count{font-size:.82rem;white-space:nowrap;color:var(--muted)}
+.nyanz-pdf-page{width:100%;min-width:0;text-align:center}
+.nyanz-pdf-page canvas{display:block;width:100%;height:auto;margin:0;background:white}
+.nyanz-pdf-status{font-size:.82rem;text-align:center;color:var(--muted);margin:4px;overflow-wrap:anywhere}
+.nyanz-pdf-viewer [hidden]{display:none!important}
