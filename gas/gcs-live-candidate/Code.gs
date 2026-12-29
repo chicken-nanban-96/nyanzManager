@@ -6109,6 +6109,12 @@ function nfGcsCheckCutoverCandidate_(d){
 }
 function checkNyanzGcsCutoverCandidate(){return nfOwner_(nfGcsCheckCutoverCandidate_)}
 
+// Preserve known provider failures instead of letting the journal turn them
+// into a generic MAINTENANCE response. Do not expose provider response bodies.
+function nfGcsReadError_(e){
+ const code=String(e?.message||"");
+ return nfNo_(["GCS_NOT_READY","GCS_CONFIG","GCS_APPROVAL_REQUIRED","GCS_UNVERIFIED","GCS_INTEGRITY","GCS_INVALID_SIGN","GCS_INVALID_SIGNATURE","GCS_INVALID_RESPONSE","GCS_SIGN_DENIED","GCS_ACCESS","GCS_OUTCOME_UNKNOWN","GCS_BUDGET_LIMIT","FIRESTORE_QUOTA","FIRESTORE_ACCESS","BUSY"].includes(code)?code:"MAINTENANCE")
+}
 function nfGcsReadTrialPort_(d,store,drive){
  const p=d.properties;
  if(p.get("P03L_GCS_READ_TRIAL")!=="YES")return drive;
@@ -6116,14 +6122,16 @@ function nfGcsReadTrialPort_(d,store,drive){
  const gcs=nfGcsCandidatePort_(d,cfg),priorOpen=drive.openOriginal;
  return {...drive,openOriginal:(raw,m,actor,readers)=>{
   if(!Array.isArray(readers)||!readers.includes(actor))return nfNo_("NOT_FOUND");
-  const plan=store.get("gcs-migration-plan")?.value;nfAssert_(plan?.kind==="gcsMigrationPlan"&&nfSame_(plan.config,cfg),"GCS_NOT_READY");
-  const key="gcs-"+d.hash(JSON.stringify([m.id,raw.key,m.sha256])),proof=store.get("gcs-proof-"+key)?.value;
+  try{
+  const key="gcs-"+d.hash(JSON.stringify([m.id,raw.key,m.sha256])),[planDoc,proofDoc]=store.getMany(["gcs-migration-plan","gcs-proof-"+key]),plan=planDoc?.value,proof=proofDoc?.value;
+  nfAssert_(plan?.kind==="gcsMigrationPlan"&&nfSame_(plan.config,cfg),"GCS_NOT_READY");
   if(!proof)return typeof priorOpen==="function"?priorOpen(raw,m,actor,readers):nfNo_("NOT_IMPLEMENTED");
   const e=proof.entry,s=proof.state;
   nfAssert_(proof.kind==="gcsProof"&&e.id===m.id&&e.key===key&&nfSame_(e.source,raw)&&e.size===m.size&&e.mime===m.mime&&e.sha256===m.sha256&&s.phase==="ready"&&s.offset===m.size&&s.object.key===key&&s.object.bytes===m.size&&s.object.sha256===m.sha256,"GCS_UNVERIFIED");
   nfGcsReserveCandidate_(d,store,"serve",m.size);
   const z=gcs.signedGet(e,s.object);
   return nfOk_({id:m.id,mime:m.mime,size:m.size,...z})
+  }catch(e){return nfGcsReadError_(e)}
  }}
 }
 
@@ -6155,9 +6163,10 @@ function nfGcsReceiptSave_(store,key,r){
 }
 function nfGcsStoragePort_(d,store,drive,{budgetStore=store}={}){
  const cfg=nfGcsRequireApproved_(d);
- return nyanzGcsVerified_.createVerifiedGcsPort({gcs:nfGcsCandidatePort_(d,cfg),drive,hash:d.hash,hashBytes:d.hashBytes,detectMedia:p03gDetectMedia_,
+ const port=nyanzGcsVerified_.createVerifiedGcsPort({gcs:nfGcsCandidatePort_(d,cfg),drive,hash:d.hash,hashBytes:d.hashBytes,detectMedia:p03gDetectMedia_,
   getReceipt:key=>nfGcsReceipt_(store,key),saveReceipt:(key,r)=>nfGcsReceiptSave_(store,key,r),
-  reserve:(kind,n)=>nfGcsReserveLive_(d,budgetStore,kind,n)})
+  reserve:(kind,n)=>nfGcsReserveLive_(d,budgetStore,kind,n)});
+ return {...port,openOriginal(...args){try{return port.openOriginal(...args)}catch(e){return nfGcsReadError_(e)}}}
 }
 function nfGcsLivePort_(d,store,drive){
  if(!nfGcsStorageEnabled_(d))return nfGcsReadTrialPort_(d,store,drive);

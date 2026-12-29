@@ -318,3 +318,34 @@ function verifyNyanzGcsHeicAdapter(){return nfOwner_(d=>{
  }
  return nfOk_({heicCount:all.length,sampled:results.length,results,deviceTests:false,cutover:false})
 })}
+
+
+// Read the same live journal/port used by the app, focusing on the reported
+// 3.4 MiB PDF. No file/record changes, no credentials, names or URLs in logs.
+function diagnoseNyanzGcsLivePdf(){return nfOwner_(d=>{
+ const p=d.properties,s=nfState_(d),store=nfStore_(d,s),trial=p.get("P03L_GCS_READ_TRIAL")==="YES",cutover=nfGcsStorageEnabled_(d);
+ nfAssert_(nfRoute_(d),"NOT_READY");
+ const port=nfGcsLivePort_(d,store,nfDrive_(d,{lazy:true})),j=nfJournal_(d,s,port,store);
+ const pdf=store.query({kinds:["media"]}).filter(r=>r.value.value?.mime==="application/pdf"),target=3.4*1048576;
+ const matches=pdf.filter(r=>Math.abs(r.value.value.size-target)<0.051*1048576);
+ const selected=(matches.length?matches:pdf.slice().sort((a,b)=>Math.abs(a.value.value.size-target)-Math.abs(b.value.value.size-target))).slice(0,3),results=[];
+ for(const row of selected){
+  const m=row.value.value,actor=row.value.access?.[0],out={bytes:m.size,match:matches.includes(row),stage:"metadata"};
+  const t=d.nowMs();
+  try{
+   if(!actor){out.code="NO_READER";results.push(out);continue}
+   const item=j.readMediaItemCurrent(actor,m.id);out.metadataMs=d.nowMs()-t;
+   if(!item.ok||!item.data.media.length){out.code=item.code;results.push(out);continue}
+   out.stage="link";const at=d.nowMs(),z=j.readOriginalLink(m.id,item.data.generation,actor);out.linkMs=d.nowMs()-at;out.code=z.code??(z.ok?"OK":"UNKNOWN");
+   if(!z.ok){results.push(out);continue}
+   out.route=z.data?.url?"GCS":z.data?.driveId?"DRIVE":"UNKNOWN";
+   if(out.route!=="GCS"){out.code="GCS_DIRECT_UNAVAILABLE";results.push(out);continue}
+   out.stage="signedRange";const n=Math.min(m.size,65536),probe=nfGcsSignedProbe_(d,z.data,n);out.rangeOk=probe.ok;out.rangeCode=probe.ok?"OK":probe.code;
+   if(!probe.ok){out.code=probe.code;results.push(out);continue}
+   // Reserve an additional full read before testing bytes; never expose them.
+   if(m.size<=8*1048576){out.stage="full";nfGcsReserveCandidate_(d,store,"serve",m.size);const z2=nfGcsDiagRequest_(d,z.data.url,{},false,n,m.size,m.sha256);const {digest,...safe}=z2;out.full=safe;out.code=z2.ok?"OK":"GCS_FULL_UNVERIFIED"}
+   out.stage="done";results.push(out)
+  }catch(e){out.code=nfGcsReadError_(e).code;results.push(out)}
+ }
+ return nfOk_({trial,cutover,directView:j.mediaLimits?.directView===true,pdfCount:pdf.length,matchingCount:matches.length,results})
+})}

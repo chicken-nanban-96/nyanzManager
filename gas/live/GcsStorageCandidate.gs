@@ -26,9 +26,10 @@ function nfGcsReceiptSave_(store,key,r){
 }
 function nfGcsStoragePort_(d,store,drive,{budgetStore=store}={}){
  const cfg=nfGcsRequireApproved_(d);
- return nyanzGcsVerified_.createVerifiedGcsPort({gcs:nfGcsCandidatePort_(d,cfg),drive,hash:d.hash,hashBytes:d.hashBytes,detectMedia:p03gDetectMedia_,
+ const port=nyanzGcsVerified_.createVerifiedGcsPort({gcs:nfGcsCandidatePort_(d,cfg),drive,hash:d.hash,hashBytes:d.hashBytes,detectMedia:p03gDetectMedia_,
   getReceipt:key=>nfGcsReceipt_(store,key),saveReceipt:(key,r)=>nfGcsReceiptSave_(store,key,r),
-  reserve:(kind,n)=>nfGcsReserveLive_(d,budgetStore,kind,n)})
+  reserve:(kind,n)=>nfGcsReserveLive_(d,budgetStore,kind,n)});
+ return {...port,openOriginal(...args){try{return port.openOriginal(...args)}catch(e){return nfGcsReadError_(e)}}}
 }
 function nfGcsLivePort_(d,store,drive){
  if(!nfGcsStorageEnabled_(d))return nfGcsReadTrialPort_(d,store,drive);
