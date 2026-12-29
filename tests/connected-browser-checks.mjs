@@ -88,7 +88,9 @@ try{
  await test("共通添付の書類スキャンを必要時だけ開く・キャンセルで入力保持",async()=>{
   await a.click('[data-action="go"][data-value="add"]');await a.click('[data-action="new"][data-value="note"]');
   await a.set('#edit-form [name="title"]',"架空スキャン入力");
-  await a.click('.attachment-source-trigger');await a.click('[data-action="scanDocument"]');
+  await a.click('.attachment-source-trigger');
+  assert.ok(await a.evaluate("(()=>{const f=document.querySelector('[data-source-choice=file]'),s=document.querySelector('[data-source-choice=scan]');const a=getComputedStyle(f),b=getComputedStyle(s);return !!s.querySelector('svg')&&['borderColor','borderWidth','borderRadius','backgroundColor','fontSize','fontWeight','minHeight','padding'].every(k=>a[k]===b[k])})()"));
+  await a.click('[data-action="scanDocument"]');
   await a.ready("!!document.querySelector('dialog.document-scan[open]')");
   assert.equal(await a.evaluate("document.querySelectorAll('.document-scan [data-scan-input]').length"),2);
   const scanPage=async()=>{
