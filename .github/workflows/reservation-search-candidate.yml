@@ -13,3 +13,6 @@ jobs:
         with:
           node-version: '22'
       - run: node tests/reservation-search-checks.mjs
+      - run: node --check src/app/reservation-search.mjs
+      - run: node --check src/app/app.mjs
+      - run: node scripts/build-reservation-candidate.mjs "$RUNNER_TEMP/reservation-gas"

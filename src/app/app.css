@@ -424,3 +424,19 @@ body[data-logged-out=true] #header,body[data-logged-out=true] #nav{display:none!
 .nyanz-pdf-page canvas{display:block;width:100%;height:auto;margin:0;background:white}
 .nyanz-pdf-status{font-size:.82rem;text-align:center;color:var(--muted);margin:4px;overflow-wrap:anywhere}
 .nyanz-pdf-viewer [hidden]{display:none!important}
+
+.reservation-search{display:grid;gap:12px;min-width:0}
+.reservation-search h2{margin:0}
+.reservation-search label{margin:0}
+.reservation-search .reservation-options{display:flex;flex-wrap:wrap;gap:6px}
+.reservation-search .reservation-options button{flex:1;min-width:36px;padding:6px;font-size:.86rem;border-radius:8px}
+.reservation-search .reservation-calendar{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;text-align:center}
+.reservation-search .reservation-calendar button{min-width:0;min-height:42px;padding:3px;border-radius:7px;font-size:.85rem;display:grid;place-content:center;gap:1px}
+.reservation-search .reservation-calendar button[data-day-state=normal]{background:var(--sel)}
+.reservation-search .reservation-calendar button[data-day-state=ok]{border:2px solid #4b82b5;background:color-mix(in srgb,#4b82b5 16%,var(--card))}
+.reservation-search .reservation-calendar button[data-day-state=ng]{border:2px solid #ab5b55;background:color-mix(in srgb,#ab5b55 16%,var(--card))}
+.reservation-search .reservation-result-day{border-top:1px solid var(--line);padding:8px 0}
+.reservation-search .reservation-slots{display:flex;flex-wrap:wrap;gap:6px;margin-top:5px}
+.reservation-search .reservation-slots span{padding:7px 10px;border:1px solid var(--line);border-radius:7px;background:var(--card);font-variant-numeric:tabular-nums}
+.reservation-search .reservation-month{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.reservation-search .reservation-month button{min-width:44px}

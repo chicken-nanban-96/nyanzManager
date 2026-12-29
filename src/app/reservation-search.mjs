@@ -1,0 +1,52 @@
+// Loaded only on the existing hospital booking page. No credentials are accepted
+// or stored by this module; only weekday/month preferences live in localStorage.
+const weekdayNames=["日","月","火","水","木","金","土"];
+const labelHospital={gyotoku:"行徳",shinkamagaya:"新鎌ヶ谷"};
+const button=(text,click,cls)=>{const b=document.createElement("button");b.type="button";b.textContent=text;if(cls)b.className=cls;b.addEventListener("click",click);return b};
+const element=(tag,text,cls)=>{const e=document.createElement(tag);if(text)e.textContent=text;if(cls)e.className=cls;return e};
+const isoMonth=(y,m)=>y+"-"+String(m).padStart(2,"0");
+export function mountReservationSearch(root,{search,actor}){
+ root.classList.add("reservation-search");
+ const key="nyanz-reservation-preference-v1-"+actor;
+ let saved={};try{saved=JSON.parse(localStorage.getItem(key)||"{}")||{}}catch{}
+ const now=new Date(),next=new Date(now.getFullYear(),now.getMonth()+1,1);
+ let year=next.getFullYear(),month=next.getMonth()+1,hospital=Object.hasOwn(labelHospital,saved.hospital)?saved.hospital:"gyotoku",days=new Set(Array.isArray(saved.days)?saved.days.filter(x=>Number.isInteger(x)&&x>=0&&x<=6):[0,6]),exceptions=new Map(),mode="ng",busy=false,result=null;
+ function persist(){try{localStorage.setItem(key,JSON.stringify({hospital,days:[...days]}))}catch{}}
+ function count(){return new Date(year,month,0).getDate()}
+ function eligible(d){const e=exceptions.get(d);return e!=="ng"&&(e==="ok"||days.has(new Date(year,month-1,d).getDay()))}
+ function controls(label,options,value,onClick){const wrap=element("div",null,"reservation-options");wrap.setAttribute("aria-label",label);for(const [v,t] of options){const b=button(t,()=>{if(!busy)onClick(v)});b.setAttribute("aria-pressed",String(value(v)));b.disabled=busy;wrap.append(b)}return wrap}
+ function change(fn){if(busy)return;fn();result=null;draw()}
+ function moveMonth(n){change(()=>{const d=new Date(year,month-1+n,1);year=d.getFullYear();month=d.getMonth()+1;exceptions.clear()})}
+ function draw(){
+  if(!root.isConnected)return;
+  const title=element("h2","予約空き枠検索"),doctor=element("p","荻野先生・レギュラーチェック","muted");
+  const hospitalChoices=controls("病院",Object.entries(labelHospital),v=>v===hospital,v=>change(()=>{hospital=v;persist()}));
+  const nav=element("div",null,"reservation-month"),back=button("‹",()=>moveMonth(-1)),forward=button("›",()=>moveMonth(1));back.disabled=forward.disabled=busy;back.setAttribute("aria-label","前月");forward.setAttribute("aria-label","翌月");nav.append(back,element("strong",year+"年"+month+"月"),forward);
+  const weekdayChoices=controls("希望曜日",weekdayNames.map((n,i)=>[i,n]),v=>days.has(v),v=>change(()=>{days.has(v)?days.delete(v):days.add(v);persist()}));
+  const exceptionChoices=controls("個別指定",[["ng","NG日"],["ok","追加OK日"],["clear","解除"]],v=>mode===v,v=>{mode=v;draw()});
+  const cal=element("div",null,"reservation-calendar");for(const w of weekdayNames)cal.append(element("small",w));for(let i=0;i<new Date(year,month-1,1).getDay();i++)cal.append(element("span"));
+  for(let d=1;d<=count();d++){
+   const e=exceptions.get(d),b=button(String(d),()=>change(()=>{if(mode==="clear"||exceptions.get(d)===mode)exceptions.delete(d);else exceptions.set(d,mode)}));b.disabled=busy;b.dataset.dayState=e||(eligible(d)?"normal":"off");b.setAttribute("aria-label",d+"日 "+(e==="ng"?"NG日":e==="ok"?"追加OK日":eligible(d)?"希望曜日":"対象外"));if(e)b.append(element("small",e==="ng"?"NG":"OK"));cal.append(b)
+  }
+  const n=Array.from({length:count()},(_,i)=>i+1).filter(eligible).length;
+  const run=button(busy?"空き枠を検索中…":"空き枠を検索",async()=>{
+   if(busy||!n)return;busy=true;result=null;draw();
+   const input={hospital,year,month,days:[...days],ng:[...exceptions].filter(x=>x[1]==="ng").map(x=>x[0]),ok:[...exceptions].filter(x=>x[1]==="ok").map(x=>x[0])};
+   try{result=await search(input)}catch{result={ok:false,code:"OUTCOME_UNKNOWN"}}finally{busy=false;draw()}
+  },"primary wide");run.disabled=busy||!n;
+  root.replaceChildren(title,doctor,hospitalChoices,nav,element("strong","希望曜日"),weekdayChoices,element("strong","個別の日付指定"),exceptionChoices,cal,element("p","検索対象日："+n+"日（緑：希望曜日、青：追加OK、赤：NG）","muted"),run);
+  if(busy){root.append(element("p","病院の予約表を確認しています。","muted"));return}
+  if(!result)return;
+  const out=element("div");out.setAttribute("role","status");
+  if(!result.ok){const msg={RESERVATION_DISABLED:"予約検索はまだ利用できません。",CREDENTIALS_NOT_CONFIGURED:"病院のログイン設定が必要です。",LOGIN_FAILED:"病院へのログインを確認できませんでした。",RESERVATION_BUSY:"予約検索が実行中です。",RATE_LIMIT:"短時間の連続検索はできません。",OUTCOME_UNKNOWN:"通信結果を確認できませんでした。",UNAUTHENTICATED:"にゃんまねに再ログインしてください。"}[result.code]||"空き枠を取得できませんでした。";out.append(element("p",msg,"error"));root.append(out);return}
+  const r=result.data;if(!r||r.hospital!==hospital||r.year!==year||r.month!==month||!Array.isArray(r.slots)||!Array.isArray(r.failedWeeks)){out.append(element("p","取得結果を確認できませんでした。","error"));root.append(out);return}
+  const groups=new Map();for(const s of r.slots){if(!/^\d{4}-\d{2}-\d{2}$/.test(s.date)||!s.date.startsWith(isoMonth(year,month))||!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(s.time))continue;if(!groups.has(s.date))groups.set(s.date,[]);groups.get(s.date).push(s.time)}
+  const slots=[...groups.values()].flat().length;
+  out.append(element("h2",labelHospital[hospital]+"・"+month+"月 "+slots+"件"));
+  if(r.complete!==true)out.append(element("p","一部の週を取得できませんでした。未確認の週："+r.failedWeeks.join("、")+"。全件の検索結果ではありません。","error"));
+  if(!slots)out.append(element("p",r.complete===true?"条件に合う空き枠はありません。":"確認済みの範囲に空き枠はありません。","muted"));
+  for(const [date,times] of [...groups].sort(([a],[b])=>a.localeCompare(b))){const block=element("div",null,"reservation-result-day"),d=Number(date.slice(-2)),list=element("div",null,"reservation-slots");block.append(element("strong",month+"/"+d+"("+weekdayNames[new Date(year,month-1,d).getDay()]+")"));for(const time of times.sort())list.append(element("span",time));block.append(list);out.append(block)}
+  out.append(element("p","表示時点の空き枠です。予約は病院の公式サイトで確定してください。","muted"));root.append(out);
+ }
+ draw();
+}
