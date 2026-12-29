@@ -16,13 +16,13 @@ function nfGcsSignedProbe_(d,link,n){
  }catch(e){return {ok:false,code:"GCS_SIGNED_FETCH_EXCEPTION",detail:nfGcsProbeError_(e)}}
 }
 function nfGcsAcceptance_(d){
- let stage="CONFIG", cleanupStage=null;
+ let stage="CONFIG", cleanupStage=null, reports=[], signedFailures=[], readFailures=[];
  try{
  const p=d.properties, cfg=nfGcsRequireApproved_(d), st=nfStore_(d,nfState_(d)), gcs=nfGcsCandidatePort_(d,cfg);
  nfAssert_(p.get("P03L_GCS_STORAGE_MODE")!=="GCS"&&p.get("P03L_GCS_CUTOVER_STATE")===null&&nfGcsWorkerState_(d).phase!=="running","GCS_ACCEPTANCE_STATE");
  stage="CHECK_PLAN";
  const check=nfGcsCheckCutoverCandidate_(d);nfAssert_(check.ok&&check.data.ready,"GCS_NOT_READY");
- const plan=st.get("gcs-migration-plan").value.plan, reports=[], signedFailures=[];
+ const plan=st.get("gcs-migration-plan").value.plan;
  function reserve(kind,n){nfGcsReserveCandidate_(d,st,kind,n)}
  function signedSample(spec,object,n){
   const sampleStage=stage;
@@ -48,8 +48,14 @@ function nfGcsAcceptance_(d){
   const r=nfGcsReceipt_(st,e.key);
   nfAssert_(r&&nfSame_(gcs.completed(r.spec),r.object),"GCS_OBJECT_CHANGED");
   stage="READ_"+e.mime.replace(/[^a-z0-9]+/gi,"_").toUpperCase();
-  signedSample(r.spec,r.object,Math.min(65536,e.size));
-  reports.push(e.mime)
+  try{
+   signedSample(r.spec,r.object,Math.min(65536,e.size));
+   reports.push(e.mime)
+  }catch(err){
+   // A failed sample must not hide results for the remaining MIME types.
+   const code=String(err?.message||"");
+   readFailures.push({mime:e.mime,stage,code:/^[A-Z_]{3,60}$/.test(code)?code:nfGcsProbeError_(err)});
+  }
  }
  // A complete PNG, not a user's image. Use the same upload controller, actual
  // provider transport, verified receipt, backup adapter and restore step.
@@ -116,18 +122,18 @@ function nfGcsAcceptance_(d){
   nfAssert_(state.phase==="ready"&&state.offset===bytes.length,"GCS_ACCEPTANCE_RESTORE");
   const restored=port.remember(m,restoredSpec,state.object,{complete:true,offset:bytes.length,checkpoint:null});
   nfAssert_(d.hashBytes(port.getOriginal(restored,m))===sha,"GCS_ACCEPTANCE_RESTORE_SHA");
-  out={originals:plan.count,readTypes:reports,signedRead:signedFailures.length===0,signedFailures,upload:true,serverAcl:true,backup:true,restore:true,syntheticBytes:bytes.length,deviceTests:false,cutover:false}
+  out={originals:plan.count,readTypes:reports,readFailures,signedRead:signedFailures.length===0,signedFailures,upload:true,serverAcl:true,backup:true,restore:true,syntheticBytes:bytes.length,deviceTests:false,cutover:false}
  }catch(e){error=e;cleanupStage=stage}
  stage="CLEANUP";clean({roots,objects});
  if(error){stage=cleanupStage;throw error}
- return signedFailures.length?{ok:false,code:"GCS_SIGNED_READ_UNVERIFIED",data:out}:nfOk_(out)
+ return readFailures.length?{ok:false,code:"GCS_ORIGINAL_READ_UNVERIFIED",data:out}:signedFailures.length?{ok:false,code:"GCS_SIGNED_READ_UNVERIFIED",data:out}:nfOk_(out)
  }catch(e){
   // Only fixed diagnostic labels. Never expose request URLs, IDs or credentials.
   const message=String(e?.message||""),code=/^[A-Z_]{3,60}$/.test(message)?message:"MAINTENANCE";
   const kind=["TypeError","ReferenceError","RangeError","SyntaxError","Error","Exception"].includes(e?.name)?e.name:"UNKNOWN";
   const detail=/is not a function/.test(message)?"NOT_A_FUNCTION":/is not defined/.test(message)?"UNDEFINED_NAME":/Cannot read propert/.test(message)?"MISSING_PROPERTY":/too many times|quota|rate limit/i.test(message)?"QUOTA":/permission|authoriz|access denied/i.test(message)?"PERMISSION":/timeout|timed out/i.test(message)?"TIMEOUT":/argument|parameter/i.test(message)?"ARGUMENT":"OTHER";
   const frames=String(e?.stack||"").split("\n").map(x=>/\bat\s+([A-Za-z_$][\w$]*)\s+\((?:[^():\n]*):([0-9]+):([0-9]+)\)/.exec(x)).filter(Boolean).slice(0,4).map(x=>({fn:x[1],line:Number(x[2]),column:Number(x[3])}));
-  return {ok:false,code,data:{stage,kind,detail,frames,...(cleanupStage?{failedStage:cleanupStage}:{})}}
+  return {ok:false,code,data:{stage,kind,detail,frames,readTypes:reports,readFailures,signedFailures,...(cleanupStage?{failedStage:cleanupStage}:{})}}
  }
 }
 function verifyNyanzGcsProviderAcceptance(){return nfOwner_(nfGcsAcceptance_)}
