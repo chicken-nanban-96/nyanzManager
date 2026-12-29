@@ -55,11 +55,11 @@ try{
   await a.ready("document.querySelector('#reservation-test').textContent.includes('未確認の週')");
   assert.deepEqual(await a.evaluate("window.criteria.ok"),[1]);assert.deepEqual(await a.evaluate("window.criteria.ng"),[2]);
   assert.equal(await a.evaluate("document.querySelectorAll('#reservation-test .reservation-slots button').length"),2);
-  await a.evaluate("(()=>{const r=document.getElementById('reservation-test');[...r.querySelectorAll('button')].find(b=>b.textContent.startsWith('連続2枠')).click();return true})()");
-  assert.equal(await a.evaluate("document.querySelectorAll('#reservation-test .reservation-slots button').length"),1);
+  assert.equal(await a.evaluate("document.querySelector('#reservation-test').textContent.includes('連続2枠')"),false);
   await a.click("#reservation-test .reservation-slots button");
   assert.equal(await a.evaluate("document.querySelector('#reservation-test .reservation-chosen a').href"),"https://www.wizoo.co.jp/yoyaku/index.cgi");
-  assert.equal(await a.evaluate("document.querySelector('#reservation-test .reservation-chosen').textContent.includes('11:00・11:30')"),true);
+  assert.equal(await a.evaluate("document.querySelector('#reservation-test .reservation-chosen').textContent.includes('11:00')"),true);
+  assert.equal(await a.evaluate("document.querySelectorAll('#reservation-test .reservation-slots button').length"),2);
   assert.equal(await a.evaluate("document.documentElement.scrollWidth<=innerWidth"),true);
   assert.equal(await a.evaluate("document.querySelector('#reservation-test').textContent.includes('全件の検索結果ではありません')"),true);
  });

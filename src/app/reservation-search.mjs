@@ -3,7 +3,6 @@
 const weekdayNames=["日","月","火","水","木","金","土"];
 const labelHospital={gyotoku:"行徳",shinkamagaya:"新鎌ヶ谷"};
 const bookingUrls={gyotoku:"https://www.wizoo.co.jp/yoyaku/index.cgi",shinkamagaya:"https://www.wizoo.co.jp/yoyaku_shinkamagaya/index.cgi"};
-export function consecutivePairs(times){const sorted=[...new Set(times)].sort(),minutes=t=>Number(t.slice(0,2))*60+Number(t.slice(3));return sorted.slice(0,-1).flatMap((t,i)=>minutes(sorted[i+1])-minutes(t)===30?[[t,sorted[i+1]]]:[])}
 const button=(text,click,cls)=>{const b=document.createElement("button");b.type="button";b.textContent=text;if(cls)b.className=cls;b.addEventListener("click",click);return b};
 const element=(tag,text,cls)=>{const e=document.createElement(tag);if(text)e.textContent=text;if(cls)e.className=cls;return e};
 const isoMonth=(y,m)=>y+"-"+String(m).padStart(2,"0");
@@ -12,7 +11,7 @@ export function mountReservationSearch(root,{search,actor}){
  const key="nyanz-reservation-preference-v1-"+actor;
  let saved={};try{saved=JSON.parse(localStorage.getItem(key)||"{}")||{}}catch{}
  const now=new Date(),next=new Date(now.getFullYear(),now.getMonth()+1,1);
- let year=next.getFullYear(),month=next.getMonth()+1,hospital=Object.hasOwn(labelHospital,saved.hospital)?saved.hospital:"gyotoku",days=new Set(Array.isArray(saved.days)?saved.days.filter(x=>Number.isInteger(x)&&x>=0&&x<=6):[0,6]),exceptions=new Map(),mode="ng",busy=false,result=null,pairOnly=false,chosen=null;
+ let year=next.getFullYear(),month=next.getMonth()+1,hospital=Object.hasOwn(labelHospital,saved.hospital)?saved.hospital:"gyotoku",days=new Set(Array.isArray(saved.days)?saved.days.filter(x=>Number.isInteger(x)&&x>=0&&x<=6):[0,6]),exceptions=new Map(),mode="ng",busy=false,result=null,chosen=null;
  function persist(){try{localStorage.setItem(key,JSON.stringify({hospital,days:[...days]}))}catch{}}
  function count(){return new Date(year,month,0).getDate()}
  function eligible(d){const e=exceptions.get(d);return e!=="ng"&&(e==="ok"||days.has(new Date(year,month-1,d).getDay()))}
@@ -43,13 +42,12 @@ export function mountReservationSearch(root,{search,actor}){
   if(!result.ok){const msg={RESERVATION_DISABLED:"予約検索はまだ利用できません。",CREDENTIALS_NOT_CONFIGURED:"病院のログイン設定が必要です。",LOGIN_FAILED:"病院へのログインを確認できませんでした。",RESERVATION_BUSY:"予約検索が実行中です。",RATE_LIMIT:"短時間の連続検索はできません。",OUTCOME_UNKNOWN:"通信結果を確認できませんでした。",UNAUTHENTICATED:"にゃんまねに再ログインしてください。"}[result.code]||"空き枠を取得できませんでした。";out.append(element("p",msg,"error"));root.append(out);return}
   const r=result.data;if(!r||r.hospital!==hospital||r.year!==year||r.month!==month||!Array.isArray(r.slots)||!Array.isArray(r.failedWeeks)){out.append(element("p","取得結果を確認できませんでした。","error"));root.append(out);return}
   const groups=new Map();for(const s of r.slots){if(!/^\d{4}-\d{2}-\d{2}$/.test(s.date)||!s.date.startsWith(isoMonth(year,month))||!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(s.time))continue;if(!groups.has(s.date))groups.set(s.date,[]);groups.get(s.date).push(s.time)}
-  const slots=[...groups.values()].flat().length,pairs=[...groups.values()].reduce((n,t)=>n+consecutivePairs(t).length,0);
-  out.append(element("h2",labelHospital[hospital]+"・"+month+"月 "+slots+"件"),controls("空き枠表示",[[false,"すべて ("+slots+")"],[true,"連続2枠 ("+pairs+")"]],v=>v===pairOnly,v=>{pairOnly=v;chosen=null;draw()}));
-  if(pairOnly&&!pairs)out.append(element("p","連続する30分枠はありません。","muted"));
+  const slots=[...groups.values()].flat().length;
+  out.append(element("h2",labelHospital[hospital]+"・"+month+"月 "+slots+"件"));
   if(r.complete!==true)out.append(element("p","一部の週を取得できませんでした。未確認の週："+r.failedWeeks.join("、")+"。全件の検索結果ではありません。","error"));
   if(!slots)out.append(element("p",r.complete===true?"条件に合う空き枠はありません。":"確認済みの範囲に空き枠はありません。","muted"));
-  for(const [date,times] of [...groups].sort(([a],[b])=>a.localeCompare(b))){const options=pairOnly?consecutivePairs(times):[...new Set(times)].sort().map(t=>[t]);if(!options.length)continue;const block=element("div",null,"reservation-result-day"),d=Number(date.slice(-2)),list=element("div",null,"reservation-slots");block.append(element("strong",month+"/"+d+"("+weekdayNames[new Date(year,month-1,d).getDay()]+")"));for(const ts of options){const b=button(ts.join("・"),()=>{chosen={date,times:ts};draw();root.querySelector(".reservation-chosen")?.scrollIntoView({block:"nearest"})});b.setAttribute("aria-pressed",String(chosen?.date===date&&chosen.times.join()===ts.join()));list.append(b)}block.append(list);out.append(block)}
-  if(chosen){const selected=element("div",null,"reservation-chosen");const summary=labelHospital[hospital]+" "+chosen.date+" "+chosen.times.join("・")+" 荻野先生／レギュラーチェック";selected.append(element("strong","選択した空き枠"),element("p",summary));const copy=button("日時をコピー",async()=>{try{await navigator.clipboard.writeText(summary);copy.textContent="コピーしました"}catch{copy.textContent="コピーできませんでした"}});const a=element("a","公式予約サイトを開く","external-link");a.href=bookingUrls[hospital];a.target="_blank";a.rel="noopener noreferrer";a.referrerPolicy="no-referrer";selected.append(copy,a,element("p","公式サイトでログインし、選んだ日時を指定してください。予約はまだ確定していません。","muted"));out.append(selected)}
+  for(const [date,times] of [...groups].sort(([a],[b])=>a.localeCompare(b))){const options=[...new Set(times)].sort().map(t=>[t]);if(!options.length)continue;const block=element("div",null,"reservation-result-day"),d=Number(date.slice(-2)),list=element("div",null,"reservation-slots");block.append(element("strong",month+"/"+d+"("+weekdayNames[new Date(year,month-1,d).getDay()]+")"));for(const ts of options){const b=button(ts.join("・"),()=>{chosen={date,times:ts};draw();root.querySelector(".reservation-chosen")?.scrollIntoView({block:"nearest"})});b.setAttribute("aria-pressed",String(chosen?.date===date&&chosen.times.join()===ts.join()));list.append(b)}block.append(list);out.append(block)}
+  if(chosen){const selected=element("div",null,"reservation-chosen");const summary=labelHospital[hospital]+" "+chosen.date+" "+chosen.times.join("・")+" 荻野先生／レギュラーチェック";selected.append(element("strong","選択した空き枠"),element("p",summary));const copy=button("日時をコピー",async()=>{try{await navigator.clipboard.writeText(summary);copy.textContent="コピーしました"}catch{copy.textContent="コピーできませんでした"}});const a=element("a","公式予約サイトを開く","external-link");a.href=bookingUrls[hospital];a.target="_blank";a.rel="noopener noreferrer";a.referrerPolicy="no-referrer";selected.append(copy,a,element("p","公式サイトでログインし、選んだ日時を指定してください。○は空きのある時刻で、残り枠数は表示していません。予約はまだ確定していません。","muted"));out.append(selected)}
   out.append(element("p","表示時点の空き枠です。予約は病院の公式サイトで確定してください。","muted"));root.append(out);
  }
  draw();
