@@ -28,7 +28,7 @@ function nfGcsAcceptance_(d){
   const sampleStage=stage;
   stage=sampleStage+"_BUDGET";reserve("serve",2*n);
   stage=sampleStage+"_SIGN";
-  const link=gcs.signedGet(spec,object,{ttl:60});
+  const link=gcs.signedGet(spec,object,{ttl:60,binaryProbe:spec.mime==="image/heic"});
   stage=sampleStage+"_SIGNED_GET";
   // The real browser uses the unchanged signed URL. GAS's HTTP client
   // must not re-escape it. Keep independent authenticated range and write
@@ -294,3 +294,27 @@ function nfGcsHeicOverride_(d){
  return nfOk_({diagnostic:true,heicCount:all.length,sampled:results.length,results,cutover:false})
 }
 function diagnoseNyanzGcsHeicOverride(){return nfOwner_(nfGcsHeicOverride_)}
+
+// Narrow real-provider acceptance for the patched production adapter only.
+// Browser MIME and original object metadata remain unchanged.
+function verifyNyanzGcsHeicAdapter(){return nfOwner_(d=>{
+ const p=d.properties,cfg=nfGcsRequireApproved_(d),st=nfStore_(d,nfState_(d)),gcs=nfGcsCandidatePort_(d,cfg);
+ nfAssert_(p.get("P03L_GCS_STORAGE_MODE")!=="GCS"&&p.get("P03L_GCS_CUTOVER_STATE")===null&&nfGcsWorkerState_(d).phase!=="running","GCS_ACCEPTANCE_STATE");
+ const doc=st.get("gcs-migration-plan")?.value;
+ nfAssert_(doc?.kind==="gcsMigrationPlan"&&doc.cursor===doc.plan.count&&nfSame_(doc.config,cfg),"GCS_NOT_READY");
+ const all=doc.plan.entries.filter(e=>e.mime==="image/heic"),samples=all.filter(e=>e.size<=4*1024*1024).sort((a,b)=>a.size-b.size).slice(0,2),results=[];
+ nfAssert_(samples.length>0,"GCS_DIAG_NO_SMALL_FILE");
+ for(const e of samples){
+  const r=nfGcsReceipt_(st,e.key);
+  nfAssert_(r&&nfSame_(gcs.completed(r.spec),r.object),"GCS_OBJECT_CHANGED");
+  const n=Math.min(65536,e.size);
+  nfGcsReserveCandidate_(d,st,"serve",e.size+n);
+  const full=gcs.range(r.spec,r.object,0,e.size);
+  nfAssert_(d.hashBytes(full)===e.sha256,"GCS_HASH_MISMATCH");
+  const probe=nfGcsSignedProbe_(d,gcs.signedGet(r.spec,r.object,{ttl:60,binaryProbe:true}),n);
+  if(!probe.ok)return {ok:false,code:probe.code,data:{detail:probe.detail??null,results,cutover:false}};
+  nfAssert_(d.hashBytes(probe.bytes)===d.hashBytes(full.subarray(0,n)),"GCS_SIGNED_RANGE_MISMATCH");
+  results.push({size:e.size,hashVerified:true,signedRange:true})
+ }
+ return nfOk_({heicCount:all.length,sampled:results.length,results,deviceTests:false,cutover:false})
+})}
