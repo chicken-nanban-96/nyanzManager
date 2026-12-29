@@ -66,4 +66,23 @@ class RetryTest(unittest.TestCase):
    with self.assertRaisesRegex(m.Stop,"DRIVE_HTTP_403_METADATA_cannotDownloadAbusiveFile"):
     a.request("GET",m.DRIVE+"/files/a",auth=False)
    sleep.assert_not_called()
+
+class ThumbnailTest(unittest.TestCase):
+ def test_preview_format_and_idempotent_write(self):
+  import importlib.util
+  q=p.with_name("create-gcs-thumbnails.py")
+  spec=importlib.util.spec_from_file_location("thumbs",q);thumb=importlib.util.module_from_spec(spec);spec.loader.exec_module(thumb)
+  media={"id":"local-test","sha256":"b"*64}
+  jpeg=bytes.fromhex("ffd8ff00ffd9")
+  st=FakeStore();cut=("v",{"kind":"gcsCutoverReceipt"});row=("v",{"kind":"media"});proof=("v",{"kind":"gcsProof"})
+  st.rows={"gcs-cutover-receipt":cut,"m-local-test":row,"proof":proof}
+  self.assertEqual(thumb.save_missing(st,cut,"m-local-test",row,"proof",proof,media,jpeg),"created")
+  k="preview-"+thumb.preview_key(media);self.assertTrue(thumb.valid_preview(st.get(k),media))
+  self.assertEqual(st.writes,[k])
+  self.assertEqual(thumb.save_missing(st,cut,"m-local-test",row,"proof",proof,media,jpeg),"existing")
+  self.assertEqual(st.writes,[k])
+  st.rows[k]=("bad",{"kind":"preview"})
+  self.assertEqual(thumb.save_missing(st,cut,"m-local-test",row,"proof",proof,media,jpeg),"invalid_existing")
+  self.assertEqual(st.writes,[k])
+
 if __name__=="__main__":unittest.main()
