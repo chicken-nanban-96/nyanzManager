@@ -20,3 +20,9 @@ assert.equal(ctx.verifyNyanzGcsProviderAcceptance().data.stage,"CHECK_PLAN");
 assert.equal(cloud,0);
 assert.ok(!/P03L_GCS_(?:REAL_TESTS_VERIFIED|CUTOVER_APPROVED)/.test(code));
 console.log("PASS: acceptance syntax and early safety gates; real provider tests remain owner-only");
+
+assert.equal(ctx.nfGcsProbeError_({message:"Address unavailable: https://private.invalid/token"}),"ADDRESS_UNAVAILABLE");
+assert.equal(ctx.nfGcsProbeError_({message:"private credential text"}),"OTHER");
+let options;const link={url:"https://storage.googleapis.com/test/path?X-Goog-Credential=a%2Fb"};const good=ctx.nfGcsSignedProbe_({fetch:(u,o)=>{assert.equal(u,link.url);options=o;return {getResponseCode:()=>206,getContent:()=>[1]}}},link,1);assert.equal(good.ok,true);assert.equal(options.escaping,false);assert.equal(options.headers.Range,"bytes=0-0");
+assert.equal(ctx.nfGcsSignedProbe_({fetch:()=>{throw Error("Address unavailable: secret")}},link,1).detail,"ADDRESS_UNAVAILABLE");
+assert.equal(ctx.nfGcsSignedProbe_({fetch:()=>({getResponseCode:()=>403})},link,1).code,"GCS_SIGNED_HTTP_403");

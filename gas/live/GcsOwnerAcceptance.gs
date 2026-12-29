@@ -1,6 +1,20 @@
 // Owner-only acceptance of the actual configured private bucket. No HTTP route,
 // live record creation, approval flag, deployment, or reference cutover.
 // Synthetic originals and temporary private Drive folders only.
+function nfGcsProbeError_(e){
+ const m=String(e?.message||"");
+ return /address unavailable/i.test(m)?"ADDRESS_UNAVAILABLE":/dns|resolve host/i.test(m)?"DNS":/response too large|response size|maximum response/i.test(m)?"RESPONSE_TOO_LARGE":/invalid (url|argument)|malformed/i.test(m)?"INVALID_REQUEST":/bandwidth|quota|too many times|rate limit/i.test(m)?"QUOTA":/timed? ?out|timeout/i.test(m)?"TIMEOUT":/ssl|certificate|tls/i.test(m)?"TLS":/not permitted|not allowed|permission|authoriz/i.test(m)?"PERMISSION":/service invoked|internal error|service unavailable|server error/i.test(m)?"SERVICE_ERROR":"OTHER";
+}
+function nfGcsSignedProbe_(d,link,n){
+ nfAssert_(typeof link.url==="string"&&link.url.startsWith("https://storage.googleapis.com/")&&link.url.length<=2082,"GCS_SIGNED_URL_INVALID");
+ const opts={method:"get",headers:{Range:"bytes=0-"+(n-1)},followRedirects:false,muteHttpExceptions:true,escaping:false};
+ try{
+  const res=d.fetch(link.url,opts),status=res.getResponseCode();
+  if(status!==206)return {ok:false,code:"GCS_SIGNED_HTTP_"+status};
+  const bytes=new Uint8Array(res.getContent());
+  return bytes.length===n?{ok:true,bytes}:{ok:false,code:"GCS_SIGNED_SIZE"};
+ }catch(e){return {ok:false,code:"GCS_SIGNED_FETCH_EXCEPTION",detail:nfGcsProbeError_(e)}}
+}
 function nfGcsAcceptance_(d){
  let stage="CONFIG", cleanupStage=null;
  try{
@@ -8,7 +22,7 @@ function nfGcsAcceptance_(d){
  nfAssert_(p.get("P03L_GCS_STORAGE_MODE")!=="GCS"&&p.get("P03L_GCS_CUTOVER_STATE")===null&&nfGcsWorkerState_(d).phase!=="running","GCS_ACCEPTANCE_STATE");
  stage="CHECK_PLAN";
  const check=nfGcsCheckCutoverCandidate_(d);nfAssert_(check.ok&&check.data.ready,"GCS_NOT_READY");
- const plan=st.get("gcs-migration-plan").value.plan, reports=[];
+ const plan=st.get("gcs-migration-plan").value.plan, reports=[], signedFailures=[];
  function reserve(kind,n){nfGcsReserveCandidate_(d,st,kind,n)}
  function signedSample(spec,object,n){
   const sampleStage=stage;
@@ -16,11 +30,15 @@ function nfGcsAcceptance_(d){
   stage=sampleStage+"_SIGN";
   const link=gcs.signedGet(spec,object,{ttl:60});
   stage=sampleStage+"_SIGNED_GET";
-  const res=d.fetch(link.url,{method:"get",headers:{Range:"bytes=0-"+(n-1)},followRedirects:false,muteHttpExceptions:true});
-  nfAssert_(res.getResponseCode()===206,"GCS_SIGNED_RANGE_FAILED");
+  // The real browser uses the unchanged signed URL. GAS's HTTP client
+  // must not re-escape it. Keep independent authenticated range and write
+  // tests running even if GAS's signed GET itself fails.
+  const probe=nfGcsSignedProbe_(d,link,n);
+  if(!probe.ok)signedFailures.push({stage,...probe});
   stage=sampleStage+"_AUTH_RANGE";
-  const b=new Uint8Array(res.getContent()),ref=gcs.range(spec,object,0,n);
-  nfAssert_(b.length===n&&d.hashBytes(b)===d.hashBytes(ref),"GCS_SIGNED_RANGE_MISMATCH");
+  const ref=gcs.range(spec,object,0,n);
+  nfAssert_(ref.length===n,"GCS_AUTH_RANGE_MISMATCH");
+  if(probe.ok)nfAssert_(d.hashBytes(probe.bytes)===d.hashBytes(ref),"GCS_SIGNED_RANGE_MISMATCH");
  }
  // One bounded range per actual MIME, no full video downloads, no URL in logs.
  const samples=new Map();
@@ -98,11 +116,11 @@ function nfGcsAcceptance_(d){
   nfAssert_(state.phase==="ready"&&state.offset===bytes.length,"GCS_ACCEPTANCE_RESTORE");
   const restored=port.remember(m,restoredSpec,state.object,{complete:true,offset:bytes.length,checkpoint:null});
   nfAssert_(d.hashBytes(port.getOriginal(restored,m))===sha,"GCS_ACCEPTANCE_RESTORE_SHA");
-  out={originals:plan.count,readTypes:reports,upload:true,serverAcl:true,backup:true,restore:true,syntheticBytes:bytes.length,deviceTests:false,cutover:false}
+  out={originals:plan.count,readTypes:reports,signedRead:signedFailures.length===0,signedFailures,upload:true,serverAcl:true,backup:true,restore:true,syntheticBytes:bytes.length,deviceTests:false,cutover:false}
  }catch(e){error=e;cleanupStage=stage}
  stage="CLEANUP";clean({roots,objects});
  if(error){stage=cleanupStage;throw error}
- return nfOk_(out)
+ return signedFailures.length?{ok:false,code:"GCS_SIGNED_READ_UNVERIFIED",data:out}:nfOk_(out)
  }catch(e){
   // Only fixed diagnostic labels. Never expose request URLs, IDs or credentials.
   const message=String(e?.message||""),code=/^[A-Z_]{3,60}$/.test(message)?message:"MAINTENANCE";
