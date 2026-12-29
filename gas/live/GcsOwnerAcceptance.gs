@@ -267,3 +267,30 @@ function nfGcsBinaryDiagnostic_(d){
  return nfOk_({diagnostic:true,results,cutover:false})
 }
 function diagnoseNyanzGcsBinary(){return nfOwner_(nfGcsBinaryDiagnostic_)}
+
+
+// Test a documented XML API response type override without modifying the object.
+// Only bounded HEIC samples, no mutation or approval; full read is SHA-verified.
+function nfGcsHeicOverride_(d){
+ const p=d.properties,cfg=nfGcsRequireApproved_(d),st=nfStore_(d,nfState_(d)),gcs=nfGcsCandidatePort_(d,cfg);
+ nfAssert_(p.get("P03L_GCS_STORAGE_MODE")!=="GCS"&&p.get("P03L_GCS_CUTOVER_STATE")===null&&nfGcsWorkerState_(d).phase!=="running","GCS_ACCEPTANCE_STATE");
+ const doc=st.get("gcs-migration-plan")?.value;
+ nfAssert_(doc?.kind==="gcsMigrationPlan"&&doc.cursor===doc.plan.count&&nfSame_(doc.config,cfg),"GCS_NOT_READY");
+ const all=doc.plan.entries.filter(e=>e.mime==="image/heic"),samples=all.filter(e=>e.size<=4*1024*1024).sort((a,b)=>a.size-b.size).slice(0,2),results=[];
+ nfAssert_(samples.length>0,"GCS_DIAG_NO_SMALL_FILE");
+ const token=ScriptApp.getOAuthToken();
+ for(const e of samples){
+  const r=nfGcsReceipt_(st,e.key);
+  nfAssert_(r&&nfSame_(gcs.completed(r.spec),r.object),"GCS_OBJECT_CHANGED");
+  const url="https://storage.googleapis.com/"+encodeURIComponent(cfg.bucket)+"/"+encodeURIComponent(e.key)+"?generation="+encodeURIComponent(r.object.generation)+"&response-content-type=application%2Foctet-stream",n=Math.min(e.size,65536),headers={Authorization:"Bearer "+token};
+  const tests=[];
+  for(const range of [false,true]){
+   nfGcsReserveCandidate_(d,st,"serve",e.size);
+   const z=nfGcsDiagRequest_(d,url,{...headers,...(range?{Range:"bytes=0-"+(n-1)}:{})},range,n,e.size,e.sha256);
+   const {digest,...safe}=z;tests.push({test:range?"OCTET_RANGE":"OCTET_FULL",...safe})
+  }
+  results.push({size:e.size,tests})
+ }
+ return nfOk_({diagnostic:true,heicCount:all.length,sampled:results.length,results,cutover:false})
+}
+function diagnoseNyanzGcsHeicOverride(){return nfOwner_(nfGcsHeicOverride_)}
