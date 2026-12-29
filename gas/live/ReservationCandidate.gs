@@ -10,7 +10,8 @@ function reservationRequest_(d,e,body){
  if(p.get("NYANZ_RESERVATION_ENABLE")!=="YES")return reply("RESERVATION_DISABLED",id);
  let auth;try{auth=JSON.parse(p03gServer_(d,{http:true}).handle(JSON.stringify({apiVersion:1,requestId:id,action:"session.me",auth:r.auth,payload:{}})))}catch{return reply("UNAUTHENTICATED",id)}
  if(auth?.ok!==true)return reply("UNAUTHENTICATED",id);
- let plan;try{plan=nyanzReservation_.planSearch(r.payload)}catch{return reply("INVALID_CRITERIA",id)}
+ let plan;try{if(!r.payload||Object.keys(r.payload).sort().join(",")!=="days,hospital,month,ng,ok,year")throw Error("INVALID_CRITERIA");plan=nyanzReservation_.planSearch(r.payload)}catch{return reply("INVALID_CRITERIA",id)}
+ if(!plan.weeks.length)return reply("OK",id,{hospital:plan.hospital,year:plan.year,month:plan.month,requestedWeeks:0,checkedWeeks:[],failedWeeks:[],slots:[],complete:true});
  const chartNo=p.get("NYANZ_RESERVATION_CHART_"+plan.hospital.toUpperCase()),password=p.get("NYANZ_RESERVATION_PIN_"+plan.hospital.toUpperCase());
  if(!/^\d{6}$/.test(chartNo||"")||!/^\d{4}$/.test(password||""))return reply("CREDENTIALS_NOT_CONFIGURED",id);
  // Short lease across household users; no data lock held during external HTTP.

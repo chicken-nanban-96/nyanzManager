@@ -13,6 +13,12 @@ jobs:
         with:
           node-version: '22'
       - run: node tests/reservation-search-checks.mjs
+      - run: node tests/reservation-adapter-checks.mjs
       - run: node --check src/app/reservation-search.mjs
       - run: node --check src/app/app.mjs
       - run: node scripts/build-reservation-candidate.mjs "$RUNNER_TEMP/reservation-gas"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reservation-gas-candidate
+          path: ${{ runner.temp }}/reservation-gas
+          retention-days: 7
