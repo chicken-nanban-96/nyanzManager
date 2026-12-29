@@ -1,0 +1,21 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import vm from "node:vm";
+const code=fs.readFileSync(new URL("../gas/live/GcsOwnerAcceptance.gs",import.meta.url),"utf8");
+const ctx=vm.createContext({});
+vm.runInContext(code,ctx);
+assert.equal(typeof ctx.verifyNyanzGcsProviderAcceptance,"function");
+// Deny before any provider traffic if migration still running or cutover complete.
+const deps={properties:{get:k=>k==="P03L_GCS_STORAGE_MODE"?"GCS":null}};
+let cloud=0;
+Object.assign(ctx,{nfOwner_:fn=>fn(deps),nfGcsRequireApproved_:()=>({}),nfStore_:()=>({}),nfState_:()=>({}),nfGcsCandidatePort_:()=>({completed:()=>{cloud++}}),nfAssert_:(x,c)=>{if(!x)throw Error(c)},nfGcsWorkerState_:()=>({phase:"running"})});
+assert.throws(()=>ctx.verifyNyanzGcsProviderAcceptance(),/GCS_ACCEPTANCE_STATE/);
+assert.equal(cloud,0);
+deps.properties.get=()=>null;
+assert.throws(()=>ctx.verifyNyanzGcsProviderAcceptance(),/GCS_ACCEPTANCE_STATE/);
+assert.equal(cloud,0);
+ctx.nfGcsWorkerState_=()=>({phase:"paused"});ctx.nfGcsCheckCutoverCandidate_=()=>({ok:false});
+assert.throws(()=>ctx.verifyNyanzGcsProviderAcceptance(),/GCS_NOT_READY/);
+assert.equal(cloud,0);
+assert.ok(!/P03L_GCS_(?:REAL_TESTS_VERIFIED|CUTOVER_APPROVED)/.test(code));
+console.log("PASS: acceptance syntax and early safety gates; real provider tests remain owner-only");

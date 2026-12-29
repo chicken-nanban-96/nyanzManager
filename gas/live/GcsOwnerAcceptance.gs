@@ -1,0 +1,87 @@
+// Owner-only acceptance of the actual configured private bucket. No HTTP route,
+// live record creation, approval flag, deployment, or reference cutover.
+// Synthetic originals and temporary private Drive folders only.
+function nfGcsAcceptance_(d){
+ const p=d.properties, cfg=nfGcsRequireApproved_(d), st=nfStore_(d,nfState_(d)), gcs=nfGcsCandidatePort_(d,cfg);
+ nfAssert_(p.get("P03L_GCS_STORAGE_MODE")!=="GCS"&&p.get("P03L_GCS_CUTOVER_STATE")===null&&nfGcsWorkerState_(d).phase!=="running","GCS_ACCEPTANCE_STATE");
+ const check=nfGcsCheckCutoverCandidate_(d);nfAssert_(check.ok&&check.data.ready,"GCS_NOT_READY");
+ const plan=st.get("gcs-migration-plan").value.plan, reports=[];
+ function reserve(kind,n){nfGcsReserveCandidate_(d,st,kind,n)}
+ function signedSample(spec,object,n){
+  reserve("serve",2*n);
+  const link=gcs.signedGet(spec,object,{ttl:60});
+  const res=d.fetch(link.url,{method:"get",headers:{Range:"bytes=0-"+(n-1)},followRedirects:false,muteHttpExceptions:true});
+  nfAssert_(res.getResponseCode()===206,"GCS_SIGNED_RANGE_FAILED");
+  const b=new Uint8Array(res.getContent()),ref=gcs.range(spec,object,0,n);
+  nfAssert_(b.length===n&&d.hashBytes(b)===d.hashBytes(ref),"GCS_SIGNED_RANGE_MISMATCH");
+ }
+ // One bounded range per actual MIME, no full video downloads, no URL in logs.
+ const samples=new Map();
+ for(const e of plan.entries)if(!samples.has(e.mime))samples.set(e.mime,e);
+ for(const e of samples.values()){
+  const r=nfGcsReceipt_(st,e.key);
+  nfAssert_(r&&nfSame_(gcs.completed(r.spec),r.object),"GCS_OBJECT_CHANGED");
+  signedSample(r.spec,r.object,Math.min(65536,e.size));
+  reports.push(e.mime)
+ }
+ // A complete PNG, not a user's image. Use the same upload controller, actual
+ // provider transport, verified receipt, backup adapter and restore step.
+ const cleanupKey="P03L_GCS_ACCEPTANCE_TEMP", roots=[], objects=[];
+ function persist(){p.set(cleanupKey,JSON.stringify({roots,objects}))}
+ function clean(temp){
+  nfAssert_(Array.isArray(temp.roots)&&temp.roots.length<=1&&Array.isArray(temp.objects)&&temp.objects.length<=2,"GCS_ACCEPTANCE_CLEANUP");
+  for(const spec of temp.objects){
+   nfAssert_(/^gcs-[a-f0-9]{64}$/.test(spec.key)&&spec.mime==="image/png"&&spec.size<1024&&/^[a-f0-9]{64}$/.test(spec.sha256),"GCS_ACCEPTANCE_CLEANUP");
+   const o=gcs.completed(spec);if(!o)continue;
+   const u="https://storage.googleapis.com/storage/v1/b/"+encodeURIComponent(cfg.bucket)+"/o/"+encodeURIComponent(spec.key)+"?ifGenerationMatch="+o.generation;
+   const res=d.fetch(u,{method:"delete",headers:{Authorization:"Bearer "+ScriptApp.getOAuthToken()},muteHttpExceptions:true,followRedirects:false});
+   nfAssert_([204,404].includes(res.getResponseCode()),"GCS_ACCEPTANCE_CLEANUP")
+  }
+  nfLargeSmokeCleanup_(d,temp.roots);p.remove(cleanupKey)
+ }
+ const stale=p.get(cleanupKey);if(stale)clean(JSON.parse(stale));
+ const tag=nfUid_(d), bytes=new Uint8Array(Utilities.base64Decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X6f8AAAAASUVORK5CYII=")),sha=d.hashBytes(bytes);
+ const docs=new Map(), receipts=new Map(), states=new Map();let seq=0,adopted=null;
+ const mem={get:k=>docs.get(k)??null,commit:rows=>{for(const r of rows)nfAssert_((docs.get(r.id)?.version??null)===r.version,"GCS_ACCEPTANCE_CAS");for(const r of rows)docs.set(r.id,{id:r.id,version:String(++seq),value:r.value})}};
+ const accountReserve=(k,n)=>k==="store"?nfGcsReserveStorage_(d,st,n):reserve(k,n);
+ const port=nyanzGcsVerified_.createVerifiedGcsPort({gcs,drive:{},getReceipt:k=>receipts.get(k),saveReceipt:(k,v)=>receipts.set(k,v),reserve:accountReserve,hash:d.hash,hashBytes:d.hashBytes,detectMedia:p03gDetectMedia_});
+ const controller=nyanzGcsUpload_.createGcsUploadController({store:mem,gcs,port,hash:d.hash,reserve:accountReserve,committed:()=>false,adopt:m=>{adopted=m},detectMedia:p03gDetectMedia_,now:d.nowMs});
+ const actor="fixture-admin",uploadId="smoke-"+tag,mediaId="local-"+actor+"-"+uploadId;
+ const spec={key:"gcs-"+d.hash(JSON.stringify(["new",mediaId,sha])),size:bytes.length,mime:"image/png",sha256:sha};
+ const restoredSpec={...spec,key:"gcs-"+d.hash(JSON.stringify(["acceptance-restore",tag,sha]))};
+ nfAssert_(!gcs.completed(spec)&&!gcs.completed(restoredSpec),"GCS_ACCEPTANCE_COLLISION");
+ objects.push(spec,restoredSpec);persist();
+ let out,error;
+ try{
+  const begun=controller.handle(actor,"media.large.begin",{uploadId,name:"smoke.png",mime:spec.mime,size:spec.size,sha256:sha,direct:true});
+  nfAssert_(begun.ok&&begun.data.sessionUrl&&begun.data.offset===0,"GCS_ACCEPTANCE_BEGIN");
+  nfAssert_(controller.handle("fixture-member","media.large.status",{uploadId}).code==="NOT_FOUND","GCS_ACCEPTANCE_ACL");
+  const sent=gcs.chunk(spec,begun.data.sessionUrl,0,bytes);nfAssert_(sent.complete,"GCS_ACCEPTANCE_UPLOAD");
+  const finish=controller.handle(actor,"media.large.finish",{uploadId});
+  nfAssert_(finish.ok&&adopted&&adopted.raw.key===spec.key,"GCS_ACCEPTANCE_FINISH");
+  const m=finish.data, raw=adopted.raw, receipt=port.receipt(raw,m);
+  nfAssert_(port.openOriginal(raw,m,"fixture-member",[actor]).code==="NOT_FOUND","GCS_ACCEPTANCE_ACL");
+  const member=port.openOriginal(raw,m,"fixture-member",[actor,"fixture-member"]);nfAssert_(member.ok,"GCS_ACCEPTANCE_MEMBER_READ");
+  signedSample(receipt.spec,receipt.object,bytes.length);
+  const name="NyanzManager-LargeCheck-"+tag+"-archive",root=DriveApp.createFolder(name).getId();roots.push({id:root,name});persist();
+  const folder=d.drive.folder(root);nfAssert_(folder.name===name&&livePrivate_(folder,d.ownerEmail)&&d.drive.empty(root),"UNSAFE_ROOT");
+  const transfer=nfTransfer_(d),backup=nyanzGcsBackup_.createGcsBackupCopy({gcs,drive:transfer,hash:d.hash,readState:k=>states.get(k),writeState:(k,v)=>states.set(k,v),reserve:n=>reserve("backup",n)});
+  const args={source:receipt.spec,object:receipt.object,targetRoot:root,name:"smoke.png",meta:m};
+  const backed=backup.step(args);nfAssert_(backed.complete&&backed.raw.sha256===sha,"GCS_ACCEPTANCE_BACKUP");
+  nfCheckFile_(d,root,d.drive.file(backed.raw.key),args.name,m);
+  nfAssert_(nfSame_(backup.step(args).raw,backed.raw),"GCS_ACCEPTANCE_BACKUP_REPLAY");
+  nfGcsReserveStorage_(d,st,bytes.length);
+  const e={...restoredSpec,id:m.id,source:backed.raw};
+  const source={verify:(r,x)=>nfSame_(nfCheckFile_(d,root,d.drive.file(r.key),args.name,m),r),range:(r,o,n)=>transfer.range(r,o,n).bytes};
+  let state=nyanzGcsMigration_.initial(e);
+  for(let i=0;i<5&&state.phase!=="ready";i++)state=nyanzGcsMigration_.step(e,state,{source,gcs,reserve});
+  nfAssert_(state.phase==="ready"&&state.offset===bytes.length,"GCS_ACCEPTANCE_RESTORE");
+  const restored=port.remember(m,restoredSpec,state.object,{complete:true,offset:bytes.length,checkpoint:null});
+  nfAssert_(d.hashBytes(port.getOriginal(restored,m))===sha,"GCS_ACCEPTANCE_RESTORE_SHA");
+  out={originals:plan.count,readTypes:reports,upload:true,serverAcl:true,backup:true,restore:true,syntheticBytes:bytes.length,deviceTests:false,cutover:false}
+ }catch(e){error=e}
+ clean({roots,objects});
+ if(error)throw error;
+ return nfOk_(out)
+}
+function verifyNyanzGcsProviderAcceptance(){return nfOwner_(nfGcsAcceptance_)}

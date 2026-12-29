@@ -20,6 +20,8 @@ jobs:
       - run: bash -n scripts/prepare-gcs-test.sh
       - run: bash -n scripts/prepare-gcs-production.sh
       - run: python3 tests/direct-gcs-migration-checks.py
+      - run: node --check < gas/live/GcsOwnerAcceptance.gs
+      - run: node tests/gcs-provider-acceptance-checks.mjs
       - run: bash -n scripts/prepare-gcs-benchmark.sh
       - run: bash -n scripts/download-gcs-benchmark-ticket.sh
       - run: bash -n scripts/gcs-initial-setup.sh
