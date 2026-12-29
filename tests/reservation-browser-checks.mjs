@@ -1,0 +1,62 @@
+// Real Chrome DOM with loopback synthetic data only; no npm dependencies.
+import assert from "node:assert/strict";
+import {spawn} from "node:child_process";
+import {mkdtemp,readFile,rm} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {setTimeout as sleep} from "node:timers/promises";
+import {startConnectedHost} from "./local-connected-host.mjs";
+const recordOriented=process.env.NYANZ_BROWSER_LEGACY!=="1";
+const host=await startConnectedHost({recordOriented});
+console.log("Browser storage: "+(recordOriented?"schema 8 record graph":"legacy"));
+let dir=null,chrome=null,launchError=null,stderr="";const sockets=[],rows=[];
+async function stopChrome(){
+ if(chrome&&chrome.exitCode===null&&chrome.signalCode===null){const done=new Promise(ok=>chrome.once("exit",ok));chrome.kill();await Promise.race([done,sleep(2000)])}
+ if(dir)await rm(dir,{recursive:true,force:true}).catch(()=>{});
+ chrome=null;dir=null;
+}
+async function startChrome(){
+ for(let attempt=1;attempt<=2;attempt++){
+  dir=await mkdtemp(join(tmpdir(),"nyanz-browser-"));launchError=null;stderr="";
+  chrome=spawn(process.env.CHROME_BIN||"google-chrome",["--headless=new","--disable-gpu","--no-sandbox","--disable-dev-shm-usage","--disable-background-networking","--no-first-run","--no-default-browser-check","--remote-debugging-port=0","--remote-debugging-address=127.0.0.1","--user-data-dir="+dir,"about:blank"],{stdio:["ignore","ignore","pipe"]});
+  chrome.on("error",e=>{launchError=e});chrome.stderr.on("data",b=>{stderr=(stderr+b.toString()).slice(-3000)});
+  try{return await wait(async()=>{if(chrome.exitCode!==null||chrome.signalCode!==null)throw Error("Chrome exited before debugger");const s=await readFile(join(dir,"DevToolsActivePort"),"utf8"),port=s.split("\n")[0];return /^\d+$/.test(port)?port:null},"Chrome debugging startup",30000)}
+  catch(e){console.error("Chrome startup attempt "+attempt+": "+e.message+"\n"+stderr);await stopChrome();if(attempt===2)throw e}
+ }
+}
+async function wait(fn,label,ms=12000){const deadline=Date.now()+ms;let error;while(Date.now()<deadline){if(launchError)throw launchError;try{const x=await fn();if(x)return x}catch(e){error=e}await sleep(80)}throw Error(label+(error?": "+error.message:""))}
+async function tab(debug){
+ const target=await (await fetch(debug+"/json/new?about:blank",{method:"PUT"})).json(),ws=new WebSocket(target.webSocketDebuggerUrl);sockets.push(ws);
+ await new Promise((ok,bad)=>{ws.addEventListener("open",ok,{once:true});ws.addEventListener("error",bad,{once:true})});
+ let seq=0;const pending=new Map(),errors=[];
+ ws.addEventListener("message",e=>{const r=JSON.parse(e.data);if(r.id&&pending.has(r.id)){const p=pending.get(r.id);pending.delete(r.id);clearTimeout(p.timer);r.error?p.bad(Error(r.error.message)):p.ok(r.result)}else if(r.method==="Runtime.exceptionThrown")errors.push(r.params.exceptionDetails?.exception?.description||r.params.exceptionDetails?.text)});
+ const cmd=(method,params={})=>new Promise((ok,bad)=>{const id=++seq,timer=setTimeout(()=>{pending.delete(id);bad(Error("CDP timeout "+method))},10000);pending.set(id,{ok,bad,timer});ws.send(JSON.stringify({id,method,params}))});
+ const evaluate=async expression=>{const r=await cmd("Runtime.evaluate",{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(r.exceptionDetails.exception?.description||r.exceptionDetails.text);return r.result.value};
+ await cmd("Runtime.enable");await cmd("Page.enable");await cmd("Page.bringToFront");await cmd("Emulation.setDeviceMetricsOverride",{width:390,height:844,deviceScaleFactor:1,mobile:true});
+ await cmd("Page.navigate",{url:host.origin+"/app/connected-local.html"});
+ const ready=condition=>wait(()=>evaluate(condition),"DOM condition: "+condition);
+ const click=async selector=>{const q=JSON.stringify(selector);await ready("!!document.querySelector("+q+")&&!document.querySelector("+q+").closest('[inert]')&&!document.querySelector("+q+").disabled");await evaluate("document.querySelector("+q+").click(); true")};
+ const set=async(selector,value)=>{const q=JSON.stringify(selector);await ready("!!document.querySelector("+q+")");await evaluate("(()=>{const e=document.querySelector("+q+");e.value="+JSON.stringify(value)+";e.dispatchEvent(new Event('input',{bubbles:true}));return true})()")};
+ const role=async r=>{await ready("document.readyState==='complete'");await click("#fixture-"+r);try{await ready("!!document.querySelector('.shell-title') && !document.querySelector('#view').inert")}catch(e){throw Error(e.message+" / "+await evaluate("document.querySelector('#notice')?.textContent+' / '+document.querySelector('#view')?.textContent.slice(0,150)")+" / "+errors.join(";"))}};
+ const resize=(width,height=844)=>cmd("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:true});
+ return {evaluate,ready,click,set,role,resize,errors};
+}
+const test=async(name,fn)=>{await fn();rows.push({name,ok:true});console.log("PASS "+name)};
+try{
+ const port=await startChrome(),a=await tab("http://127.0.0.1:"+port);await a.role("admin");
+ await test("実Chrome・月間予約条件・結果表示",async()=>{
+  await a.evaluate("(async()=>{const m=await import('/app/reservation-search.mjs'),root=document.createElement('section');root.id='reservation-test';document.getElementById('view').replaceChildren(root);m.mountReservationSearch(root,{actor:'test',search:async p=>{window.criteria=p;const [y,mo]=[p.year,p.month],d=Array.from({length:new Date(y,mo,0).getDate()},(_,i)=>i+1).find(d=>!p.ng.includes(d)&&p.ok.includes(d));return {ok:true,data:{hospital:p.hospital,year:y,month:mo,complete:false,failedWeeks:['2027-01-10'],slots:[{date:y+'-'+String(mo).padStart(2,'0')+'-'+String(d).padStart(2,'0'),time:'11:00'},{date:y+'-'+String(mo).padStart(2,'0')+'-'+String(d).padStart(2,'0'),time:'11:30'}]}}}});return true})()");
+  await a.ready("!!document.querySelector('#reservation-test .reservation-calendar')");
+  assert.equal(await a.evaluate("document.querySelectorAll('#reservation-test .reservation-calendar button').length>=28"),true);
+  await a.evaluate("(()=>{const r=document.getElementById('reservation-test');[...r.querySelectorAll('button')].find(b=>b.textContent==='追加OK日').click();r.querySelector('.reservation-calendar button').click();[...r.querySelectorAll('button')].find(b=>b.textContent==='NG日').click();r.querySelectorAll('.reservation-calendar button')[1].click();return true})()");
+  assert.equal(await a.evaluate("document.querySelectorAll('#reservation-test [data-day-state=ok]').length"),1);
+  assert.equal(await a.evaluate("document.querySelectorAll('#reservation-test [data-day-state=ng]').length"),1);
+  await a.click("#reservation-test .primary");
+  await a.ready("document.querySelector('#reservation-test').textContent.includes('未確認の週')");
+  assert.deepEqual(await a.evaluate("window.criteria.ok"),[1]);assert.deepEqual(await a.evaluate("window.criteria.ng"),[2]);
+  assert.equal(await a.evaluate("document.querySelectorAll('#reservation-test .reservation-slots span').length"),2);
+  assert.equal(await a.evaluate("document.documentElement.scrollWidth<=innerWidth"),true);
+  assert.equal(await a.evaluate("document.querySelector('#reservation-test').textContent.includes('全件の検索結果ではありません')"),true);
+ });
+ console.log("PASS: reservation UI browser tests");
+}finally{for(const ws of sockets)ws.close();await stopChrome();await host.close()}
