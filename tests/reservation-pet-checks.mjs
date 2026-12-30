@@ -31,3 +31,10 @@ assert.ok(!calls.some(x=>x[1]===petUrl(1)),"never pre-submit pet or reason contr
 const fallback=await prepareWeekHandoff({...p,pet:"koshi"},{credentials:{chartNo:c,password:"0000"},transport:{...transport,get:async url=>url===slot?stage+a(1,"ミャー"):transport.get(url)}});
 assert.equal(fallback.level,"slot");assert.equal(fallback.url,slot);
 console.log("PASS: explicit pet, exact time/doctor/menu, safe navigation, fallback, no final submission");
+
+assert.equal(result.diagnostic.circle,"verified");assert.equal(result.diagnostic.petPage,"verified");
+assert.equal(fallback.diagnostic.petPage,"unrecognized");assert.equal(fallback.diagnostic.shape.petPage,true);
+assert.ok(!JSON.stringify(fallback.diagnostic).includes("fixture-session"));
+assert.ok(!JSON.stringify(fallback.diagnostic).includes(c));
+const plainStage=stage.replaceAll("[","").replaceAll("]","");
+assert.equal(findPetNavigation(plainStage+a(1,"ミャー"),p,c,s,slot),petUrl(1));

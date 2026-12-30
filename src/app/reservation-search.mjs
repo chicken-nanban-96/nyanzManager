@@ -14,7 +14,7 @@ export function mountReservationSearch(root,{search,openWeek,actor,cats=[],regis
  const key="nyanz-reservation-preference-v1-"+actor;
  let saved={};try{saved=JSON.parse(localStorage.getItem(key)||"{}")||{}}catch{}
  const now=new Date(),next=new Date(now.getFullYear(),now.getMonth()+1,1);
- let year=next.getFullYear(),month=next.getMonth()+1,hospital=Object.hasOwn(labelHospital,saved.hospital)?saved.hospital:"gyotoku",days=new Set(Array.isArray(saved.days)?saved.days.filter(x=>Number.isInteger(x)&&x>=0&&x<=6):[0,6]),exceptions=new Map(),mode="ng",busy=false,result=null,chosen=null,opening=false,prepared=null,prepareError="",prepareTimer=null;
+ let year=next.getFullYear(),month=next.getMonth()+1,hospital=Object.hasOwn(labelHospital,saved.hospital)?saved.hospital:"gyotoku",days=new Set(Array.isArray(saved.days)?saved.days.filter(x=>Number.isInteger(x)&&x>=0&&x<=6):[0,6]),exceptions=new Map(),mode="ng",busy=false,result=null,chosen=null,opening=false,prepared=null,prepareError="",prepareTimer=null,lastDiagnostic=null;
  const master=cats.map(c=>{const n=String(c.name||"").normalize("NFKC").trim();return {id:c.id,name:c.name,dead:!!c.death?.value,pet:["みゃー","ミャー"].includes(n)?"myaa":n==="こし"?"koshi":null}});const available=master.filter(c=>c.pet&&master.filter(x=>x.pet===c.pet).length===1);
  const flowKey="nyanz-reservation-flow-v1-"+actor;let flow=makeFlow("both",crypto.randomUUID()),postDone={line:false,calendar:false};try{const savedFlow=JSON.parse(sessionStorage.getItem(flowKey)||"null");const restored=restoreFlow(JSON.stringify(savedFlow?.flow));if(restored){flow=restored;postDone={line:savedFlow.postDone?.line===true,calendar:savedFlow.postDone?.calendar===true};const last=flow.pending||flow.confirmed[0];if(last){hospital=last.hospital;year=Number(last.date.slice(0,4));month=Number(last.date.slice(5,7));chosen={date:last.date,times:[last.time]}}}}catch{}
  const selectionForMode=m=>available.filter(c=>m==="both"||c.pet===m).map(c=>c.id);
@@ -28,7 +28,7 @@ export function mountReservationSearch(root,{search,openWeek,actor,cats=[],regis
  function count(){return new Date(year,month,0).getDate()}
  function eligible(d){const e=exceptions.get(d);return e!=="ng"&&(e==="ok"||days.has(new Date(year,month-1,d).getDay()))}
  function controls(label,options,value,onClick){const wrap=element("div",null,"reservation-options");wrap.setAttribute("aria-label",label);for(const [v,t] of options){const b=button(t,()=>{if(!locked())onClick(v)});b.setAttribute("aria-pressed",String(value(v)));b.disabled=locked();wrap.append(b)}return wrap}
- function clearPrepared(){prepared=null;prepareError="";clearTimeout(prepareTimer);prepareTimer=null}
+ function clearPrepared(){prepared=null;prepareError="";lastDiagnostic=null;clearTimeout(prepareTimer);prepareTimer=null}
  function change(fn){if(locked())return;fn();result=null;chosen=null;clearPrepared();draw()}
  function moveMonth(n){change(()=>{const d=new Date(year,month-1+n,1);year=d.getFullYear();month=d.getMonth()+1;exceptions.clear()})}
  const messages={SLOT_NO_LONGER_AVAILABLE:"選択した時刻は埋まりました。空き枠を検索し直してください。",WEEK_CHECK_FAILED:"希望週の予約表を確認できませんでした。",LOGIN_FAILED:"病院へのログインに失敗しました。",RESERVATION_BUSY:"予約検索が実行中です。"};
@@ -44,6 +44,7 @@ export function mountReservationSearch(root,{search,openWeek,actor,cats=[],regis
    if(!matchesResponse(selection,d)||!["week","slot","pet"].includes(d.level)||u.origin!==base.origin||u.pathname!==base.pathname||u.username||u.password||u.hash||!unique||names.some(k=>!(/^[A-Za-z][A-Za-z0-9_]{0,19}$/.test(k))||/^PW$/i.test(k))||!u.searchParams.get("S")||!/^\d{6}$/.test(u.searchParams.get("C")))throw Error("INVALID_HANDOFF");
    if(d.level==="week"&&(names.length!==6||!keys.every(k=>u.searchParams.getAll(k).length===1)||action!=="40"))throw Error("INVALID_HANDOFF");
    if(["slot","pet"].includes(d.level)&&(!/^\d{1,3}$/.test(action||"")||["11","40"].includes(action)||u.href.length>1800))throw Error("INVALID_HANDOFF");
+   lastDiagnostic=d.diagnostic||null;
    prepared={url:u.href,level:d.level,selection:{hospital:d.hospital,date:d.date,time:d.time,pet:d.pet},expires:Date.now()+30000};
    prepareTimer=setTimeout(()=>{prepared=null;prepareTimer=null;if(root.isConnected){prepareError="準備した予約表の有効時間が過ぎました。再準備してください。";draw()}},30000);
   }catch{if(root.isConnected)prepareError="希望週を準備できませんでした。公式サイトからも予約できます。"}
@@ -129,6 +130,14 @@ export function mountReservationSearch(root,{search,openWeek,actor,cats=[],regis
    if(opening)return;if(!prepared||Date.now()>=prepared.expires){void prepare();return}
    const {url,selection}=prepared;flow=launched(flow,selection);clearPrepared();saveFlow();launchOfficial(url);draw()
   },"primary wide");direct.disabled=opening||typeof openWeek!=="function";panel.append(direct,status,official,element("p","予約確定・取消は病院サイトで行ってください。","muted"));
+  if(lastDiagnostic&&lastDiagnostic.petPage!=="verified"){
+   const diag=lastDiagnostic,shape=diag.shape;
+   const lines=["○："+(diag.circle==="verified"?"認識成功":"未認識"),"猫選択："+({verified:"認識成功",unrecognized:"未認識",request_failed:"画面取得失敗",not_reached:"未到達",not_checked:"未確認"}[diag.petPage]||"未確認")];
+   if(shape){lines.push("ペット画面："+(shape.petPage?"あり":"なし")+"／来院理由："+(shape.reasonPage?"あり":"なし"),"予約項目・担当医・日時："+[shape.menuLabel,shape.doctorLabel,shape.dateLabel].map(v=>v?"○":"×").join(" "), "レギュラーチェック・荻野先生："+[shape.menuMatches,shape.doctorMatches].map(v=>v?"○":"×").join(" "));
+    for(const x of (Array.isArray(shape.controls)?shape.controls:[]).slice(0,6))lines.push((x.pet==="myaa"?"みゃー":"こし")+"："+x.tag+" href="+!!x.href+" onclick="+!!x.onclick+" P="+(x.action||"-")+" "+(x.keys||[]).join(",")+" "+x.handler+" "+(x.type||""));
+   }
+   const info=element("pre",lines.join("\n"));info.style.whiteSpace="pre-wrap";info.style.overflowWrap="anywhere";panel.append(element("strong","予約画面の診断結果"),info);
+  }
  }
  draw();
 }
