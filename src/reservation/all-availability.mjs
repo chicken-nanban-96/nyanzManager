@@ -100,14 +100,7 @@ export async function searchAvailability(input,{credentials,transport}){
  if(!plan.weeks.length)return {...response,complete:true};
  const chartNo=credentials?.chartNo,password=credentials?.password;
  if(typeof chartNo!=="string"||!/^\d{6}$/.test(chartNo)||typeof password!=="string"||!/^\d{4}$/.test(password))fail("CREDENTIALS_NOT_CONFIGURED");
- let session;
- try{
-  const page=await transport.get(h.url);session=extractSession(page);
-  const login=await transport.post(h.url,encode({C:chartNo,PW:password,P:"11",S:session}));
-  if(typeof login!=="string"||login.length>2000000)fail("LOGIN_FAILED");
-  // The known Shortcut reuses S from the login form. Do not infer success
-  // until a requested week's seven dates and schedule rows validate.
- }catch{fail("LOGIN_FAILED")}
+ const session=await loginSession(h,{chartNo,password},transport);
  const slots=new Map();
  for(const week of plan.weeks){
   try{
@@ -120,4 +113,33 @@ export async function searchAvailability(input,{credentials,transport}){
  response.slots=[...slots.values()].sort((a,b)=>(a.date+" "+a.time).localeCompare(b.date+" "+b.time));
  response.complete=response.failedWeeks.length===0;
  return response;
+}
+
+async function loginSession(h,{chartNo,password},transport){
+ try{
+  const page=await transport.get(h.url),session=extractSession(page);
+  const login=await transport.post(h.url,encode({C:chartNo,PW:password,P:"11",S:session}));
+  if(typeof login!=="string"||login.length>2000000)fail("LOGIN_FAILED");
+  return session;
+ }catch{fail("LOGIN_FAILED")}
+}
+export function planHandoff(input){
+ const {hospital,date:key,time}=input||{};
+ if(!Object.hasOwn(hospitals,hospital)||typeof key!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(key)||typeof time!=="string"||!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time))fail("INVALID_CRITERIA");
+ const [y,m,d]=key.split("-").map(Number),dt=date(y,m,d);
+ if(y<2000||y>2100||iso(dt)!==key)fail("INVALID_CRITERIA");
+ return {hospital,date:key,time,week:iso(plus(dt,-dt.getUTCDay()))};
+}
+// Fresh session only for a user-selected, still-available slot.
+// URL is returned only through the authenticated response, never stored
+// or logged by the app. The hospital may reject it in another browser.
+export async function prepareWeekHandoff(input,{credentials,transport}){
+ const p=planHandoff(input),h=hospitals[p.hospital],chartNo=credentials?.chartNo,password=credentials?.password;
+ if(typeof chartNo!=="string"||!/^\d{6}$/.test(chartNo)||typeof password!=="string"||!/^\d{4}$/.test(password))fail("CREDENTIALS_NOT_CONFIGURED");
+ const session=await loginSession(h,{chartNo,password},transport);
+ const url=weeklyUrl(p.hospital,p.week,chartNo,session);
+ let slots;
+ try{const html=await transport.get(url);slots=parseWeekText(htmlToScheduleText(html),p.week,[p.date])}catch{fail("WEEK_CHECK_FAILED")}
+ if(!slots.some(x=>x.time===p.time))fail("SLOT_NO_LONGER_AVAILABLE");
+ return {hospital:p.hospital,date:p.date,time:p.time,week:p.week,url,level:"week"};
 }
