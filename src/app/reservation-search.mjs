@@ -88,7 +88,7 @@ export function mountReservationSearch(root,{search,openWeek,actor,cats=[],regis
  }
  function launchOfficial(url){const link=document.createElement("a");link.href=url;link.target="_blank";link.rel="noreferrer noopener";link.referrerPolicy="no-referrer";document.body.append(link);link.click();link.remove()}
  const describe=x=>labelHospital[x.hospital]+" "+x.date+" "+x.time+"　"+petNames[x.pet];
- let registrationError="",observedTask=null;
+ let registrationError="",observedTask=null,batchCalendarBusy=false;
  function drawWorkflow(parent){
   const panel=element("div",null,"reservation-chosen reservation-workflow");panel.setAttribute("aria-live","polite");parent.append(panel);
   if(flow.phase==="select"&&checkedCats.size&&!modeForCats()){if(chosen){panel.append(element("strong",chosen.date+" "+chosen.times[0]),element("p","選択中の猫："+master.filter(c=>checkedCats.has(c.id)).map(c=>c.name).join("・")));const link=element("a","公式予約サイトを開く（手動）","external-link");link.href=bookingUrls[hospital];link.target="_blank";link.rel="noopener noreferrer";link.referrerPolicy="no-referrer";panel.append(link,element("p","予約確定後は通院予定から追加してください。","muted"))}return}
@@ -112,7 +112,7 @@ export function mountReservationSearch(root,{search,openWeek,actor,cats=[],regis
    // registration button writes an appointment; ending never writes or cancels.
    if(task&&observedTask!==task){observedTask=task;void task.then(z=>{if(observedTask!==task)return;observedTask=null;registrationError=z.ok?"":z.code||"OUTCOME_UNKNOWN";if(root.isConnected)draw()})}
    function register(){
-    if(saved||registrationTasks.has(taskKey))return;
+    if(saved||batchCalendarBusy||registrationTasks.has(taskKey))return;
     if(typeof registerAppointments!=="function"){registrationError="REGISTRATION_UNAVAILABLE";draw();return}
     registrationError="";const snapshot=flow;
     const promise=Promise.resolve().then(()=>registerAppointments(snapshot)).catch(()=>({ok:false,code:"OUTCOME_UNKNOWN"}));
@@ -120,33 +120,34 @@ export function mountReservationSearch(root,{search,openWeek,actor,cats=[],regis
    }
    const errors={EXISTING_APPOINTMENTS:"同じ日・病院・猫の通院予定が既にあります。重複登録を避けるため新規保存は行いません。既存の通院予定をご確認ください。",HOSPITAL_MASTER_REQUIRED:"病院マスタを確認してください。",CAT_MASTER_REQUIRED:"猫マスタを確認してください。",REFRESH_REQUIRED:"保存結果を確認するため画面を更新してください。",OUTCOME_UNKNOWN:"保存結果が未確認です。最新の通院予定を確認してから再試行してください。",REGISTRATION_UNAVAILABLE:"通院予定の保存機能が利用できません。"};
    if(status.ok)panel.append(element("p","登録済み "+status.saved+" / "+status.total+" 件","muted"));if(registrationError||!status.ok)panel.append(element("p",errors[registrationError||status.code]||"通院予定を保存できませんでした。再試行できます。","error"));
-   const save=button(task?"にゃんまねに登録中…":saved?"にゃんまねに登録済み":"にゃんまねに通院予定を登録",register,"wide");save.disabled=saved||!!task||typeof registerAppointments!=="function";
+   const save=button(task?"にゃんまねに登録中…":saved?"にゃんまねに登録済み":"にゃんまねに通院予定を登録",register,"wide");save.disabled=saved||!!task||batchCalendarBusy||typeof registerAppointments!=="function";
    // Selection is per reservation, never an implicit opt-in. Only external
    // launches require another user gesture; completing one is not inferred.
    const batch=element("fieldset");batch.append(element("legend","まとめて実行する処理"));
    const options=[["local","にゃんまねに通院予定を登録",saved],["calendar","iPhoneカレンダーに登録",postDone.calendar],["line","LINE送信",postDone.line]];
    const remaining=()=>options.filter(([k,l,done])=>!done&&batchSelected.has(k)).map(([k])=>k);
    const batchButton=button("選択した処理を実行",()=>{
-    if(task||batchButton.disabled)return;
+    if(task||batchCalendarBusy||batchButton.disabled)return;
     const k=remaining()[0];if(!k)return;
     batchStarted=true;saveFlow();
     if(k==="local"){register();return}
     if(k==="calendar"){
-     batchButton.disabled=true;
-     void actions.openCalendar(()=>{batchSelected.delete(k);saveFlow()}).then(ok=>{if(root.isConnected)draw()});
+     batchCalendarBusy=true;batchButton.disabled=true;save.disabled=true;next.disabled=true;const id=flow.id;
+     for(const input of batch.querySelectorAll("input"))input.disabled=true;
+     void actions.openCalendar(()=>{if(!root.isConnected||flow.id!==id)throw Error("BOOKING_CLOSED");batchSelected.delete(k);saveFlow()}).then(ok=>{batchCalendarBusy=false;if(!root.isConnected||flow.id!==id)return;if(ok){draw();return}save.disabled=saved||!!task||typeof registerAppointments!=="function";next.disabled=!!task;for(const input of batch.querySelectorAll("input"))input.disabled=!!task||!!options.find(x=>x[0]===input.dataset.batchAction)?.[2];refreshBatch()});
      return
     }
     batchSelected.delete(k);saveFlow();actions.openLine();if(root.isConnected)draw();
    },"primary wide");
-   function refreshBatch(){const rest=remaining();batchButton.disabled=!!task||!rest.length;batchButton.textContent=task?"にゃんまねに登録中…":batchStarted&&rest.length?"次の処理："+options.find(x=>x[0]===rest[0])[1]:"選択した処理を実行"}
+   function refreshBatch(){const rest=remaining();batchButton.disabled=!!task||batchCalendarBusy||!rest.length;batchButton.textContent=task?"にゃんまねに登録中…":batchStarted&&rest.length?"次の処理："+options.find(x=>x[0]===rest[0])[1]:"選択した処理を実行"}
    for(const [k,label,done] of options){
-    const row=element("label",null,"check"),input=document.createElement("input");input.type="checkbox";input.dataset.batchAction=k;input.checked=!done&&batchSelected.has(k);input.disabled=!!task||!!done;
+    const row=element("label",null,"check"),input=document.createElement("input");input.type="checkbox";input.dataset.batchAction=k;input.checked=!done&&batchSelected.has(k);input.disabled=!!task||batchCalendarBusy||!!done;
     input.addEventListener("change",()=>{if(input.checked)batchSelected.add(k);else batchSelected.delete(k);if(!remaining().length)batchStarted=false;saveFlow();refreshBatch()});
     row.append(input,element("span",label+(done?"（済み）":"")));batch.append(row)
    }
    refreshBatch();batch.append(batchButton,element("p","外部画面は順番に開きます。登録・送信後に戻り、残りがあれば「次の処理」を押してください。","muted"));panel.append(batch,save);
    const actions=appendPostActions(panel,{d,actor,postDone,onDone:(key,value)=>{postDone[key]=value;if(value)batchSelected.delete(key);saveFlow();draw()}});
-   const next=button("予約処理を終了",resetFlow,"primary wide");next.disabled=!!task;panel.append(element("p","にゃんまね・iPhoneカレンダー・LINEへの登録はすべて任意です。終了しても病院側の予約は取り消されません。","muted"),next);return
+   const next=button("予約処理を終了",resetFlow,"primary wide");next.disabled=!!task||batchCalendarBusy;panel.append(element("p","にゃんまね・iPhoneカレンダー・LINEへの登録はすべて任意です。終了しても病院側の予約は取り消されません。","muted"),next);return
   }
   const candidate=prepared?.selection||requestFor(flow,chosen?{hospital,date:chosen.date,time:chosen.times[0]}:null);
   if(!candidate||flow.phase==="select"&&!modeForCats())return;
