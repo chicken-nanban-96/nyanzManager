@@ -12,6 +12,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - run: bash -n scripts/install-reservation-week-owner.sh
       - run: node tests/reservation-search-checks.mjs
       - run: node tests/reservation-adapter-checks.mjs
       - run: node tests/reservation-browser-checks.mjs
