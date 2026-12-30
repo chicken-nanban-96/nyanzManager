@@ -35,4 +35,4 @@ assert.equal(findSlotAnchor(withHandler(actualQuery.replace("P=50","P=51")),p,c,
 assert.ok(findSlotAnchor(withHandler(actualQuery.replace("2027-1-16","20270116").replace("17:00","1700")),p,c,s));
 console.log("PASS: observed P50 anchor with onclick, exact date/time validation");
 
-assert.equal(r.diagnostic.circle,"verified");assert.equal(r.diagnostic.petPage,"not_checked");
+assert.equal(r.diagnostic.circle,"verified");assert.equal(r.diagnostic.petPage,"not_reached");
