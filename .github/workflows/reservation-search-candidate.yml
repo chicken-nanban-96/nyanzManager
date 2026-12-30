@@ -13,6 +13,7 @@ jobs:
         with:
           node-version: '22'
       - run: bash -n scripts/install-reservation-week-owner.sh
+      - run: bash -n scripts/install-reservation-slot-owner.sh
       - run: node tests/reservation-search-checks.mjs
       - run: node tests/reservation-slot-anchor-checks.mjs
       - run: node tests/reservation-adapter-checks.mjs
