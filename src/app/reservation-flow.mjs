@@ -45,8 +45,9 @@ export function completionData(f){
  const message=hospital+"\n"+first.date.replaceAll("-","/")+"\n"+rows.map(r=>petNames[r.pet]+" "+r.time).join("\n")+"\n荻野先生／レギュラーチェック";
  return {version:1,id:f.id,hospital,title,start:first.date+"T"+first.time+":00+09:00",durationMinutes:60,message,appointments:rows.map(r=>({pet:petNames[r.pet],date:r.date,time:r.time}))}
 }
-export function calendarFile(f,now=new Date()){
- const d=completionData(f),start=new Date(d.start),end=new Date(start.getTime()+d.durationMinutes*60000);
+export function calendarFile(f,now=new Date()){return calendarFileForData(completionData(f),now)}
+export function calendarFileForData(d,now=new Date()){
+ const start=new Date(d.start),end=new Date(start.getTime()+d.durationMinutes*60000);
  const stamp=t=>t.toISOString().replace(/[-:]/g,"").replace(/\.\d{3}Z$/,"Z");
  const esc=s=>s.replace(/\\/g,"\\\\").replace(/\r?\n/g,"\\n").replace(/[,;]/g,x=>"\\"+x);
  const uid=String(d.id).replace(/[^A-Za-z0-9_-]/g,"").slice(0,80)||"reservation";

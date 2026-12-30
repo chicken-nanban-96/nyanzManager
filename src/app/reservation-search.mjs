@@ -1,4 +1,5 @@
-import {modes,petNames,makeFlow,nextPet,requestFor,matchesResponse,launched,confirmed,unsuccessful,cancellationNeeded,finishSingle,restoreFlow,completionData,calendarFile} from "./reservation-flow.mjs";
+import {petNames,makeFlow,requestFor,matchesResponse,launched,confirmed,unsuccessful,cancellationNeeded,finishSingle,restoreFlow,completionData} from "./reservation-flow.mjs";
+import {appendPostActions} from "./reservation-post.mjs";
 // Loaded only on the existing hospital booking page. No credentials are accepted
 // or stored by this module; only weekday/month preferences live in localStorage.
 const weekdayNames=["日","月","火","水","木","金","土"];
@@ -101,16 +102,8 @@ export function mountReservationSearch(root,{search,openWeek,actor,cats=[]}){
    return
   }
   if(flow.phase==="done"){
-   const d=completionData(flow);panel.append(element("h2","必要な予約が完了"),element("p",d.message),element("p","iPhoneカレンダー： "+d.start.slice(0,10)+" "+d.start.slice(11,16)+"（早い方の時刻・60分）","muted"));
-   const msg=button("LINE用の連絡文をコピー",async()=>{try{await navigator.clipboard.writeText(d.message);msg.textContent="コピーしました"}catch{msg.textContent="コピーできませんでした"}});
-   const line=element("a","LINEで共有（宛先を選択）","external-link");line.href="https://line.me/R/share?text="+encodeURIComponent(d.message);line.target="_blank";line.rel="noopener noreferrer";line.referrerPolicy="no-referrer";
-   const calendar=button("カレンダー用ファイルを出力",async()=>{const file=new File([calendarFile(flow)],"nyanz-reservation.ics",{type:"text/calendar"});if(navigator.canShare?.({files:[file]})){try{await navigator.share({files:[file]});return}catch(e){if(e?.name==="AbortError")return}}const url=URL.createObjectURL(file),a=document.createElement("a");a.href=url;a.download=file.name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000)});
-   const mark=(key,label)=>{const l=element("label",null,"reservation-post-check"),input=document.createElement("input");input.type="checkbox";input.checked=postDone[key];input.addEventListener("change",()=>{postDone[key]=input.checked;saveFlow();draw()});l.append(input,element("span",label));return l};
-   panel.append(msg,line,mark("line","LINE送信済み"),calendar,mark("calendar","iPhoneカレンダー登録済み"));
-   let storedName="";try{storedName=localStorage.getItem("nyanz-reservation-shortcut-v1-"+actor)||""}catch{}
-   const shortcutDetails=element("details");shortcutDetails.append(element("summary","予約後処理のショートカット連携"));const label=element("label","ショートカット名"),name=document.createElement("input");name.type="text";name.value=storedName;name.placeholder="既存の連携用ショートカット名";name.maxLength=100;label.append(name);
-   const shortcut=button("LINE・カレンダー連携を実行",()=>{const n=name.value.trim();if(!n)return;try{localStorage.setItem("nyanz-reservation-shortcut-v1-"+actor,n)}catch{}const a=document.createElement("a");a.href="shortcuts://run-shortcut?name="+encodeURIComponent(n)+"&input=text&text="+encodeURIComponent(JSON.stringify(d));document.body.append(a);a.click();a.remove()});shortcut.disabled=!storedName.trim();name.addEventListener("input",()=>{shortcut.disabled=!name.value.trim()});
-   shortcutDetails.append(element("p","専用ショートカットを設定した場合のみ利用できます。固定LINE宛先とカレンダー追加はショートカット側で処理し、実行結果は手動で確認してください。","muted"),label,shortcut);panel.append(shortcutDetails);
+   const d=completionData(flow);panel.append(element("h2","必要な予約が完了"));
+   appendPostActions(panel,{d,actor,postDone,onDone:(key,value)=>{postDone[key]=value;saveFlow();draw()}});
    const next=button("予約処理を終了",resetFlow,"primary wide");next.disabled=!postDone.line||!postDone.calendar;panel.append(next);return
   }
   const candidate=prepared?.selection||requestFor(flow,chosen?{hospital,date:chosen.date,time:chosen.times[0]}:null);
