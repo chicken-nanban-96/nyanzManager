@@ -45,3 +45,7 @@ const detail={};
 assert.ok(findSlotAnchor(withHandler(actualQuery.replace("17:00","17:00:00")),p,c,s,detail));
 assert.equal(detail.route,"candidate");
 assert.equal(findSlotAnchor(withHandler(actualQuery.replace("17:00","17:30")),p,c,s,{},true),null);
+
+const unquoted=withHandler(actualQuery).replace('href="index.cgi?'+actualQuery+'"','href=index.cgi?'+actualQuery);
+assert.ok(findSlotAnchor(unquoted,p,c,s),"legacy unquoted href including equals");
+assert.ok(findSlotAnchor(withHandler(actualQuery.replace("17:00","1020")),p,c,s),"minutes since midnight");

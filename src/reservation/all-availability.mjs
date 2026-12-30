@@ -75,7 +75,7 @@ export function htmlToScheduleText(html){
  return decodeEntities(html.replace(/<!--[\s\S]*?-->/g," ").replace(/<(script|style|head)\b[^>]*>[\s\S]*?<\/\1\s*>/gi," ").replace(/<[^>]+>/g," ")).replace(/\s+/g," ");
 }
 function attributes(tag){
- const attrs={};const re=/([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>]+))/g;
+ const attrs={};const re=/([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>]+))/g;
  let m;while((m=re.exec(tag)))attrs[m[1].toLowerCase()]=decodeEntities(m[2]??m[3]??m[4]);
  return attrs;
 }
@@ -197,7 +197,10 @@ function slotDateMatches(raw,wanted){
 }
 function slotTimeMatches(raw,wanted){
  const s=String(raw||"");let m=s.match(/^(\d{1,2})[:-](\d{2})(?::00)?$/)||s.match(/^(\d{1,2})(\d{2})$/)||s.match(/^(\d{2})(\d{2})00$/);
- return !!m&&m[1].padStart(2,"0")+":"+m[2]===wanted;
+ if(m&&m[1].padStart(2,"0")+":"+m[2]===wanted)return true;
+ // Some old CGI forms encode the time as minutes after midnight.
+ if(/^\d{1,4}$/.test(s)){const [h,min]=wanted.split(":").map(Number);return Number(s)===h*60+min}
+ return false;
 }
 // Extract table rows with HTML's optional end tags and nested layout tables.
 function scheduleTables(html){
