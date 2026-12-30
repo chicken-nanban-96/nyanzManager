@@ -124,11 +124,12 @@ async function loginSession(h,{chartNo,password},transport){
  }catch{fail("LOGIN_FAILED")}
 }
 export function planHandoff(input){
- const {hospital,date:key,time}=input||{};
+ const {hospital,date:key,time,pet}=input||{};
+ if(pet!==undefined&&!["myaa","koshi"].includes(pet))fail("INVALID_CRITERIA");
  if(!Object.hasOwn(hospitals,hospital)||typeof key!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(key)||typeof time!=="string"||!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time))fail("INVALID_CRITERIA");
  const [y,m,d]=key.split("-").map(Number),dt=date(y,m,d);
  if(y<2000||y>2100||iso(dt)!==key)fail("INVALID_CRITERIA");
- return {hospital,date:key,time,week:iso(plus(dt,-dt.getUTCDay()))};
+ return {hospital,date:key,time,week:iso(plus(dt,-dt.getUTCDay())),...(pet===undefined?{}:{pet})};
 }
 // Fresh session only for a user-selected, still-available slot.
 // URL is returned only through the authenticated response, never stored
@@ -142,7 +143,14 @@ export async function prepareWeekHandoff(input,{credentials,transport}){
  try{html=await transport.get(url);slots=parseWeekText(htmlToScheduleText(html),p.week,[p.date])}catch{fail("WEEK_CHECK_FAILED")}
  if(!slots.some(x=>x.time===p.time))fail("SLOT_NO_LONGER_AVAILABLE");
  const slotUrl=findSlotAnchor(html,p,chartNo,session);
- return {hospital:p.hospital,date:p.date,time:p.time,week:p.week,url:slotUrl||url,level:slotUrl?"slot":"week"};
+ // Follow only the actual selected-circle link, and only for an explicitly
+ // selected pet. Do not follow the pet link on the server: the browser
+ // will navigate there once, on the owner's click.
+ let petUrl=null;
+ if(slotUrl&&p.pet){
+  try{const petPage=await transport.get(slotUrl);petUrl=findPetNavigation(petPage,p,chartNo,session,slotUrl)}catch{}
+ }
+ return {hospital:p.hospital,date:p.date,time:p.time,week:p.week,...(p.pet?{pet:p.pet}:{}),url:petUrl||slotUrl||url,level:petUrl?"pet":slotUrl?"slot":"week"};
 }
 
 // Find an actual navigational anchor in the exact selected schedule cell.
@@ -184,4 +192,60 @@ export function findSlotAnchor(html,selection,chartNo,session){
   }
  }
  return targets.length===1?targets[0]:null;
+}
+
+
+// Only the pre-confirmation pet-selection screen is eligible. Require all
+// identifying labels and the exact date/time/doctor/menu before extracting
+// a unique control labelled with the selected pet. No guesses at action IDs,
+// no executable script, no POST or final-confirmation control.
+function verifiedStepHref(href,h,chartNo,session,previousAction){
+ const base=h.url,path=base.slice("https://www.wizoo.co.jp".length);let query=null;
+ for(const start of [base+"?",path+"?","index.cgi?","./index.cgi?","?"])if(String(href||"").startsWith(start)){query=href.slice(start.length);break}
+ if(!query||query.length>1500||!/^[A-Za-z0-9_.~%=&+\-]+$/.test(query))return null;
+ const fields=Object.create(null);
+ try{for(const pair of query.split("&")){const k=pair.split("=")[0],v=pair.slice(k.length+1);if(!/^[A-Za-z][A-Za-z0-9_]{0,19}$/.test(k)||Object.hasOwn(fields,k)||!pair.includes("=")||/^(PW|password|pin)$/i.test(k))return null;fields[k]=decodeURIComponent(v.replace(/\+/g," "))}}catch{return null}
+ if(fields.C!==chartNo||fields.S!==session||!/^\d{1,3}$/.test(fields.P||"")||["11","40",previousAction].includes(fields.P))return null;
+ if(fields.A!==undefined&&fields.A!==h.menu||fields.D!==undefined&&fields.D!==h.doctor)return null;
+ return base+"?"+query;
+}
+export function findPetNavigation(html,selection,chartNo,session,slotUrl){
+ if(typeof html!=="string"||html.length>2000000)return null;
+ const p=planHandoff(selection),h=hospitals[p.hospital];if(!p.pet)return null;
+ const clean=html.replace(/<!--[\s\S]*?-->/g,"").replace(/<(script|style|head)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,"");
+ const text=htmlToScheduleText(clean).normalize("NFKC"),compact=text.replace(/\s+/g,"");
+ if(!/ペットを選択してください/.test(compact)||/来院理由を選択してください|予約を確定する|予約完了|予約が完了/.test(compact))return null;
+ if(!/\[予約項目\]レギュラーチェック/.test(compact)||!/\[担当医\]荻野直孝/.test(compact))return null;
+ const dt=compact.match(/\[予約日時\](\d{4})[/-](\d{1,2})[/-](\d{1,2})(\d{1,2}):(\d{2})/);
+ if(!dt)return null;
+ const k=dt[1]+"-"+dt[2].padStart(2,"0")+"-"+dt[3].padStart(2,"0"),time=dt[4].padStart(2,"0")+":"+dt[5];
+ if(k!==p.date||time!==p.time)return null;
+ const prior=String(slotUrl).match(/[?&]P=(\d{1,3})(?:&|$)/)?.[1];if(!prior)return null;
+ const isPet=s=>{const label=String(s||"").normalize("NFKC").replace(/\s+/g,"");return p.pet==="myaa"?["ミャー","みゃー"].includes(label):label==="こし"};
+ const matches=[];
+ // Ordinary links, and buttons with a single literal location assignment.
+ // The latter is parsed as data only; no arbitrary JavaScript is run.
+ const literal=s=>{const m=String(s||"").match(/^\s*(?:window\.)?location(?:\.href)?\s*=\s*(['"])([^'"]+)\1\s*;?\s*(?:return\s+false\s*;?)?$/);return m?m[2]:null};
+ const push=href=>{const u=verifiedStepHref(href,h,chartNo,session,prior);if(u)matches.push(u)};
+ for(const m of clean.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi)){
+  const a=attributes(m[1]);if(!isPet(htmlToScheduleText(m[2]))||a.download!==undefined||a.target&&a.target!=="_self")continue;
+  if(a.onclick){const href=literal(a.onclick);if(href&&(!a.href||a.href==="#"))push(href)}else push(a.href);
+ }
+ for(const m of clean.matchAll(/<input\b([^>]*)>/gi)){const a=attributes(m[1]);if((a.type||"").toLowerCase()==="button"&&isPet(a.value))push(literal(a.onclick))}
+ for(const m of clean.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button\s*>/gi)){const a=attributes(m[1]);if((a.type||"").toLowerCase()==="button"&&isPet(htmlToScheduleText(m[2])))push(literal(a.onclick))}
+ // GET forms with a single explicit submit control and hidden fields only.
+ // POST forms, extra editable fields, scripts, duplicate names and unknown
+ // submit destinations are intentionally left to the official page.
+ for(const m of clean.matchAll(/<form\b([^>]*)>([\s\S]*?)<\/form\s*>/gi)){
+  const f=attributes(m[1]);if((f.method||"get").toLowerCase()!=="get"||f.onsubmit||f.target&&f.target!=="_self")continue;
+  const base=h.url,path=base.slice("https://www.wizoo.co.jp".length),action=f.action||"";
+  if(!["",base,path,"index.cgi","./index.cgi"].includes(action)||/<(?:select|textarea|fieldset)\b/i.test(m[2]))continue;
+  const fields=Object.create(null),submits=[];let valid=true;
+  const add=(name,value)=>{if(!/^[A-Za-z][A-Za-z0-9_]{0,19}$/.test(name||"")||Object.hasOwn(fields,name)||/^(PW|password|pin)$/i.test(name)){valid=false;return}fields[name]=value||""};
+  for(const input of m[2].matchAll(/<input\b([^>]*)>/gi)){const a=attributes(input[1]),type=(a.type||"text").toLowerCase();if(a.onclick||a.formaction||a.formmethod||/\bdisabled\b/i.test(input[1])){valid=false;break}if(type==="hidden")add(a.name,a.value);else if(type==="submit")submits.push({a,label:a.value});else{valid=false;break}}
+  for(const btn of m[2].matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button\s*>/gi)){const a=attributes(btn[1]);if((a.type||"submit").toLowerCase()!=="submit"||a.onclick||a.formaction||a.formmethod||/\bdisabled\b/i.test(btn[1])){valid=false;break}submits.push({a,label:htmlToScheduleText(btn[2])})}
+  const chosen=submits.filter(b=>isPet(b.label));if(!valid||chosen.length!==1)continue;
+  const a=chosen[0].a;if(a.name)add(a.name,a.value);if(valid)push(base+"?"+encode(fields));
+ }
+ return matches.length===1?matches[0]:null;
 }
