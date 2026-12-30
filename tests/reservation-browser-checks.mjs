@@ -139,6 +139,17 @@ try{
   assert.equal(await a.evaluate("document.querySelector('#manual-post-test pre').textContent.includes('荻野先生')"),false);
   assert.equal(await a.evaluate("document.querySelector('#manual-post-test details').open"),false);
   assert.equal(await a.evaluate("document.querySelectorAll('#manual-post-test input[type=checkbox]').length"),2);
+  // Copy is independent of LINE. Verify two rapid native click events permit
+  // exactly one default navigation without opening a real external app.
+  await a.evaluate("(()=>{window.copiedText=null;Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async t=>{window.copiedText=t}}});window.lineActivations=[];document.addEventListener('click',e=>{const link=e.target.closest('a[href^=\\\"https://line.me/\\\"]');if(link){window.lineActivations.push({blocked:e.defaultPrevented,url:link.href,target:link.target});e.preventDefault()}});return true})()");
+  await a.evaluate("document.querySelector('#manual-post-test .reservation-link-actions button:nth-child(2)').click();true");
+  await a.ready("typeof window.copiedText==='string'");
+  assert.equal(await a.evaluate("window.lineActivations.length"),0);
+  assert.equal(await a.evaluate("window.copiedText===document.querySelector('#manual-post-test pre').textContent"),true);
+  await a.evaluate("(()=>{const l=document.querySelector('#manual-post-test a[href^=\\\"https://line.me/\\\"]');for(let i=0;i<2;i++)l.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true}));return true})()");
+  assert.deepEqual(await a.evaluate("window.lineActivations.map(x=>x.blocked)"),[false,true]);
+  assert.equal(await a.evaluate("window.lineActivations[0].target"),"_self");
+  assert.equal(await a.evaluate("new URL(window.lineActivations[0].url).searchParams.get('text')===window.copiedText"),true);
   await a.click("#manual-post-test [data-calendar-ics]");
   assert.equal(await a.evaluate("window.navs.at(-1).url.startsWith('blob:')"),true);
   assert.equal(await a.evaluate("window.navs.at(-1).download"),"nyanz-reservation.ics");

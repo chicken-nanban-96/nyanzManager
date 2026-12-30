@@ -1,6 +1,8 @@
 import {calendarFileForData,completionTitle,withRemarks,hospitalBookingKey,publicReservationLink,validSelection,petNames} from "./reservation-flow.mjs";
 const element=(tag,text,cls)=>{const e=document.createElement(tag);if(text)e.textContent=text;if(cls)e.className=cls;return e};
 const button=(text,fn,cls)=>{const b=element("button",text,cls);b.type="button";b.addEventListener("click",fn);return b};
+// Keep the launch guard across redraws. Do not infer delivery from navigation.
+let lastLineLaunch=-Infinity;
 // Same Blob/anchor download path as the existing working ICS export.
  // Run synchronously in the original button's user gesture.
 export function downloadCalendarIcs(ics,{document=globalThis.document,URL=globalThis.URL,schedule=globalThis.setTimeout}={}){
@@ -96,7 +98,9 @@ export function appendPostActions(panel,{d,compact=false}){
  function tell(message){status.textContent=message;status.hidden=false}
  const msg=button(compact?"LINE文面コピー":"LINE用の連絡文をコピー",async()=>{if(msg.disabled)return;msg.disabled=true;reservationBusyLabel(msg,"コピー中…");try{await navigator.clipboard.writeText(d.message);tell("LINEの文面をコピーしました。")}catch{tell("文面をコピーできませんでした。")}finally{msg.disabled=false;msg.removeAttribute("aria-busy");msg.removeAttribute("aria-label");msg.textContent=compact?"LINE文面コピー":"LINE用の連絡文をコピー"}});
  const line=element("a",compact?"LINE送信":"LINEで共有（宛先を選択）","external-link");
- line.href="https://line.me/R/share?text="+encodeURIComponent(d.message);line.target="_blank";line.rel="noopener noreferrer";line.referrerPolicy="no-referrer";if(compact)line.setAttribute("aria-label","LINE送信（宛先を選択）");
+ line.href="https://line.me/R/share?text="+encodeURIComponent(d.message);line.target="_self";line.rel="noopener noreferrer";line.referrerPolicy="no-referrer";if(compact)line.setAttribute("aria-label","LINE送信（宛先を選択）");
+ // One native link activation, no window.open or additional send call.
+ line.addEventListener("click",e=>{const now=performance.now();if(now-lastLineLaunch<2000){e.preventDefault();return}lastLineLaunch=now});
  function updateRemarks(remarks){d=withRemarks(d,remarks);preview.textContent=d.message;line.href="https://line.me/R/share?text="+encodeURIComponent(d.message)}
  const calendar=button("iPhoneカレンダーに登録",()=>{try{downloadCalendarIcs(calendarFileForData(d));tell("ICSを作成しました。iPhoneで予定の追加を確認してください。")}catch{tell("カレンダー用ファイルを作成できませんでした。")}});
  calendar.dataset.calendarIcs="true";
