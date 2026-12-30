@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Read-only live appointment navigation diagnosis. No raw HTML or secrets printed."""
-import datetime as dt, getpass, html, json, re, sys
+import datetime as dt, getpass, html, json, re, sys, unicodedata
 import urllib.request as rq, urllib.parse as up, http.cookiejar
 from html.parser import HTMLParser
 
@@ -73,8 +73,17 @@ def main():
     # Automatically inspect upcoming weeks; no date or time entry required.
     first_day=today+dt.timedelta(days=1)
     time=""
-    c=getpass.getpass("カルテ番号（非表示）: ");pw=getpass.getpass("電話番号下4桁（非表示）: ")
-    if not re.fullmatch(r"\d{6}",c) or not re.fullmatch(r"\d{4}",pw):raise ValueError("CREDENTIAL_FORMAT")
+    def digits(label,n):
+        while True:
+            value=getpass.getpass(f"{label}（数字{n}桁・入力は非表示）: ")
+            value=re.sub(r"\s+","",unicodedata.normalize("NFKC",value))
+            if re.fullmatch(r"[0-9]{"+str(n)+"}",value):
+                print(f"OK：{n}桁を受け取りました",flush=True)
+                return value
+            count=sum(ch in "0123456789" for ch in value)
+            print(f"入力を確認してください（数字{count}桁を受信、必要：{n}桁）。同じ項目を再入力できます。",flush=True)
+    c=digits("カルテ番号",6)
+    pw=digits("電話番号下4桁",4)
     class NoRedirect(rq.HTTPRedirectHandler):
         def redirect_request(self,*a,**k):return None
     opener=rq.build_opener(rq.HTTPCookieProcessor(http.cookiejar.CookieJar()),NoRedirect())
