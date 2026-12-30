@@ -1,5 +1,5 @@
 import {petNames,makeFlow,requestFor,matchesResponse,launched,confirmed,unsuccessful,cancellationNeeded,finishSingle,restoreFlow,completionData} from "./reservation-flow.mjs";
-import {appendPostActions} from "./reservation-post.mjs";
+import {appendPostActions,reservationBusyLabel} from "./reservation-post.mjs";
 const registrationTasks=new Map();
 // Loaded only on the existing hospital booking page. No credentials are accepted
 // or stored by this module; only weekday/month preferences live in localStorage.
@@ -16,14 +16,14 @@ export function mountReservationSearch(root,{search,openWeek,actor,cats=[],regis
  const now=new Date(),next=new Date(now.getFullYear(),now.getMonth()+1,1);
  let year=next.getFullYear(),month=next.getMonth()+1,hospital=Object.hasOwn(labelHospital,saved.hospital)?saved.hospital:"gyotoku",days=new Set(Array.isArray(saved.days)?saved.days.filter(x=>Number.isInteger(x)&&x>=0&&x<=6):[0,6]),exceptions=new Map(),mode="ng",busy=false,result=null,chosen=null,opening=false,prepared=null,prepareError="",prepareTimer=null,lastDiagnostic=null;
  const master=cats.map(c=>{const n=String(c.name||"").normalize("NFKC").trim();return {id:c.id,name:c.name,dead:!!c.death?.value,pet:["みゃー","ミャー"].includes(n)?"myaa":n==="こし"?"koshi":null}});const available=master.filter(c=>c.pet&&master.filter(x=>x.pet===c.pet).length===1);
- const flowKey="nyanz-reservation-flow-v1-"+actor;let flow=makeFlow("both",crypto.randomUUID()),postDone={line:false,calendar:false};try{const savedFlow=JSON.parse(sessionStorage.getItem(flowKey)||"null");const restored=restoreFlow(JSON.stringify(savedFlow?.flow));if(restored){flow=restored;postDone={line:savedFlow.postDone?.line===true,calendar:savedFlow.postDone?.calendar===true};const last=flow.pending||flow.confirmed[0];if(last){hospital=last.hospital;year=Number(last.date.slice(0,4));month=Number(last.date.slice(5,7));chosen={date:last.date,times:[last.time]}}}}catch{}
+ const flowKey="nyanz-reservation-flow-v1-"+actor;let flow=makeFlow("both",crypto.randomUUID());try{const savedFlow=JSON.parse(sessionStorage.getItem(flowKey)||"null");const restored=restoreFlow(JSON.stringify(savedFlow?.flow));if(restored){flow=restored;const last=flow.pending||flow.confirmed[0];if(last){hospital=last.hospital;year=Number(last.date.slice(0,4));month=Number(last.date.slice(5,7));chosen={date:last.date,times:[last.time]}}}}catch{}
  const selectionForMode=m=>available.filter(c=>m==="both"||c.pet===m).map(c=>c.id);
  let checkedCats=new Set(selectionForMode(flow.mode));try{const selected=JSON.parse(sessionStorage.getItem(flowKey)||"null")?.checkedCats;if(flow.phase==="select"&&Array.isArray(selected))checkedCats=new Set(master.filter(c=>selected.includes(c.id)).map(c=>c.id))}catch{}
  function modeForCats(){const selected=available.filter(c=>checkedCats.has(c.id));if(selected.length!==checkedCats.size)return null;return selected.length===2?"both":selected.length===1?selected[0].pet:null}
  if(flow.phase==="select"&&modeForCats())flow=makeFlow(modeForCats(),flow.id);
- function saveFlow(){try{sessionStorage.setItem(flowKey,JSON.stringify({flow,postDone,checkedCats:[...checkedCats]}))}catch{}}
+ function saveFlow(){try{sessionStorage.setItem(flowKey,JSON.stringify({flow,checkedCats:[...checkedCats]}))}catch{}}
  const locked=()=>busy||opening||flow.phase!=="select";
- function resetFlow(){registrationError="";flow=makeFlow(flow.mode,crypto.randomUUID());checkedCats=new Set(selectionForMode(flow.mode));postDone={line:false,calendar:false};chosen=null;result=null;clearPrepared();saveFlow();draw()}
+ function resetFlow(){registrationError="";flow=makeFlow(flow.mode,crypto.randomUUID());checkedCats=new Set(selectionForMode(flow.mode));chosen=null;result=null;clearPrepared();saveFlow();draw()}
  function persist(){try{localStorage.setItem(key,JSON.stringify({hospital,days:[...days]}))}catch{}}
  function count(){return new Date(year,month,0).getDate()}
  function eligible(d){const e=exceptions.get(d);return e!=="ng"&&(e==="ok"||days.has(new Date(year,month-1,d).getDay()))}
@@ -67,7 +67,7 @@ export function mountReservationSearch(root,{search,openWeek,actor,cats=[],regis
    if(locked()||!n||!checkedCats.size)return;busy=true;result=null;chosen=null;clearPrepared();draw();
    const input={hospital,year,month,days:[...days],ng:[...exceptions].filter(x=>x[1]==="ng").map(x=>x[0]),ok:[...exceptions].filter(x=>x[1]==="ok").map(x=>x[0])};
    try{result=await search(input)}catch{result={ok:false,code:"OUTCOME_UNKNOWN"}}finally{busy=false;draw()}
-  },"primary wide");run.disabled=locked()||!n||!checkedCats.size;
+  },"primary wide");run.disabled=locked()||!n||!checkedCats.size;if(busy)reservationBusyLabel(run,"空き枠を検索中…");
   const target=element("fieldset");target.append(element("legend","予約する猫"));const checks=element("div",null,"chips");checks.setAttribute("role","group");checks.setAttribute("aria-label","予約する猫");
   for(const c of master){const b=button(c.name,()=>{if(locked())return;checkedCats.has(c.id)?checkedCats.delete(c.id):checkedCats.add(c.id);const nextMode=modeForCats();clearPrepared();if(nextMode)flow=makeFlow(nextMode,crypto.randomUUID());saveFlow();if(nextMode&&chosen){void prepare();return}draw()});b.dataset.reservationCat=c.id;b.setAttribute("aria-pressed",String(checkedCats.has(c.id)));b.disabled=locked();const marker=element("i",null,"selection-indicator");marker.setAttribute("aria-hidden","true");b.prepend(marker);checks.append(b)}
   target.append(checks);if(!checkedCats.size)target.append(element("p","予約する猫を1匹以上選んでください。","muted"));else if(!modeForCats())target.append(element("p","選択した猫の予約は公式サイトで手動確定し、にゃんまねの通院予定に追加してください。空き枠検索は利用できます。","muted"));
@@ -120,8 +120,8 @@ export function mountReservationSearch(root,{search,openWeek,actor,cats=[],regis
    }
    const errors={EXISTING_APPOINTMENTS:"同じ日・病院・猫の通院予定が既にあります。重複登録を避けるため新規保存は行いません。既存の通院予定をご確認ください。",HOSPITAL_MASTER_REQUIRED:"病院マスタを確認してください。",CAT_MASTER_REQUIRED:"猫マスタを確認してください。",REFRESH_REQUIRED:"保存結果を確認するため画面を更新してください。",OUTCOME_UNKNOWN:"保存結果が未確認です。最新の通院予定を確認してから再試行してください。",REGISTRATION_UNAVAILABLE:"通院予定の保存機能が利用できません。"};
    if(status.ok)panel.append(element("p","登録済み "+status.saved+" / "+status.total+" 件","muted"));if(registrationError||!status.ok)panel.append(element("p",errors[registrationError||status.code]||"通院予定を保存できませんでした。再試行できます。","error"));
-   const save=button(task?"にゃんまねに登録中…":saved?"にゃんまねに登録済み":"にゃんまねに通院予定を登録",register,"wide");save.disabled=saved||!!task||typeof registerAppointments!=="function";panel.append(save);
-   appendPostActions(panel,{d,actor,postDone,onDone:(key,value)=>{postDone[key]=value;saveFlow();draw()}});
+   const save=button(task?"にゃんまねに登録中…":saved?"にゃんまねに登録済み":"にゃんまねに通院予定を登録",register,"wide");save.disabled=saved||!!task||typeof registerAppointments!=="function";if(task)reservationBusyLabel(save,"にゃんまねに登録中…");panel.append(save);
+   appendPostActions(panel,{d,actor});
    const next=button("予約処理を終了",resetFlow,"primary wide");next.disabled=!!task;panel.append(element("p","にゃんまね・iPhoneカレンダー・LINEへの登録はすべて任意です。終了しても病院側の予約は取り消されません。","muted"),next);return
   }
   const candidate=prepared?.selection||requestFor(flow,chosen?{hospital,date:chosen.date,time:chosen.times[0]}:null);
@@ -133,7 +133,7 @@ export function mountReservationSearch(root,{search,openWeek,actor,cats=[],regis
   const direct=button(opening?"予約画面を準備中…":prepared?(prepared.level==="pet"?"来院理由の選択画面を開く":prepared.level==="slot"?"選んだ日時で予約画面を開く":"希望週を開く"):"予約画面を準備する",()=>{
    if(opening)return;if(!prepared||Date.now()>=prepared.expires){void prepare();return}
    const {url,selection}=prepared;flow=launched(flow,selection);clearPrepared();saveFlow();launchOfficial(url);draw()
-  },"primary wide");direct.disabled=opening||typeof openWeek!=="function";panel.append(direct,status,official,element("p","予約確定・取消は病院サイトで行ってください。","muted"));
+  },"primary wide");direct.disabled=opening||typeof openWeek!=="function";if(opening)reservationBusyLabel(direct,"予約画面を準備中…");panel.append(direct,status,official,element("p","予約確定・取消は病院サイトで行ってください。","muted"));
   if(lastDiagnostic&&lastDiagnostic.petPage!=="verified"){
    const diag=lastDiagnostic,shape=diag.shape;
    const lines=["○："+(diag.circle==="verified"?"認識成功":"未認識"),"猫選択："+({verified:"認識成功",unrecognized:"未認識",request_failed:"画面取得失敗",not_reached:"未到達",not_checked:"未確認"}[diag.petPage]||"未確認")];

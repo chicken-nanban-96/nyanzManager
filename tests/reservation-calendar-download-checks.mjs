@@ -1,0 +1,13 @@
+import assert from "node:assert/strict";
+import {downloadCalendarIcs} from "../src/app/reservation-post.mjs";
+import {calendarFileForData,completionData,makeFlow,launched,confirmed} from "../src/app/reservation-flow.mjs";
+let f=makeFlow("myaa","calendar-test");
+f=confirmed(launched(f,{hospital:"gyotoku",date:"2027-01-23",time:"16:00",pet:"myaa"}));
+const ics=calendarFileForData(completionData(f));
+let blob,clicked=false,removed=false,revoked=false,callback;
+const a={click(){assert.equal(this.href,"blob:fixture");assert.equal(this.download,"nyanz-reservation.ics");clicked=true},remove(){removed=true}};
+const document={createElement:t=>{assert.equal(t,"a");return a},body:{appendChild:x=>assert.equal(x,a)}};
+const URL={createObjectURL:x=>{blob=x;return "blob:fixture"},revokeObjectURL:x=>{assert.equal(x,"blob:fixture");revoked=true}};
+downloadCalendarIcs(ics,{document,URL,schedule:(fn,ms)=>{assert.equal(ms,30000);callback=fn}});
+assert.ok(clicked&&removed);assert.equal(blob.type,"text/calendar;charset=utf-8");assert.equal(await blob.text(),ics);assert.ok(ics.includes("DTSTART:20270123T070000Z"));assert.ok(ics.includes("猫病院"));assert.equal(revoked,false);callback();assert.equal(revoked,true);
+console.log("PASS: same direct ICS Blob download path as existing calendar export");

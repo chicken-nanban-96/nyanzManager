@@ -87,7 +87,7 @@ try{
   await a.evaluate("document.querySelectorAll('#reservation-test .reservation-slots button')[1].click();true");
   await a.ready("document.querySelector('#reservation-test .reservation-chosen').textContent.includes('準備完了')");
   assert.equal(await a.evaluate("window.prepares"),2);
-  await a.evaluate("window.navs=[];HTMLAnchorElement.prototype.click=function(){window.navs.push({url:this.href,target:this.target,rel:this.rel})};true");
+  await a.evaluate("window.navs=[];HTMLAnchorElement.prototype.click=function(){window.navs.push({url:this.href,target:this.target,rel:this.rel,download:this.download})};true");
   await a.click("#reservation-test .reservation-chosen .primary");
   assert.equal(await a.evaluate("window.navs.length"),1);
   assert.equal(await a.evaluate("window.navs[0].target"),"_blank");
@@ -107,16 +107,17 @@ try{
   assert.equal(await a.evaluate("document.querySelector('#reservation-test .reservation-chosen').textContent.includes('iPhoneカレンダーに登録')"),true);
   assert.equal(await a.evaluate("[...document.querySelectorAll('#reservation-test .reservation-chosen button')].find(b=>b.textContent==='予約処理を終了').disabled"),false);
   assert.equal(await a.evaluate("document.querySelector('#reservation-test .reservation-chosen').textContent.includes('ショートカット連携')"),false);
-  assert.equal(await a.evaluate("document.querySelectorAll('#reservation-test .reservation-chosen input:checked').length"),0);
+  assert.equal(await a.evaluate("document.querySelectorAll('#reservation-test .reservation-chosen input[type=checkbox]').length"),0);
   const doneState=await a.evaluate("sessionStorage.getItem('nyanz-reservation-flow-v1-test')");
   await a.evaluate("[...document.querySelectorAll('#reservation-test .reservation-chosen button')].find(b=>b.textContent==='予約処理を終了').click();true");
   await a.ready("!!document.querySelector('#reservation-test .reservation-calendar')");
   assert.equal(await a.evaluate("window.registered===true"),false);
-  await a.evaluate("(async()=>{sessionStorage.setItem('nyanz-reservation-flow-v1-test',"+JSON.stringify(doneState)+");const m=await import('/app/reservation-search.mjs');const root=document.createElement('section');root.id='reservation-test';document.getElementById('view').replaceChildren(root);m.mountReservationSearch(root,{actor:'test',cats:[{id:'m',name:'みゃー'},{id:'k',name:'こし'}],registrationStatus:f=>({ok:true,total:1,saved:window.registered?1:0}),registerAppointments:async f=>{window.registerCalls=(window.registerCalls||0)+1;window.registered=true;return {ok:true,total:1,saved:1}}});return true})()");
+  await a.evaluate("(async()=>{sessionStorage.setItem('nyanz-reservation-flow-v1-test',"+JSON.stringify(doneState)+");const m=await import('/app/reservation-search.mjs');const root=document.createElement('section');root.id='reservation-test';document.getElementById('view').replaceChildren(root);m.mountReservationSearch(root,{actor:'test',cats:[{id:'m',name:'みゃー'},{id:'k',name:'こし'}],registrationStatus:f=>({ok:true,total:1,saved:window.registered?1:0}),registerAppointments:async f=>{window.registerCalls=(window.registerCalls||0)+1;await new Promise(r=>setTimeout(r,400));window.registered=true;return {ok:true,total:1,saved:1}}});return true})()");
   await a.evaluate("[...document.querySelectorAll('#reservation-test .reservation-chosen button')].find(b=>b.textContent==='にゃんまねに通院予定を登録').click();true");
+  await a.ready("!!document.querySelector('#reservation-test .reservation-chosen button[aria-busy=true] .nyanz-paws')");
   await a.ready("document.querySelector('#reservation-test .reservation-chosen').textContent.includes('にゃんまねに登録済み')");
   assert.equal(await a.evaluate("window.registerCalls"),1);
-  assert.equal(await a.evaluate("document.querySelectorAll('#reservation-test .reservation-chosen input:checked').length"),0);
+  assert.equal(await a.evaluate("document.querySelectorAll('#reservation-test .reservation-chosen input[type=checkbox]').length"),0);
   await a.evaluate("[...document.querySelectorAll('#reservation-test .reservation-chosen button')].find(b=>b.textContent==='予約処理を終了').click();true");
   await a.ready("!!document.querySelector('#reservation-test .reservation-calendar')");
   assert.equal(await a.evaluate("window.registerCalls"),1);
@@ -127,8 +128,14 @@ try{
   assert.equal(await a.evaluate("document.querySelectorAll('#manual-post-test fieldset input').length"),2);
   await a.click("#manual-post-test fieldset input:not(:disabled)");
   await a.ready("document.querySelector('#manual-post-test').textContent.includes('17:00（早い方')");
-  assert.equal(await a.evaluate("document.querySelector('#manual-post-test a[href^=\"https://line.me/\"]').textContent"),"LINEで共有（宛先を選択）");
+  assert.equal(await a.evaluate("document.querySelector('#manual-post-test a[href^=\"https://line.me/\"]').textContent"),"LINE送信");
   assert.equal(await a.evaluate("document.querySelector('#manual-post-test').textContent.includes('iPhoneカレンダーに登録')"),true);
+  assert.equal(await a.evaluate("document.querySelectorAll('#manual-post-test .reservation-link-actions>*').length"),3);
+  assert.equal(await a.evaluate("document.querySelector('#manual-post-test details').open"),false);
+  assert.equal(await a.evaluate("document.querySelectorAll('#manual-post-test input[type=checkbox]').length"),2);
+  await a.click("#manual-post-test [data-calendar-ics]");
+  assert.equal(await a.evaluate("window.navs.at(-1).url.startsWith('blob:')"),true);
+  assert.equal(await a.evaluate("window.navs.at(-1).download"),"nyanz-reservation.ics");
  });
  console.log("PASS: reservation UI browser tests");
 }finally{for(const ws of sockets)ws.close();await stopChrome();await host.close()}

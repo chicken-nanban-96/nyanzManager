@@ -454,5 +454,17 @@ body[data-logged-out=true] #header,body[data-logged-out=true] #nav{display:none!
 .reservation-search .reservation-target{flex-wrap:wrap}
 .reservation-search .reservation-target .reservation-pet-radio{flex:1 1 120px}
 .reservation-search .reservation-confirmed{border-left:3px solid var(--accent);padding-left:8px}
-.reservation-search .reservation-post-check{display:flex;gap:8px;align-items:center;min-height:44px;margin:0}
 .reservation-search .reservation-workflow details{border:1px solid var(--line);border-radius:8px;padding:8px}
+
+/* Compact appointment detail links; keep the booking workflow separate. */
+.reservation-busy-label{display:inline-flex;align-items:center;justify-content:center;gap:8px;max-width:100%}
+.reservation-busy-label>.nyanz-paws:last-child span{animation-delay:.6s}
+.reservation-link-compact{gap:8px}
+.reservation-link-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.reservation-link-actions>button,.reservation-link-actions>a{min-width:0;min-height:44px;padding:6px 8px;border:1px solid var(--line);border-radius:10px;font:inherit;font-size:.87rem;color:var(--ink);background:var(--card);text-align:center;justify-content:center;text-decoration:none;font-weight:400}
+.reservation-link-actions>[data-calendar-ics]{grid-column:1/-1}
+.reservation-link-status{margin:2px 0;font-size:.84rem}
+.reservation-link-status[hidden]{display:none}
+.reservation-message-details{min-width:0}
+.reservation-message-details summary{font-size:.84rem;color:var(--muted)}
+.reservation-message-details pre{font-size:.85rem}
