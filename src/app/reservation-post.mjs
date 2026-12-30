@@ -1,6 +1,36 @@
 import {calendarFileForData,completionTitle,withRemarks,hospitalBookingKey,publicReservationLink,validSelection,petNames} from "./reservation-flow.mjs";
 const element=(tag,text,cls)=>{const e=document.createElement(tag);if(text)e.textContent=text;if(cls)e.className=cls;return e};
 const button=(text,fn,cls)=>{const b=element("button",text,cls);b.type="button";b.addEventListener("click",fn);return b};
+// Safari's native event preview expects a navigation to an iCalendar resource,
+// not a Web Share file or a forced download. The worker serves an opaque,
+// short-lived local URL: no event content is sent to the hosting server.
+export async function prepareCalendarLink(ics,{navigator=globalThis.navigator,location=globalThis.location,MessageChannel=globalThis.MessageChannel}={}){
+ const worker=navigator?.serviceWorker;
+ if(!worker||!MessageChannel)throw Error("CALENDAR_WORKER_UNAVAILABLE");
+ const base=new URL("./",location.href);
+ const registration=await worker.register(new URL("sw.js",base).href,{scope:base.href});
+ const active=await new Promise((resolve,reject)=>{
+  let timer;const changed=()=>{const w=registration.active;if(w&&w.state==="activated"&&!registration.installing&&!registration.waiting){cleanup();resolve(w)}};
+  const cleanup=()=>{clearTimeout(timer);worker.removeEventListener("controllerchange",changed);registration.removeEventListener("updatefound",changed);clearInterval(poll)};
+  const poll=setInterval(changed,50);timer=setTimeout(()=>{cleanup();reject(Error("CALENDAR_WORKER_TIMEOUT"))},5000);
+  worker.addEventListener("controllerchange",changed);registration.addEventListener("updatefound",changed);changed();
+ });
+ const token=crypto.randomUUID();
+ await new Promise((resolve,reject)=>{
+  const channel=new MessageChannel();const timer=setTimeout(()=>finish(false),3000);
+  function finish(ok){clearTimeout(timer);channel.port1.close();ok?resolve():reject(Error("CALENDAR_PREVIEW_UNAVAILABLE"))}
+  channel.port1.onmessage=e=>finish(e.data?.ok===true);
+  try{active.postMessage({type:"nyanz-calendar-preview-v1",token,ics},[channel.port2])}catch{finish(false)}
+ });
+ return new URL("calendar-preview/"+token+".ics",base).href;
+}
+function navigateCalendar(url){const a=document.createElement("a");a.href=url;a.target="_self";a.rel="noreferrer";document.body.append(a);a.click();a.remove()}
+export async function openCalendarForData(d,{prepare=prepareCalendarLink,navigate=navigateCalendar}={}){
+ const ics=calendarFileForData(d);
+ const url=await prepare(ics);
+ navigate(url);
+}
+function saveCalendarFile(d){const url=URL.createObjectURL(new Blob([calendarFileForData(d)],{type:"text/calendar"})),a=document.createElement("a");a.href=url;a.download="nyanz-reservation.ics";document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000)}
 // A hospital-side confirmation is distinct from saving the local calendar.
 // Match the master unambiguously and never silently create master records.
 export function confirmedAppointmentPlan(data,flow){
@@ -47,9 +77,12 @@ export function appendPostActions(panel,{d,actor,postDone,onDone}){
  const notesLabel=element("label","備考"),notes=document.createElement("textarea");notes.rows=3;notes.value=remarks;notesLabel.append(notes);const preview=element("pre",d.message);preview.style.whiteSpace="pre-wrap";preview.style.overflowWrap="anywhere";panel.append(notesLabel,preview,element("p","iPhoneカレンダー： "+d.start.slice(0,10)+" "+d.start.slice(11,16)+"（早い方の時刻・開始と終了は同じ）","muted"),element("p",d.title,"muted"));
  const msg=button("LINE用の連絡文をコピー",async()=>{try{await navigator.clipboard.writeText(d.message);msg.textContent="コピーしました"}catch{msg.textContent="コピーできませんでした"}});
  const line=element("a","LINEで共有（宛先を選択）","external-link");line.href="https://line.me/R/share?text="+encodeURIComponent(d.message);line.target="_blank";line.rel="noopener noreferrer";line.referrerPolicy="no-referrer";notes.addEventListener("input",()=>{d=withRemarks(d,notes.value);preview.textContent=d.message;line.href="https://line.me/R/share?text="+encodeURIComponent(d.message);try{sessionStorage.setItem(notesKey,notes.value)}catch{}});
- const calendar=button("カレンダー用ファイルを出力",async()=>{const file=new File([calendarFileForData(d)],"nyanz-reservation.ics",{type:"text/calendar"});if(navigator.canShare?.({files:[file]})){try{await navigator.share({files:[file]});return}catch(e){if(e?.name==="AbortError")return}}const url=URL.createObjectURL(file),a=document.createElement("a");a.href=url;a.download=file.name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000)});
+ const calendarStatus=element("p","","muted");calendarStatus.setAttribute("role","status");
+ const fallback=button("ICSファイルを保存（代替）",()=>saveCalendarFile(d));fallback.hidden=true;
+ const calendar=button("iPhoneカレンダーに登録",async()=>{if(calendar.disabled)return;calendar.disabled=true;calendarStatus.textContent="カレンダー登録画面を準備中…";try{await openCalendarForData(d);calendarStatus.textContent="iPhoneの追加画面で登録してください。追加の確認は任意です。"}catch{calendarStatus.textContent="カレンダーの登録画面を準備できませんでした。もう一度お試しください。";fallback.hidden=false}finally{calendar.disabled=false}});
+
  const mark=(key,label)=>{const l=element("label",null,"reservation-post-check check"),input=document.createElement("input");input.type="checkbox";input.checked=postDone[key]===true;input.addEventListener("change",()=>onDone(key,input.checked));l.append(input,element("span",label));return l};
- panel.append(calendar,mark("calendar","iPhoneカレンダー登録済み"),element("p","LINEの直接送信は未設定です。必要な場合のみ共有・コピーできます。","muted"),msg,line,mark("line","LINE送信済み"));
+ panel.append(calendar,calendarStatus,fallback,mark("calendar","iPhoneカレンダー登録済み（任意）"),element("p","LINEの直接送信は未設定です。必要な場合のみ共有・コピーできます。","muted"),msg,line,mark("line","LINE送信済み"));
 
 }
 export function mountManualPost(root,{rows,selectedId,actor}){

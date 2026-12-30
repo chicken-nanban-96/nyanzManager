@@ -1,6 +1,6 @@
 import {petNames,makeFlow,requestFor,matchesResponse,launched,confirmed,unsuccessful,cancellationNeeded,finishSingle,restoreFlow,completionData} from "./reservation-flow.mjs";
 import {appendPostActions} from "./reservation-post.mjs";
-const registrationTasks=new Map();
+const registrationTasks=new Map(),finishRequests=new Set();
 // Loaded only on the existing hospital booking page. No credentials are accepted
 // or stored by this module; only weekday/month preferences live in localStorage.
 const weekdayNames=["日","月","火","水","木","金","土"];
@@ -23,7 +23,7 @@ export function mountReservationSearch(root,{search,openWeek,actor,cats=[],regis
  if(flow.phase==="select"&&modeForCats())flow=makeFlow(modeForCats(),flow.id);
  function saveFlow(){try{sessionStorage.setItem(flowKey,JSON.stringify({flow,postDone,checkedCats:[...checkedCats]}))}catch{}}
  const locked=()=>busy||opening||flow.phase!=="select";
- function resetFlow(){registrationError="";flow=makeFlow(flow.mode,crypto.randomUUID());checkedCats=new Set(selectionForMode(flow.mode));postDone={line:false,calendar:false};chosen=null;result=null;clearPrepared();saveFlow();draw()}
+ function resetFlow(){finishRequests.delete(actor+"|"+flow.id);registrationError="";flow=makeFlow(flow.mode,crypto.randomUUID());checkedCats=new Set(selectionForMode(flow.mode));postDone={line:false,calendar:false};chosen=null;result=null;clearPrepared();saveFlow();draw()}
  function persist(){try{localStorage.setItem(key,JSON.stringify({hospital,days:[...days]}))}catch{}}
  function count(){return new Date(year,month,0).getDate()}
  function eligible(d){const e=exceptions.get(d);return e!=="ng"&&(e==="ok"||days.has(new Date(year,month-1,d).getDay()))}
@@ -108,17 +108,23 @@ export function mountReservationSearch(root,{search,openWeek,actor,cats=[],regis
   if(flow.phase==="done"){
    const d=completionData(flow);panel.append(element("h2","必要な予約が完了"));
    const taskKey=actor+"|"+flow.id,status=typeof registrationStatus==="function"?registrationStatus(flow):{ok:false,code:"REGISTRATION_UNAVAILABLE"},task=registrationTasks.get(taskKey),saved=status.ok&&status.total>0&&status.saved===status.total;
-   if(task&&observedTask!==task){observedTask=task;void task.then(z=>{if(observedTask!==task)return;observedTask=null;registrationError=z.ok?"":z.code||"OUTCOME_UNKNOWN";if(root.isConnected)draw()})}
-   const save=button(task?"通院予定を登録中…":saved?"にゃんまねに登録済み":"にゃんまねに通院予定を登録",()=>{
-    if(saved||registrationTasks.has(taskKey)||typeof registerAppointments!=="function")return;
-    registrationError="";const snapshot=flow;
+   // Finishing saves only the appointments the user has explicitly confirmed.
+   // External calendar/LINE operations are never prerequisites.
+   if(saved&&finishRequests.has(taskKey)&&!task){resetFlow();return}
+   if(task&&observedTask!==task){observedTask=task;void task.then(z=>{if(observedTask!==task)return;observedTask=null;registrationError=z.ok?"":z.code||"OUTCOME_UNKNOWN";if(!z.ok)finishRequests.delete(taskKey);if(root.isConnected){if(z.ok&&finishRequests.has(taskKey)){resetFlow();return}draw()}})}
+   function finish(){
+    if(registrationTasks.has(taskKey))return;
+    if(saved){resetFlow();return}
+    if(typeof registerAppointments!=="function"){registrationError="REGISTRATION_UNAVAILABLE";draw();return}
+    registrationError="";finishRequests.add(taskKey);const snapshot=flow;
     const promise=Promise.resolve().then(()=>registerAppointments(snapshot)).catch(()=>({ok:false,code:"OUTCOME_UNKNOWN"}));
-    registrationTasks.set(taskKey,promise);void promise.then(()=>{if(registrationTasks.get(taskKey)===promise)registrationTasks.delete(taskKey)});draw()
-   },"primary wide");save.disabled=saved||!!task||typeof registerAppointments!=="function";panel.append(save);
+    registrationTasks.set(taskKey,promise);void promise.then(z=>{if(registrationTasks.get(taskKey)===promise)registrationTasks.delete(taskKey);if(!z.ok)finishRequests.delete(taskKey)});draw()
+   }
    const errors={HOSPITAL_MASTER_REQUIRED:"病院マスタを確認してください。",CAT_MASTER_REQUIRED:"猫マスタを確認してください。",REFRESH_REQUIRED:"保存結果を確認するため画面を更新してください。",OUTCOME_UNKNOWN:"保存結果が未確認です。最新の通院予定を確認してから再試行してください。",REGISTRATION_UNAVAILABLE:"通院予定の保存機能が利用できません。"};
    if(status.ok)panel.append(element("p","登録済み "+status.saved+" / "+status.total+" 件","muted"));if(registrationError||!status.ok)panel.append(element("p",errors[registrationError||status.code]||"通院予定を保存できませんでした。再試行できます。","error"));
-   if(saved)appendPostActions(panel,{d,actor,postDone,onDone:(key,value)=>{postDone[key]=value;saveFlow();draw()}});
-   const next=button("予約処理を終了",resetFlow,"primary wide");next.disabled=!saved||!!task;panel.append(next);return
+   panel.append(element("p",saved?"にゃんまねに登録済み":"予約処理を終了すると、確定済みの通院予定をにゃんまねに登録します。","muted"));
+   appendPostActions(panel,{d,actor,postDone,onDone:(key,value)=>{postDone[key]=value;saveFlow();draw()}});
+   const next=button(task?"通院予定を保存中…":"予約処理を終了",finish,"primary wide");next.disabled=!!task;panel.append(element("p","iPhoneカレンダー・LINEはどちらも任意です。","muted"),next);return
   }
   const candidate=prepared?.selection||requestFor(flow,chosen?{hospital,date:chosen.date,time:chosen.times[0]}:null);
   if(!candidate||flow.phase==="select"&&!modeForCats())return;
