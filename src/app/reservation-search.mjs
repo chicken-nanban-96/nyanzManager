@@ -16,14 +16,14 @@ export function mountReservationSearch(root,{search,openWeek,actor,cats=[],regis
  const now=new Date(),next=new Date(now.getFullYear(),now.getMonth()+1,1);
  let year=next.getFullYear(),month=next.getMonth()+1,hospital=Object.hasOwn(labelHospital,saved.hospital)?saved.hospital:"gyotoku",days=new Set(Array.isArray(saved.days)?saved.days.filter(x=>Number.isInteger(x)&&x>=0&&x<=6):[0,6]),exceptions=new Map(),mode="ng",busy=false,result=null,chosen=null,opening=false,prepared=null,prepareError="",prepareTimer=null,lastDiagnostic=null;
  const master=cats.map(c=>{const n=String(c.name||"").normalize("NFKC").trim();return {id:c.id,name:c.name,dead:!!c.death?.value,pet:["みゃー","ミャー"].includes(n)?"myaa":n==="こし"?"koshi":null}});const available=master.filter(c=>c.pet&&master.filter(x=>x.pet===c.pet).length===1);
- const flowKey="nyanz-reservation-flow-v1-"+actor;let flow=makeFlow("both",crypto.randomUUID()),postDone={line:false,calendar:false};try{const savedFlow=JSON.parse(sessionStorage.getItem(flowKey)||"null");const restored=restoreFlow(JSON.stringify(savedFlow?.flow));if(restored){flow=restored;postDone={line:savedFlow.postDone?.line===true,calendar:savedFlow.postDone?.calendar===true};const last=flow.pending||flow.confirmed[0];if(last){hospital=last.hospital;year=Number(last.date.slice(0,4));month=Number(last.date.slice(5,7));chosen={date:last.date,times:[last.time]}}}}catch{}
+ const flowKey="nyanz-reservation-flow-v1-"+actor;let flow=makeFlow("both",crypto.randomUUID()),postDone={line:false,calendar:false},batchSelected=new Set(),batchStarted=false;try{const savedFlow=JSON.parse(sessionStorage.getItem(flowKey)||"null");const restored=restoreFlow(JSON.stringify(savedFlow?.flow));if(restored){flow=restored;postDone={line:savedFlow.postDone?.line===true,calendar:savedFlow.postDone?.calendar===true};batchSelected=new Set(Array.isArray(savedFlow.batchSelected)?savedFlow.batchSelected.filter(x=>["local","calendar","line"].includes(x)):[]);batchStarted=savedFlow.batchStarted===true;const last=flow.pending||flow.confirmed[0];if(last){hospital=last.hospital;year=Number(last.date.slice(0,4));month=Number(last.date.slice(5,7));chosen={date:last.date,times:[last.time]}}}}catch{}
  const selectionForMode=m=>available.filter(c=>m==="both"||c.pet===m).map(c=>c.id);
  let checkedCats=new Set(selectionForMode(flow.mode));try{const selected=JSON.parse(sessionStorage.getItem(flowKey)||"null")?.checkedCats;if(flow.phase==="select"&&Array.isArray(selected))checkedCats=new Set(master.filter(c=>selected.includes(c.id)).map(c=>c.id))}catch{}
  function modeForCats(){const selected=available.filter(c=>checkedCats.has(c.id));if(selected.length!==checkedCats.size)return null;return selected.length===2?"both":selected.length===1?selected[0].pet:null}
  if(flow.phase==="select"&&modeForCats())flow=makeFlow(modeForCats(),flow.id);
- function saveFlow(){try{sessionStorage.setItem(flowKey,JSON.stringify({flow,postDone,checkedCats:[...checkedCats]}))}catch{}}
+ function saveFlow(){try{sessionStorage.setItem(flowKey,JSON.stringify({flow,postDone,checkedCats:[...checkedCats],batchSelected:[...batchSelected],batchStarted}))}catch{}}
  const locked=()=>busy||opening||flow.phase!=="select";
- function resetFlow(){registrationError="";flow=makeFlow(flow.mode,crypto.randomUUID());checkedCats=new Set(selectionForMode(flow.mode));postDone={line:false,calendar:false};chosen=null;result=null;clearPrepared();saveFlow();draw()}
+ function resetFlow(){registrationError="";flow=makeFlow(flow.mode,crypto.randomUUID());checkedCats=new Set(selectionForMode(flow.mode));postDone={line:false,calendar:false};batchSelected.clear();batchStarted=false;chosen=null;result=null;clearPrepared();saveFlow();draw()}
  function persist(){try{localStorage.setItem(key,JSON.stringify({hospital,days:[...days]}))}catch{}}
  function count(){return new Date(year,month,0).getDate()}
  function eligible(d){const e=exceptions.get(d);return e!=="ng"&&(e==="ok"||days.has(new Date(year,month-1,d).getDay()))}
@@ -120,8 +120,32 @@ export function mountReservationSearch(root,{search,openWeek,actor,cats=[],regis
    }
    const errors={EXISTING_APPOINTMENTS:"同じ日・病院・猫の通院予定が既にあります。重複登録を避けるため新規保存は行いません。既存の通院予定をご確認ください。",HOSPITAL_MASTER_REQUIRED:"病院マスタを確認してください。",CAT_MASTER_REQUIRED:"猫マスタを確認してください。",REFRESH_REQUIRED:"保存結果を確認するため画面を更新してください。",OUTCOME_UNKNOWN:"保存結果が未確認です。最新の通院予定を確認してから再試行してください。",REGISTRATION_UNAVAILABLE:"通院予定の保存機能が利用できません。"};
    if(status.ok)panel.append(element("p","登録済み "+status.saved+" / "+status.total+" 件","muted"));if(registrationError||!status.ok)panel.append(element("p",errors[registrationError||status.code]||"通院予定を保存できませんでした。再試行できます。","error"));
-   const save=button(task?"にゃんまねに登録中…":saved?"にゃんまねに登録済み":"にゃんまねに通院予定を登録",register,"wide");save.disabled=saved||!!task||typeof registerAppointments!=="function";panel.append(save);
-   appendPostActions(panel,{d,actor,postDone,onDone:(key,value)=>{postDone[key]=value;saveFlow();draw()}});
+   const save=button(task?"にゃんまねに登録中…":saved?"にゃんまねに登録済み":"にゃんまねに通院予定を登録",register,"wide");save.disabled=saved||!!task||typeof registerAppointments!=="function";
+   // Selection is per reservation, never an implicit opt-in. Only external
+   // launches require another user gesture; completing one is not inferred.
+   const batch=element("fieldset");batch.append(element("legend","まとめて実行する処理"));
+   const options=[["local","にゃんまねに通院予定を登録",saved],["calendar","iPhoneカレンダーに登録",postDone.calendar],["line","LINE送信",postDone.line]];
+   const remaining=()=>options.filter(([k,l,done])=>!done&&batchSelected.has(k)).map(([k])=>k);
+   const batchButton=button("選択した処理を実行",()=>{
+    if(task||batchButton.disabled)return;
+    const k=remaining()[0];if(!k)return;
+    batchStarted=true;saveFlow();
+    if(k==="local"){register();return}
+    if(k==="calendar"){
+     batchButton.disabled=true;
+     void actions.openCalendar(()=>{batchSelected.delete(k);saveFlow()}).then(ok=>{if(root.isConnected)draw()});
+     return
+    }
+    batchSelected.delete(k);saveFlow();actions.openLine();if(root.isConnected)draw();
+   },"primary wide");
+   function refreshBatch(){const rest=remaining();batchButton.disabled=!!task||!rest.length;batchButton.textContent=task?"にゃんまねに登録中…":batchStarted&&rest.length?"次の処理："+options.find(x=>x[0]===rest[0])[1]:"選択した処理を実行"}
+   for(const [k,label,done] of options){
+    const row=element("label",null,"check"),input=document.createElement("input");input.type="checkbox";input.dataset.batchAction=k;input.checked=!done&&batchSelected.has(k);input.disabled=!!task||!!done;
+    input.addEventListener("change",()=>{if(input.checked)batchSelected.add(k);else batchSelected.delete(k);if(!remaining().length)batchStarted=false;saveFlow();refreshBatch()});
+    row.append(input,element("span",label+(done?"（済み）":"")));batch.append(row)
+   }
+   refreshBatch();batch.append(batchButton,element("p","外部画面は順番に開きます。登録・送信後に戻り、残りがあれば「次の処理」を押してください。","muted"));panel.append(batch,save);
+   const actions=appendPostActions(panel,{d,actor,postDone,onDone:(key,value)=>{postDone[key]=value;if(value)batchSelected.delete(key);saveFlow();draw()}});
    const next=button("予約処理を終了",resetFlow,"primary wide");next.disabled=!!task;panel.append(element("p","にゃんまね・iPhoneカレンダー・LINEへの登録はすべて任意です。終了しても病院側の予約は取り消されません。","muted"),next);return
   }
   const candidate=prepared?.selection||requestFor(flow,chosen?{hospital,date:chosen.date,time:chosen.times[0]}:null);

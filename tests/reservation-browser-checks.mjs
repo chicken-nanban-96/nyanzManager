@@ -113,9 +113,15 @@ try{
   await a.ready("!!document.querySelector('#reservation-test .reservation-calendar')");
   assert.equal(await a.evaluate("window.registered===true"),false);
   await a.evaluate("(async()=>{sessionStorage.setItem('nyanz-reservation-flow-v1-test',"+JSON.stringify(doneState)+");const m=await import('/app/reservation-search.mjs');const root=document.createElement('section');root.id='reservation-test';document.getElementById('view').replaceChildren(root);m.mountReservationSearch(root,{actor:'test',cats:[{id:'m',name:'みゃー'},{id:'k',name:'こし'}],registrationStatus:f=>({ok:true,total:1,saved:window.registered?1:0}),registerAppointments:async f=>{window.registerCalls=(window.registerCalls||0)+1;window.registered=true;return {ok:true,total:1,saved:1}}});return true})()");
-  await a.evaluate("[...document.querySelectorAll('#reservation-test .reservation-chosen button')].find(b=>b.textContent==='にゃんまねに通院予定を登録').click();true");
+  await a.evaluate("document.querySelector('#reservation-test [data-batch-action=local]').click();document.querySelector('#reservation-test [data-batch-action=line]').click();true");
+  await a.evaluate("[...document.querySelectorAll('#reservation-test .reservation-chosen button')].find(b=>b.textContent==='選択した処理を実行').click();true");
   await a.ready("document.querySelector('#reservation-test .reservation-chosen').textContent.includes('にゃんまねに登録済み')");
   assert.equal(await a.evaluate("window.registerCalls"),1);
+  assert.equal(await a.evaluate("document.querySelector('#reservation-test [data-batch-action=line]').checked"),true);
+  assert.equal(await a.evaluate("window.navs.length"),2);
+  await a.evaluate("[...document.querySelectorAll('#reservation-test .reservation-chosen button')].find(b=>b.textContent==='次の処理：LINE送信').click();true");
+  assert.equal(await a.evaluate("window.navs.length"),3);
+  assert.equal(await a.evaluate("window.navs[2].url.startsWith('https://line.me/')"),true);
   assert.equal(await a.evaluate("document.querySelectorAll('#reservation-test .reservation-chosen input:checked').length"),0);
   await a.evaluate("[...document.querySelectorAll('#reservation-test .reservation-chosen button')].find(b=>b.textContent==='予約処理を終了').click();true");
   await a.ready("!!document.querySelector('#reservation-test .reservation-calendar')");
