@@ -36,3 +36,12 @@ assert.ok(findSlotAnchor(withHandler(actualQuery.replace("2027-1-16","20270116")
 console.log("PASS: observed P50 anchor with onclick, exact date/time validation");
 
 assert.equal(r.diagnostic.circle,"verified");assert.equal(r.diagnostic.petPage,"not_reached");
+
+const optional=withHandler(actualQuery).replaceAll("</td>","").replaceAll("</th>","").replaceAll("</tr>","");
+assert.ok(findSlotAnchor(optional,p,c,s));
+const nested="<table><tr><td>"+withHandler(actualQuery)+"</td></tr></table>";
+assert.ok(findSlotAnchor(nested,p,c,s));
+const detail={};
+assert.ok(findSlotAnchor(withHandler(actualQuery.replace("17:00","17:00:00")),p,c,s,detail));
+assert.equal(detail.route,"candidate");
+assert.equal(findSlotAnchor(withHandler(actualQuery.replace("17:00","17:30")),p,c,s,{},true),null);

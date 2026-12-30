@@ -38,3 +38,12 @@ assert.ok(!JSON.stringify(fallback.diagnostic).includes("fixture-session"));
 assert.ok(!JSON.stringify(fallback.diagnostic).includes(c));
 const plainStage=stage.replaceAll("[","").replaceAll("]","");
 assert.equal(findPetNavigation(plainStage+a(1,"ミャー"),p,c,s,slot),petUrl(1));
+
+const p50=base+"?C="+c+"&P=50&AD=2027-1-16&AT=17000000&A=24&D=1&S="+s;
+const week50=week.replace(slot.replaceAll("&","&amp;"),p50.replaceAll("&","&amp;"));
+const transport50={get:async url=>url===base?'<input name="S" value="fixture-session">':url===p50?html:week50,post:async()=> "login"};
+const verified50=await prepareWeekHandoff(p,{credentials:{chartNo:c,password:"0000"},transport:transport50});
+assert.equal(verified50.level,"pet");assert.equal(verified50.diagnostic.shape.slotMatches,true);
+const mismatched50=await prepareWeekHandoff(p,{credentials:{chartNo:c,password:"0000"},transport:{...transport50,get:async url=>url===p50?html.replace("17:00","17:30"):transport50.get(url)}});
+assert.equal(mismatched50.level,"week");assert.equal(mismatched50.diagnostic.circle,"unrecognized");
+assert.ok(!JSON.stringify(mismatched50.diagnostic).includes("fixture-session"));

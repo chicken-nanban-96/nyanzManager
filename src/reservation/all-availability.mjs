@@ -170,13 +170,20 @@ export async function prepareWeekHandoff(input,{credentials,transport}){
   if(!next||!slots.some(x=>x.time===next))fail("NO_ADJACENT_SLOT");
   p={...p,time:next};
  }
- const slotUrl=findSlotAnchor(html,p,chartNo,session);
+ const circleDetail={};let slotUrl=findSlotAnchor(html,p,chartNo,session,circleDetail,!!p.pet);
  // Follow only the actual selected-circle link, and only for an explicitly
  // selected pet. Do not follow the pet link on the server: the browser
  // will navigate there once, on the owner's click.
- let petUrl=null,diagnostic={circle:slotUrl?"verified":"unrecognized",petPage:slotUrl&&p.pet?"not_checked":"not_reached"};
+ let petUrl=null,diagnostic={circle:slotUrl?"verified":"unrecognized",petPage:slotUrl&&p.pet?"not_checked":"not_reached",circleDetail};
  if(slotUrl&&p.pet){
-  try{const petPage=await transport.get(slotUrl);petUrl=findPetNavigation(petPage,p,chartNo,session,slotUrl);diagnostic={...diagnostic,petPage:petUrl?"verified":"unrecognized",shape:navigationShape(petPage)}}catch{diagnostic.petPage="request_failed"}
+  try{
+   const petPage=await transport.get(slotUrl),shape=navigationShape(petPage);
+   const exact=petPageMatches(petPage,p);
+   diagnostic={...diagnostic,petPage:"unrecognized",shape:{...shape,slotMatches:exact}};
+   if(exact){petUrl=findPetNavigation(petPage,p,chartNo,session,slotUrl);diagnostic.petPage=petUrl?"verified":"unrecognized"}
+   // P50 requires the actual pre-confirmation screen to prove date/time/menu/doctor.
+   if(circleDetail.observedP50&&!exact){slotUrl=null;diagnostic.circle="unrecognized"}
+  }catch{diagnostic.petPage="request_failed";if(circleDetail.observedP50){slotUrl=null;diagnostic.circle="unrecognized"}}
  }
  return {hospital:p.hospital,date:p.date,time:p.time,week:p.week,...(p.pet?{pet:p.pet}:{}),url:petUrl||slotUrl||url,level:petUrl?"pet":slotUrl?"slot":"week",diagnostic};
 }
@@ -185,58 +192,82 @@ export async function prepareWeekHandoff(input,{credentials,transport}){
 // We never invent action codes, run inline JavaScript, or submit a form.
 // Unknown layouts deliberately fall back to the confirmed weekly URL.
 function slotDateMatches(raw,wanted){
- const s=String(raw||"");let m=s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/)||s.match(/^(\d{4})(\d{2})(\d{2})$/);
+ const s=String(raw||"");let m=s.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[ T]00:00(?::00)?)?$/)||s.match(/^(\d{4})(\d{2})(\d{2})$/);
  return !!m&&m[1]+"-"+m[2].padStart(2,"0")+"-"+m[3].padStart(2,"0")===wanted;
 }
 function slotTimeMatches(raw,wanted){
- const s=String(raw||"");let m=s.match(/^(\d{1,2}):(\d{2})$/)||s.match(/^(\d{1,2})(\d{2})$/);
+ const s=String(raw||"");let m=s.match(/^(\d{1,2})[:-](\d{2})(?::00)?$/)||s.match(/^(\d{1,2})(\d{2})$/)||s.match(/^(\d{2})(\d{2})00$/);
  return !!m&&m[1].padStart(2,"0")+":"+m[2]===wanted;
 }
-export function findSlotAnchor(html,selection,chartNo,session){
+// Extract table rows with HTML's optional end tags and nested layout tables.
+function scheduleTables(html){
+ const tables=[],stack=[];let pos=0;
+ const re=/<\/?(?:table|tr|td|th)\b[^>]*>/gi;
+ function closeCell(t,i){if(t.cell){const body=html.slice(t.cell.start,i);t.row.push({attrs:t.cell.attrs,html:body,text:normalize(htmlToScheduleText(body)).trim()});t.cell=null}}
+ function closeRow(t,i){closeCell(t,i);if(t.row){t.rows.push(t.row);t.row=null}}
+ for(const m of html.matchAll(re)){
+  const tag=m[0].match(/^<(\/?)([a-z]+)/i),name=tag[2].toLowerCase(),closing=!!tag[1],i=m.index;
+  if(name==="table"){
+   if(!closing){if(stack.length)stack[stack.length-1].nested=true;stack.push({rows:[],row:null,cell:null,nested:false})}
+   else if(stack.length){const t=stack.pop();closeRow(t,i);if(!t.nested)tables.push(t.rows)}
+   continue;
+  }
+  const t=stack[stack.length-1];if(!t)continue;
+  if(name==="tr"){if(closing)closeRow(t,i);else{closeRow(t,i);t.row=[]}}
+  else if(closing)closeCell(t,i);
+  else if(t.row){closeCell(t,i);t.cell={start:i+m[0].length,attrs:attributes(m[0])}}
+ }
+ return tables;
+}
+export function findSlotAnchor(html,selection,chartNo,session,detail={},allowOpaque=false){
  if(typeof html!=="string"||html.length>2000000)return null;
  const p=planHandoff(selection),h=hospitals[p.hospital],base=h.url,week=weekDate(p.week);
  const dayOffset=Math.round((date(...p.date.split("-").map(Number))-week)/86400000);
  if(dayOffset<0||dayOffset>6)return null;
  const clean=html.replace(/<!--[\s\S]*?-->/g,"").replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,"");
- function rows(table){return [...table.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr\s*>/gi)].map(m=>[...m[1].matchAll(/<t[dh]\b([^>]*)>([\s\S]*?)<\/t[dh]\s*>/gi)].map(c=>({attrs:attributes(c[1]),html:c[2],text:normalize(htmlToScheduleText(c[2])).trim()})))}
- const targets=[];
- for(const t of clean.matchAll(/<table\b[^>]*>([\s\S]*?)<\/table\s*>/gi)){
-  if(/<table\b/i.test(t[1]))continue;
-  const rr=rows(t[1]);let header=-1;
-  for(let i=0;i<rr.length;i++){
-   const cells=rr[i];if(cells.length!==8||cells.some(c=>c.attrs.rowspan&&c.attrs.rowspan!=="1"||c.attrs.colspan&&c.attrs.colspan!=="1"))continue;
-   if(cells.slice(1).every((c,j)=>{const dt=plus(week,j),m=c.text.match(/^(\d{1,2})\/(\d{1,2})\s*\(\s*([日月火水木金土])\s*\)$/);return m&&+m[1]===dt.getUTCMonth()+1&&+m[2]===dt.getUTCDate()&&m[3]===weekdays[j]})){header=i;break}
-  }
-  if(header<0)continue;
+ const targets=[];Object.assign(detail,{headers:0,rows:0,circles:0,anchors:0,route:"none",fields:"none",dateMatches:false,timeMatches:false,observedP50:false});
+ const eight=cs=>cs.length===8&&!cs.some(c=>c.attrs.rowspan&&c.attrs.rowspan!=="1"||c.attrs.colspan&&c.attrs.colspan!=="1");
+ for(const rr of scheduleTables(clean)){
+  const header=rr.findIndex(cells=>eight(cells)&&cells.slice(1).every((c,j)=>{const dt=plus(week,j),m=c.text.replace(/\s+/g,"").match(/^(\d{1,2})\/(\d{1,2})\(([日月火水木金土])\)$/);return m&&+m[1]===dt.getUTCMonth()+1&&+m[2]===dt.getUTCDate()&&m[3]===weekdays[j]}));
+  if(header<0)continue;detail.headers++;
   for(const cells of rr.slice(header+1)){
-   if(cells.length!==8||cells.some(c=>c.attrs.rowspan&&c.attrs.rowspan!=="1"||c.attrs.colspan&&c.attrs.colspan!=="1"))continue;
-   const m=cells[0].text.match(/^(\d{1,2}):(\d{2})$/);
-   if(!m||String(+m[1]).padStart(2,"0")+":"+m[2]!==p.time)continue;
-   const cell=cells[dayOffset+1];if(!/^[○〇]$/.test(cell.text))continue;
-   const anchors=[...cell.html.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi)];
-   if(anchors.length!==1||!/^[○〇]$/.test(htmlToScheduleText(anchors[0][2]).trim()))continue;
-   const a=attributes(anchors[0][1]);if(a.target&&a.target!=="_self"||a.download!==undefined)continue;
-   const href=a.href||"",path=base.slice("https://www.wizoo.co.jp".length);
-   let query=null;
+   if(!eight(cells))continue;const m=cells[0].text.match(/^(\d{1,2}):(\d{2})$/);
+   if(!m||String(+m[1]).padStart(2,"0")+":"+m[2]!==p.time)continue;detail.rows++;
+   const cell=cells[dayOffset+1];if(!/^[○〇]$/.test(cell.text))continue;detail.circles++;
+   const anchors=[...cell.html.matchAll(/<a\b([^>]*)>([\s\S]*?)(?:<\/a\s*>|$)/gi)].filter(m=>/^[○〇]$/.test(htmlToScheduleText(m[2]).trim()));
+   detail.anchors+=anchors.length;if(anchors.length!==1)continue;
+   const a=attributes(anchors[0][1]);if(a.target&&a.target!=="_self"||a.download!==undefined){detail.route="target";continue}
+   const href=String(a.href||"").trim(),path=base.slice("https://www.wizoo.co.jp".length);let query=null;
    for(const start of [base+"?",path+"?","index.cgi?","./index.cgi?","?"])if(href.startsWith(start)){query=href.slice(start.length);break}
-   if(!query||query.length>1500||!/^[A-Za-z0-9_.~%=&+:\/\-]+$/.test(query))continue;
+   if(!query||query.length>1500||!/^[A-Za-z0-9_.~%=&+:\/\-]+$/.test(query)){detail.route="href";continue}
    const fields=Object.create(null);let valid=true;
-   try{for(const pair of query.split("&")){const k=pair.split("=")[0],v=pair.slice(k.length+1);if(!/^[A-Za-z][A-Za-z0-9_]{0,19}$/.test(k)||Object.hasOwn(fields,k)||!pair.includes("=")||/^PW$/i.test(k)){valid=false;break}fields[k]=decodeURIComponent(v.replace(/\+/g," "))}}catch{valid=false}
-   if(!valid||fields.C!==chartNo||fields.S!==session||!/^\d{1,3}$/.test(fields.P||"")||["11","40"].includes(fields.P))continue;
-   if(fields.A!==undefined&&fields.A!==h.menu||fields.D!==undefined&&fields.D!==h.doctor)continue;
-   // Actual ALL Gyotoku circle anchor: P=50 with AD/AT and an onclick.
-   // Use only its explicit GET href, never execute the handler. For this
-   // observed route require every field and the exact selected day/time.
+   try{for(const pair of query.split("&")){const k=pair.split("=")[0],v=pair.slice(k.length+1);if(!/^[A-Za-z][A-Za-z0-9_]{0,19}$/.test(k)||Object.hasOwn(fields,k)||!pair.includes("=")||/^(PW|password|pin)$/i.test(k)){valid=false;break}fields[k]=decodeURIComponent(v.replace(/\+/g," "))}}catch{valid=false}
+   if(!valid){detail.route="query";continue}
+   if(fields.C!==chartNo||fields.S!==session){detail.route="session";continue}
+   if(!/^\d{1,3}$/.test(fields.P||"")||["11","40"].includes(fields.P)){detail.route="action";continue}
+   if(fields.A!==undefined&&fields.A!==h.menu||fields.D!==undefined&&fields.D!==h.doctor){detail.route="menu_doctor";continue}
    if(a.onclick||fields.P==="50"){
-    if(fields.P!=="50"||Object.keys(fields).sort().join(",")!=="A,AD,AT,C,D,P,S"||fields.A!==h.menu||fields.D!==h.doctor)continue;
-    if(!slotDateMatches(fields.AD,p.date)||!slotTimeMatches(fields.AT,p.time))continue;
+    detail.observedP50=fields.P==="50";detail.fields=Object.keys(fields).sort().join(",")==="A,AD,AT,C,D,P,S"?"exact":"different";
+    if(!detail.observedP50||detail.fields!=="exact"||fields.A!==h.menu||fields.D!==h.doctor){detail.route="p50_fields";continue}
+    detail.dateMatches=slotDateMatches(fields.AD,p.date);detail.timeMatches=slotTimeMatches(fields.AT,p.time);
+    if(!detail.dateMatches||!detail.timeMatches){
+     detail.route="date_time";
+     // Real-site encodings may differ. Only the exact observed P50 route,
+     // with bounded numeric date/time fields and a selected pet, may be
+     // inspected server-side; the returned page must prove the slot.
+     if(!allowOpaque||!/^[0-9/:. T-]{1,24}$/.test(fields.AD||"")||!/^[0-9/:. T-]{1,24}$/.test(fields.AT||""))continue;
+     // Reject known-format mismatches rather than trying a different slot.
+     if(!detail.dateMatches&&(/^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}$|^\d{8}$/.test(fields.AD)))continue;
+     if(!detail.timeMatches&&(/^\d{1,2}[:-]\d{2}(?::00)?$|^\d{3,4}$|^\d{6}$/.test(fields.AT)))continue;
+    }
    }
-   targets.push(base+"?"+query);
+   detail.route="candidate";targets.push({url:base+"?"+query,p50:fields.P==="50"});
   }
  }
- return targets.length===1?targets[0]:null;
+ if(targets.length!==1){if(targets.length>1)detail.route="ambiguous";return null}
+ detail.observedP50=targets[0].p50;
+ return targets[0].url;
 }
-
 
 // Only the pre-confirmation pet-selection screen is eligible. Require all
 // identifying labels and the exact date/time/doctor/menu before extracting
@@ -252,17 +283,20 @@ function verifiedStepHref(href,h,chartNo,session,previousAction){
  if(fields.A!==undefined&&fields.A!==h.menu||fields.D!==undefined&&fields.D!==h.doctor)return null;
  return base+"?"+query;
 }
-export function findPetNavigation(html,selection,chartNo,session,slotUrl){
- if(typeof html!=="string"||html.length>2000000)return null;
- const p=planHandoff(selection),h=hospitals[p.hospital];if(!p.pet)return null;
+function petPageMatches(html,p){
+ if(typeof html!=="string"||html.length>2000000)return false;
  const clean=html.replace(/<!--[\s\S]*?-->/g,"").replace(/<(script|style|head)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,"");
  const text=htmlToScheduleText(clean).normalize("NFKC"),compact=text.replace(/\s+/g,"");
- if(!/ペットを選択してください/.test(compact)||/来院理由を選択してください|予約を確定する|予約完了|予約が完了/.test(compact))return null;
- if(!/(?:\[予約項目\]|予約項目[:：]?)レギュラーチェック/.test(compact)||!/(?:\[担当医\]|担当医[:：]?)荻野直孝/.test(compact))return null;
+ if(!/ペットを選択してください/.test(compact)||/来院理由を選択してください|予約を確定する|予約完了|予約が完了/.test(compact))return false;
+ if(!/(?:\[予約項目\]|予約項目[:：]?)レギュラーチェック/.test(compact)||!/(?:\[担当医\]|担当医[:：]?)荻野直孝/.test(compact))return false;
  const dt=text.match(/(?:\[予約日時\]|予約日時\s*[:：]?)\s*(\d{4})[/-](\d{1,2})[/-](\d{1,2})\s+(\d{1,2}):(\d{2})/);
- if(!dt)return null;
+ if(!dt)return false;
  const k=dt[1]+"-"+dt[2].padStart(2,"0")+"-"+dt[3].padStart(2,"0"),time=dt[4].padStart(2,"0")+":"+dt[5];
- if(k!==p.date||time!==p.time)return null;
+ return k===p.date&&time===p.time;
+}
+export function findPetNavigation(html,selection,chartNo,session,slotUrl){
+ const p=planHandoff(selection),h=hospitals[p.hospital];if(!p.pet||!petPageMatches(html,p))return null;
+ const clean=html.replace(/<!--[\s\S]*?-->/g,"").replace(/<(script|style|head)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,"");
  const prior=String(slotUrl).match(/[?&]P=(\d{1,3})(?:&|$)/)?.[1];if(!prior)return null;
  const isPet=s=>{const label=String(s||"").normalize("NFKC").replace(/\s+/g,"");return p.pet==="myaa"?["ミャー","みゃー"].includes(label):label==="こし"};
  const matches=[];

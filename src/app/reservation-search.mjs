@@ -133,7 +133,8 @@ export function mountReservationSearch(root,{search,openWeek,actor,cats=[],regis
   if(lastDiagnostic&&lastDiagnostic.petPage!=="verified"){
    const diag=lastDiagnostic,shape=diag.shape;
    const lines=["○："+(diag.circle==="verified"?"認識成功":"未認識"),"猫選択："+({verified:"認識成功",unrecognized:"未認識",request_failed:"画面取得失敗",not_reached:"未到達",not_checked:"未確認"}[diag.petPage]||"未確認")];
-   if(shape){lines.push("ペット画面："+(shape.petPage?"あり":"なし")+"／来院理由："+(shape.reasonPage?"あり":"なし"),"予約項目・担当医・日時："+[shape.menuLabel,shape.doctorLabel,shape.dateLabel].map(v=>v?"○":"×").join(" "), "レギュラーチェック・荻野先生："+[shape.menuMatches,shape.doctorMatches].map(v=>v?"○":"×").join(" "));
+   if(diag.circleDetail){const x=diag.circleDetail;lines.push("予約表／時刻行／○／リンク："+[x.headers,x.rows,x.circles,x.anchors].join(" / "), "リンク判定："+x.route+"／項目："+x.fields,"日付・時刻一致："+[x.dateMatches,x.timeMatches].map(v=>v?"○":"×").join(" "));}
+   if(shape){lines.push("ペット画面："+(shape.petPage?"あり":"なし")+"／来院理由："+(shape.reasonPage?"あり":"なし"),"予約項目・担当医・日時："+[shape.menuLabel,shape.doctorLabel,shape.dateLabel].map(v=>v?"○":"×").join(" "), "レギュラーチェック・荻野先生："+[shape.menuMatches,shape.doctorMatches].map(v=>v?"○":"×").join(" "),"希望日時の照合："+(shape.slotMatches?"○":"×"));
     for(const x of (Array.isArray(shape.controls)?shape.controls:[]).slice(0,6))lines.push((x.pet==="myaa"?"みゃー":"こし")+"："+x.tag+" href="+!!x.href+" onclick="+!!x.onclick+" P="+(x.action||"-")+" "+(x.keys||[]).join(",")+" "+x.handler+" "+(x.type||""));
    }
    const info=element("pre",lines.join("\n"));info.style.whiteSpace="pre-wrap";info.style.overflowWrap="anywhere";panel.append(element("strong","予約画面の診断結果"),info);
