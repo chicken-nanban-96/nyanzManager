@@ -32,7 +32,9 @@ const snapshot=model.snapshot();assert.ok(source.initialize(snapshot,id=>origina
 const files=new Map();let binaryWrites=0,receiptReads=0;
 const archive={readText:k=>{if(/-integrity-local-/.test(k))receiptReads++;return files.has(k)?files.get(k):null},putText(k,v){assert.ok(!files.has(k));files.set(k,v)},readBinary:k=>files.has(k)?new Uint8Array(files.get(k)):null,putBinary(k,v){assert.ok(!files.has(k));binaryWrites++;files.set(k,new Uint8Array(v))}};
 const service=()=>createLogicalArchive({archive,sourceId:"source",archiveId:"archive",hash,hashBytes:hash,byteSize,now,onError:e=>{console.error(e.stack)}});
-let a=service(),z=a.captureStep({run:"first",sourceJournal:source,sourcePort:drive.port,maxFiles:1});assert.ok(z.ok,z.code);assert.equal(z.data.complete,false);assert.equal(a.exportJson("first").code,"NOT_READY");
+let a=service(),z=a.captureStep({run:"first",sourceJournal:source,sourcePort:drive.port,maxFiles:0});
+assert.ok(z.ok,z.code);assert.equal(z.data.complete,false);assert.equal(z.data.progress,0);assert.equal(binaryWrites,0);assert.equal(JSON.parse(files.get("nyanz-first-manifest.json")).sourceGeneration,initial.generation);
+z=a.captureStep({run:"first",sourceJournal:source,sourcePort:drive.port,maxFiles:1});assert.ok(z.ok,z.code);assert.equal(z.data.complete,false);assert.equal(a.exportJson("first").code,"NOT_READY");
 a=service();z=a.captureStep({run:"first",sourceJournal:source,sourcePort:drive.port,maxFiles:1});assert.ok(z.ok,z.code);assert.equal(z.data.complete,true);assert.equal(binaryWrites,2);
 assert.deepEqual(a.exportJson("first").data.snapshot,initial.snapshot);assert.equal(a.verifyReady("first").code,"BACKUP_NOT_VERIFIED");assert.equal(a.verifyStep("first",1,1).data.complete,false);assert.equal(a.verifyReady("first").code,"BACKUP_NOT_VERIFIED");const csv=a.exportCsv("first");assert.ok(csv.ok&&csv.data.records>0&&csv.data.csv.includes("record_json"));
 assert.ok([...files.keys()].some(k=>k==="nyanz-first-domain.json"));assert.ok(![...files.values()].some(v=>typeof v==="string"&&v.includes("TOKEN_SECRET")));

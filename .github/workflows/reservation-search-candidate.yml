@@ -27,6 +27,7 @@ jobs:
       - run: node tests/reservation-browser-checks.mjs
       - run: bash -n scripts/install-backup-status-owner.sh
       - run: bash -n scripts/install-backup-now-owner.sh
+      - run: node tests/backup-now-gas-checks.mjs
       - run: node tests/logical-backup-control-checks.mjs
       - run: node tests/firestore-logical-archive-checks.mjs
       - run: node tests/native-firestore-command-checks.mjs

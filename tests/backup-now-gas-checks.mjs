@@ -1,0 +1,21 @@
+import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
+import {runInNewContext} from "node:vm";
+const script=readFileSync(new URL("../scripts/install-backup-now-owner.sh",import.meta.url),"utf8");
+const patches=JSON.parse(script.match(/cat > \.\.\/patch\.json <<'NYANZ_PATCH'\n([\s\S]*?)\nNYANZ_PATCH/)[1]);
+const patch=patches.find(x=>x.to.includes("const step=nfBackupTick_(d,{manual:true})"));
+assert.ok(patch);
+let gas=readFileSync(new URL("../gas/gcs-live-candidate/Code.gs",import.meta.url),"utf8");
+for(const {from,to} of patches){assert.equal(gas.split(from).length,2,from.slice(0,80));gas=gas.replace(from,to)}
+const code=gas.slice(gas.indexOf("function p03gRequest_(d,e)"),gas.indexOf("function p03gLiveDeps_()"));
+let authorized=false,locked=false,called=0,native=true,lastCode="OK",readStatus=0;
+const d={properties:{get:k=>({P03L_ENABLE:"LIVE_PRIVATE",P03L_INIT:"COMPLETE"})[k]},byteSize:s=>s.length,nowMs:()=>1000,lock:{}};
+const context={p03gHttpEnabled_:()=>true,p03gServer_:()=>({handle:body=>{locked=true;const req=JSON.parse(body);const z={apiVersion:1,requestId:"test",ok:authorized,code:authorized?"OK":"FORBIDDEN",data:{requestedAt:1000}};locked=false;return JSON.stringify(z)}}),nfRoute_:()=>native,nfBackupTick_:(_d,opts)=>{assert.equal(locked,false);assert.equal(opts.manual,true);called++;return {ok:lastCode==="OK",code:lastCode,data:{complete:false}}},nfLock_:(_lock,fn)=>fn(),nfState_:()=>({}),nfBackup_:()=>({control:action=>{assert.equal(action,"status");readStatus++;return {ok:true,data:{active:{phase:"capture"},manualImmediate:true}}}})};
+const run=runInNewContext(code+";p03gRequest_",context);
+const request=action=>JSON.parse(run(d,{postData:{type:"text/plain",contents:JSON.stringify({action})}}));
+assert.equal(request("backup.request").code,"FORBIDDEN");assert.equal(called,0);
+authorized=true;assert.equal(request("backup.status").ok,true);assert.equal(called,0);
+let result=request("backup.request");assert.equal(called,1);assert.equal(readStatus,1);assert.equal(result.data.manualStart.code,"OK");assert.equal(result.data.active.phase,"capture");
+lastCode="BUSY";result=request("backup.request");assert.equal(result.ok,true);assert.equal(result.data.manualStart.code,"BUSY");
+native=false;assert.equal(request("backup.request").data.manualStart,undefined);assert.equal(called,2);
+console.log("PASS: authenticated manual backup immediately invokes worker outside request lock; unauthorized/status requests do not start it");
