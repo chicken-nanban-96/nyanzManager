@@ -11,7 +11,7 @@ function reservationRequest_(d,e,body){
  if(p.get("NYANZ_RESERVATION_ENABLE")!=="YES")return reply("RESERVATION_DISABLED",id);
  let auth;try{auth=JSON.parse(p03gServer_(d,{http:true}).handle(JSON.stringify({apiVersion:1,requestId:id,action:"session.me",auth:r.auth,payload:{}})))}catch{return reply("UNAUTHENTICATED",id)}
  if(auth?.ok!==true)return reply("UNAUTHENTICATED",id);
- let plan;try{if(!r.payload||!(handoff?["date,hospital,time","date,hospital,pet,time"]:["days,hospital,month,ng,ok,year"]).includes(Object.keys(r.payload).sort().join(",")))throw Error("INVALID_CRITERIA");plan=handoff?nyanzReservation_.planHandoff(r.payload):nyanzReservation_.planSearch(r.payload)}catch{return reply("INVALID_CRITERIA",id)}
+ let plan;try{if(!r.payload||!(handoff?["date,hospital,time","date,hospital,pet,time","adjacent,date,hospital,pet,time"]:["days,hospital,month,ng,ok,year"]).includes(Object.keys(r.payload).sort().join(",")))throw Error("INVALID_CRITERIA");plan=handoff?nyanzReservation_.planHandoff(r.payload):nyanzReservation_.planSearch(r.payload)}catch{return reply("INVALID_CRITERIA",id)}
  if(!handoff&&!plan.weeks.length)return reply("OK",id,{hospital:plan.hospital,year:plan.year,month:plan.month,requestedWeeks:0,checkedWeeks:[],failedWeeks:[],slots:[],complete:true});
  const chartNo=p.get("NYANZ_RESERVATION_CHART_"+plan.hospital.toUpperCase()),password=p.get("NYANZ_RESERVATION_PIN_"+plan.hospital.toUpperCase());
  if(!/^\d{6}$/.test(chartNo||"")||!/^\d{4}$/.test(password||""))return reply("CREDENTIALS_NOT_CONFIGURED",id);
@@ -37,6 +37,6 @@ function reservationRequest_(d,e,body){
   const options={credentials:{chartNo,password},transport:{get:url=>request(url,"get"),post:(url,body)=>request(url,"post",body)}};
   const data=handoff?nyanzReservation_.prepareWeekHandoff(r.payload,options):nyanzReservation_.searchAvailability(plan,options);
   return reply("OK",id,data);
- }catch(e){return reply(["LOGIN_FAILED","CREDENTIALS_NOT_CONFIGURED","INVALID_CRITERIA","WEEK_CHECK_FAILED","SLOT_NO_LONGER_AVAILABLE"].includes(e?.message)?e.message:"RESERVATION_FAILED",id)}
+ }catch(e){return reply(["LOGIN_FAILED","CREDENTIALS_NOT_CONFIGURED","INVALID_CRITERIA","WEEK_CHECK_FAILED","SLOT_NO_LONGER_AVAILABLE","NO_ADJACENT_SLOT"].includes(e?.message)?e.message:"RESERVATION_FAILED",id)}
  finally{if(lock.tryLock(1000)){try{if(cache.get(key)===lease)cache.remove(key)}finally{lock.releaseLock()}}}
 }

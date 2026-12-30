@@ -18,6 +18,7 @@ jobs:
       - run: node tests/reservation-search-checks.mjs
       - run: node tests/reservation-slot-anchor-checks.mjs
       - run: node tests/reservation-pet-checks.mjs
+      - run: node tests/reservation-adjacent-checks.mjs
       - run: node tests/reservation-adapter-checks.mjs
       - run: node tests/reservation-browser-checks.mjs
       - run: node --check src/app/reservation-search.mjs

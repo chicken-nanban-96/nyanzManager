@@ -1,0 +1,13 @@
+import assert from "node:assert/strict";
+import {prepareWeekHandoff,planHandoff} from "../src/reservation/all-availability.mjs";
+const p={hospital:"gyotoku",date:"2027-01-16",time:"17:00",pet:"koshi",adjacent:true};
+const head="<tr><th>時間</th>"+["1/10(日)","1/11(月)","1/12(火)","1/13(水)","1/14(木)","1/15(金)","1/16(土)"].map(x=>"<th>"+x+"</th>").join("")+"</tr>";
+const week=(a,b)=>"<table>"+head+["17:00","17:30"].map((t,i)=>"<tr><td>"+t+"</td>"+"<td>×</td>".repeat(6)+"<td>"+[a,b][i]+"</td></tr>").join("")+"</table>";
+let calls=0;
+const run=async(a,b,payload=p)=>prepareWeekHandoff(payload,{credentials:{chartNo:"000000",password:"0000"},transport:{get:async u=>{calls++;return u.includes("?")?week(a,b):'<input name="S" value="fixture-session">'},post:async()=>{calls++;return "login"}}});
+assert.equal((await run("○","○")).time,"17:00");assert.equal(calls,3);
+calls=0;assert.equal((await run("×","○")).time,"17:30");assert.equal(calls,3);
+await assert.rejects(run("×","×"),/NO_ADJACENT_SLOT/);
+await assert.rejects(run("×","○",{...p,adjacent:undefined}),/SLOT_NO_LONGER_AVAILABLE/);
+assert.throws(()=>planHandoff({...p,pet:"myaa"}),/INVALID_CRITERIA/);
+console.log("PASS: fresh same-time priority, next half-hour fallback, no further slot, one login and one week fetch");

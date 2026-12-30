@@ -124,24 +124,31 @@ async function loginSession(h,{chartNo,password},transport){
  }catch{fail("LOGIN_FAILED")}
 }
 export function planHandoff(input){
- const {hospital,date:key,time,pet}=input||{};
+ const {hospital,date:key,time,pet,adjacent}=input||{};
+ if(adjacent!==undefined&&(adjacent!==true||pet!=="koshi"))fail("INVALID_CRITERIA");
  if(pet!==undefined&&!["myaa","koshi"].includes(pet))fail("INVALID_CRITERIA");
  if(!Object.hasOwn(hospitals,hospital)||typeof key!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(key)||typeof time!=="string"||!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time))fail("INVALID_CRITERIA");
  const [y,m,d]=key.split("-").map(Number),dt=date(y,m,d);
  if(y<2000||y>2100||iso(dt)!==key)fail("INVALID_CRITERIA");
- return {hospital,date:key,time,week:iso(plus(dt,-dt.getUTCDay())),...(pet===undefined?{}:{pet})};
+ return {hospital,date:key,time,week:iso(plus(dt,-dt.getUTCDay())),...(pet===undefined?{}:{pet}),...(adjacent?{adjacent:true}:{})};
 }
 // Fresh session only for a user-selected, still-available slot.
 // URL is returned only through the authenticated response, never stored
 // or logged by the app. The hospital may reject it in another browser.
 export async function prepareWeekHandoff(input,{credentials,transport}){
- const p=planHandoff(input),h=hospitals[p.hospital],chartNo=credentials?.chartNo,password=credentials?.password;
+ let p=planHandoff(input);const h=hospitals[p.hospital],chartNo=credentials?.chartNo,password=credentials?.password;
  if(typeof chartNo!=="string"||!/^\d{6}$/.test(chartNo)||typeof password!=="string"||!/^\d{4}$/.test(password))fail("CREDENTIALS_NOT_CONFIGURED");
  const session=await loginSession(h,{chartNo,password},transport);
  const url=weeklyUrl(p.hospital,p.week,chartNo,session);
  let slots,html;
  try{html=await transport.get(url);slots=parseWeekText(htmlToScheduleText(html),p.week,[p.date])}catch{fail("WEEK_CHECK_FAILED")}
- if(!slots.some(x=>x.time===p.time))fail("SLOT_NO_LONGER_AVAILABLE");
+ if(!slots.some(x=>x.time===p.time)){
+  if(!p.adjacent)fail("SLOT_NO_LONGER_AVAILABLE");
+  const [hr,min]=p.time.split(":").map(Number),n=hr*60+min+30;
+  const next=n<1440?String(Math.floor(n/60)).padStart(2,"0")+":"+String(n%60).padStart(2,"0"):null;
+  if(!next||!slots.some(x=>x.time===next))fail("NO_ADJACENT_SLOT");
+  p={...p,time:next};
+ }
  const slotUrl=findSlotAnchor(html,p,chartNo,session);
  // Follow only the actual selected-circle link, and only for an explicitly
  // selected pet. Do not follow the pet link on the server: the browser
