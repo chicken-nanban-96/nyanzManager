@@ -74,7 +74,7 @@ const allHomeShortcuts=[...defaultHomeShortcuts(),"concerns","calendar","hospita
 const defaultHomeSections=()=>["cats","appointments","concerns","booking","shortcuts","membership","recent"].map((key,rank)=>({key,rank,visible:rank<5}));
 const resumeRoutes=["home","menu","calendar","visits","examinations","notes","appointments","membership","medicine","hospitals","concerns","cats","plans","events","favorites","notifications","search","booking","allBooking"];
 function localRouteKey(){return "nyanz-last-screen-v1:"+String(window.location?.pathname||"")+":"+data.actor}
-function resumeRoute(){try{if(settings().startMode==="resume"){const r=window.localStorage?.getItem(localRouteKey());if(resumeRoutes.includes(r))return r}}catch{}return "home"}
+function resumeRoute(){try{if(connected){const f=JSON.parse(sessionStorage.getItem("nyanz-reservation-flow-v1-"+data.actor)||"null")?.flow;if(["pending","second","cancel","done"].includes(f?.phase))return "allBooking"}if(settings().startMode==="resume"){const r=window.localStorage?.getItem(localRouteKey());if(resumeRoutes.includes(r))return r}}catch{}return "home"}
 function rememberRoute(){try{if(settings().startMode==="resume"&&resumeRoutes.includes(state.route)&&!state.id)window.localStorage?.setItem(localRouteKey(),state.route)}catch{}}
 const collapsedMenu=new Set();
 function menuSection(key,title,body){return '<details class="section menu-category" data-menu-category="'+E(key)+'"'+(collapsedMenu.has(key)?"":" open")+'><summary>'+E(title)+'</summary><div class="menu-category-body">'+body+'</div></details>'}

@@ -45,6 +45,7 @@ export function mountReservationSearch(root,{search,openWeek,actor}){
  function draw(){
   if(!root.isConnected)return;
   const title=element("h2","予約空き枠検索"),doctor=element("p","荻野先生・レギュラーチェック","muted");
+  if(flow.phase!=="select"){root.replaceChildren(title,doctor);drawWorkflow(root);return}
   const hospitalChoices=controls("病院",Object.entries(labelHospital),v=>v===hospital,v=>change(()=>{hospital=v;persist()}));
   const nav=element("div",null,"reservation-month"),back=button("‹",()=>moveMonth(-1)),forward=button("›",()=>moveMonth(1));back.disabled=forward.disabled=locked();back.setAttribute("aria-label","前月");forward.setAttribute("aria-label","翌月");nav.append(back,element("strong",year+"年"+month+"月"),forward);
   const weekdayChoices=controls("希望曜日",weekdayNames.map((n,i)=>[i,n]),v=>days.has(v),v=>change(()=>{days.has(v)?days.delete(v):days.add(v);persist()}));
@@ -62,7 +63,6 @@ export function mountReservationSearch(root,{search,openWeek,actor}){
   const target=element("fieldset",null,"reservation-pets reservation-target");target.append(element("legend","予約する猫"));for(const [id,name] of Object.entries(modes)){const l=element("label",null,"reservation-pet-radio"),input=document.createElement("input");input.type="radio";input.name="reservation-mode";input.value=id;input.checked=flow.mode===id;input.disabled=locked();input.addEventListener("change",()=>{if(locked()||!input.checked)return;flow=makeFlow(id,crypto.randomUUID());clearPrepared();saveFlow();if(chosen)void prepare();else draw()});l.append(input,element("span",name));target.append(l)}
   root.replaceChildren(title,doctor,target,hospitalChoices,nav,element("strong","希望曜日"),weekdayChoices,element("strong","個別の日付指定"),exceptionChoices,cal,element("p","検索対象日："+n+"日（緑：希望曜日、青：追加OK、赤：NG）","muted"),run);
   if(busy){root.append(element("p","病院の予約表を確認しています。","muted"));return}
-  if(flow.phase!=="select"){drawWorkflow(root);return}
   if(!result){if(chosen)drawWorkflow(root);return}
   const out=element("div");out.setAttribute("role","status");
   if(!result.ok){const msg={RESERVATION_DISABLED:"予約検索はまだ利用できません。",CREDENTIALS_NOT_CONFIGURED:"病院のログイン設定が必要です。",LOGIN_FAILED:"病院へのログインを確認できませんでした。",RESERVATION_BUSY:"予約検索が実行中です。",RATE_LIMIT:"短時間の連続検索はできません。",OUTCOME_UNKNOWN:"通信結果を確認できませんでした。",UNAUTHENTICATED:"にゃんまねに再ログインしてください。"}[result.code]||"空き枠を取得できませんでした。";out.append(element("p",msg,"error"));root.append(out);return}
@@ -89,7 +89,7 @@ export function mountReservationSearch(root,{search,openWeek,actor}){
    return
   }
   if(flow.phase==="cancel"){
-   panel.append(element("strong","同じ時刻・次の30分枠にこしの空きがありません"),element("p","みゃーの予約を病院サイトで取り消してから、最初から探し直してください。取消は自動では行いません。","error"),official);
+   panel.append(element("strong","こしの予約を続けられない場合"),element("p","みゃーの予約を病院サイトで取り消してから、最初から探し直してください。取消は自動では行いません。みゃーだけで完了することもできます。","error"),official);
    panel.append(button("みゃーの取消を確認した・探し直す",resetFlow,"primary wide"),button("みゃーのみの予約として完了",()=>{flow=finishSingle(flow);saveFlow();draw()}));
    return
   }
@@ -109,6 +109,7 @@ export function mountReservationSearch(root,{search,openWeek,actor}){
   const candidate=prepared?.selection||requestFor(flow,chosen?{hospital,date:chosen.date,time:chosen.times[0]}:null);
   if(!candidate)return;
   panel.append(element("strong",flow.phase==="second"?"こしの予約":"選択した空き枠"),element("p",describe(candidate)));
+  if(flow.phase==="second"&&!opening)panel.append(button("みゃーの予約を取り消して探し直す",()=>{if(confirm("病院サイトでみゃーの予約を取り消す手順へ移ります。よろしいですか？")){flow=cancellationNeeded(flow);clearPrepared();saveFlow();draw()}}));
   if(flow.phase==="second")panel.append(element("p",flow.forceNext?"次の30分枠を確認します。":"みゃーの予約確定後の空きを確認し、同じ時刻を優先します。","muted"));
   const status=element("p",opening?"予約表を確認しています…":prepared?(prepared.level==="pet"?"来院理由画面への準備完了":prepared.level==="slot"?"日時の準備完了（猫は公式サイトで選択）":"準備完了（週間予約表）"):prepareError,"muted");status.setAttribute("role","status");
   const direct=button(opening?"予約画面を準備中…":prepared?(prepared.level==="pet"?"来院理由の選択画面を開く":prepared.level==="slot"?"選んだ日時で予約画面を開く":"希望週を開く"):"予約画面を準備する",()=>{
