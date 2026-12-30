@@ -70,9 +70,9 @@ def main():
     if clinic not in ("1","2"):raise ValueError("CLINIC")
     base="https://www.wizoo.co.jp/"+("yoyaku/" if clinic=="1" else "yoyaku_shinkamagaya/")+"index.cgi"
     today=dt.datetime.now(dt.timezone(dt.timedelta(hours=9))).date()
-    d=dt.date.fromisoformat(input("希望日 YYYY-MM-DD [翌月の最初の土曜]: ").strip() or str((today.replace(day=28)+dt.timedelta(days=4)).replace(day=1)+dt.timedelta(days=(5-(today.replace(day=28)+dt.timedelta(days=4)).replace(day=1).weekday())%7)))
-    time=input("希望時刻 HH:MM [空欄ならその日の空き枠]: ").strip()
-    if time and not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d",time):raise ValueError("TIME")
+    # Automatically inspect upcoming weeks; no date or time entry required.
+    first_day=today+dt.timedelta(days=1)
+    time=""
     c=getpass.getpass("カルテ番号（非表示）: ");pw=getpass.getpass("電話番号下4桁（非表示）: ")
     if not re.fullmatch(r"\d{6}",c) or not re.fullmatch(r"\d{4}",pw):raise ValueError("CREDENTIAL_FORMAT")
     class NoRedirect(rq.HTTPRedirectHandler):
@@ -99,32 +99,40 @@ def main():
     if len(sessions)!=1:raise ValueError("SESSION")
     session=sessions.pop()
     request(base,up.urlencode({"C":c,"PW":pw,"P":"11","S":session}).encode())
-    week=d-dt.timedelta(days=(d.weekday()+1)%7)
-    url=base+"?"+up.urlencode({"C":c,"P":"40","VD":f"{week.year}-{week.month}-{week.day}","A":"24","D":"1","S":session})
-    root=DOM(request(url)).root
-    offset=(d-week).days
-    expected=[f"{(week+dt.timedelta(days=i)).month}/{(week+dt.timedelta(days=i)).day}({ch})" for i,ch in enumerate("日月火水木金土")]
-    reports=[]; targets=[]
-    for table in root.walk({"table"}):
-        rows=[]
-        for tr in table.walk({"tr"}):
-            if tr.ancestor("table") is not table:continue
-            cells=[x for x in tr.walk({"td","th"}) if x.ancestor("tr") is tr]
-            rows.append(cells)
-        header=next((i for i,cs in enumerate(rows) if len(cs)==8 and all(norm(x.text())==v for x,v in zip(cs[1:],expected))),None)
-        if header is None:continue
-        reports.append({"rows":len(rows),"headerCells":len(rows[header]),"nested":table.ancestor("table") is not None})
-        for cells in rows[header+1:]:
-            if len(cells)!=8:continue
-            m=re.fullmatch(r"(\d{1,2}):(\d{2})",norm(cells[0].text()))
-            if not m:continue
-            t=f"{int(m[1]):02d}:{m[2]}"
-            if time and t!=time:continue
-            cell=cells[offset+1]
-            if norm(cell.text()) not in ("○","〇"):continue
-            targets.append((t,cell))
+    first_week=first_day-dt.timedelta(days=(first_day.weekday()+1)%7)
+    reports=[];targets=[];root=None;d=first_day;checked=[]
+    for w in range(5):
+        week=first_week+dt.timedelta(days=7*w)
+        url=base+"?"+up.urlencode({"C":c,"P":"40","VD":f"{week.year}-{week.month}-{week.day}","A":"24","D":"1","S":session})
+        root=DOM(request(url)).root
+        expected=[f"{(week+dt.timedelta(days=i)).month}/{(week+dt.timedelta(days=i)).day}({ch})" for i,ch in enumerate("日月火水木金土")]
+        checked.append(str(week))
+        candidates=[]
+        for table in root.walk({"table"}):
+            rows=[]
+            for tr in table.walk({"tr"}):
+                if tr.ancestor("table") is not table:continue
+                rows.append([z for z in tr.walk({"td","th"}) if z.ancestor("tr") is tr])
+            header=next((i for i,cs in enumerate(rows) if len(cs)==8 and all(norm(z.text())==v for z,v in zip(cs[1:],expected))),None)
+            if header is None:continue
+            reports.append({"week":str(week),"rows":len(rows),"headerCells":len(rows[header]),"nested":table.ancestor("table") is not None})
+            for cells in rows[header+1:]:
+                if len(cells)!=8:continue
+                m=re.fullmatch(r"(\d{1,2}):(\d{2})",norm(cells[0].text()))
+                if not m:continue
+                t=f"{int(m[1]):02d}:{m[2]}"
+                for i,cell in enumerate(cells[1:]):
+                    day=week+dt.timedelta(days=i)
+                    if day<first_day:continue
+                    marks=[norm(cell.text())]+[norm(z.a.get("value","") or z.a.get("alt","") or "") for z in cell.walk({"input","img","button"})]
+                    if not any(v in ("○","〇") for v in marks):continue
+                    candidates.append((day,t,cell))
+        if candidates:
+            d,t,cell=sorted(candidates,key=lambda z:(z[0],z[1]))[0]
+            targets=[(t,cell)]
+            break
     print("DIAG_BEGIN")
-    print(json.dumps({"clinic":clinic,"date":str(d),"requestedTime":time or None,"matchedTables":reports,"availableTargets":len(targets)},ensure_ascii=False))
+    print(json.dumps({"clinic":clinic,"date":str(d),"requestedTime":time or None,"checkedWeeks":checked,"matchedTables":reports,"availableTargets":len(targets)},ensure_ascii=False))
     for t,cell in targets[:2]:
         controls=[x for x in cell.walk({"a","button","input","img","span","div"}) if x.tag in ("a","button","input","img") or x.a.get("onclick")]
         print(json.dumps({"time":t,"cell":shape(cell,base),"controls":[shape(x,base) for x in controls[:10]]},ensure_ascii=False))
