@@ -133,8 +133,11 @@ try{
   await a.ready("document.querySelector('#manual-post-test').textContent.includes('17:00（早い方')");
   assert.equal(await a.evaluate("document.querySelector('#manual-post-test a[href^=\"https://line.me/\"]').textContent"),"LINE送信（文面付き）");
   assert.equal(await a.evaluate("document.querySelector('#manual-post-test').textContent.includes('iPhoneカレンダーに登録')"),true);
-  assert.equal(await a.evaluate("document.querySelectorAll('#manual-post-test .reservation-link-actions>*').length"),3);
-  assert.equal(await a.evaluate("document.querySelector('#manual-post-test .reservation-link-actions button:nth-child(2)').textContent"),"手動送信用コピー");
+  assert.equal(await a.evaluate("document.querySelectorAll('#manual-post-test .reservation-link-actions>*').length"),2);
+  assert.equal(await a.evaluate("document.querySelectorAll('#manual-post-test .reservation-link-actions button').length"),1);
+  assert.equal(await a.evaluate("document.querySelector('#manual-post-test .reservation-message-box pre').textContent===new URL(document.querySelector('#manual-post-test a[href^=\\\"https://line.me/\\\"]').href).searchParams.get('text')"),true);
+  assert.equal(await a.evaluate("document.querySelector('#manual-post-test .reservation-message-copy button').textContent"),"文面コピー");
+  assert.equal(await a.evaluate("document.querySelector('#manual-post-test .reservation-message-copy button').getBoundingClientRect().height"),0);
   assert.equal(await a.evaluate("document.querySelector('#manual-post-test').textContent.includes('追加メッセージ欄は空欄のまま送信')"),true);
   assert.equal(await a.evaluate("document.querySelectorAll('#manual-post-test textarea').length"),0);
   assert.equal(await a.evaluate("document.querySelector('#manual-post-test pre').textContent.includes('手術前の検査')"),true);
@@ -144,7 +147,9 @@ try{
   // Copy is independent of LINE. Verify two rapid native click events permit
   // exactly one default navigation without opening a real external app.
   await a.evaluate("(()=>{window.copiedText=null;Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async t=>{window.copiedText=t}}});window.lineActivations=[];document.addEventListener('click',e=>{const link=e.target.closest('a[href^=\\\"https://line.me/\\\"]');if(link){window.lineActivations.push({blocked:e.defaultPrevented,url:link.href,target:link.target});e.preventDefault()}});return true})()");
-  await a.evaluate("document.querySelector('#manual-post-test .reservation-link-actions button:nth-child(2)').click();true");
+  await a.click("#manual-post-test details summary");
+  await a.ready("document.querySelector('#manual-post-test .reservation-message-copy button').getBoundingClientRect().height>0");
+  await a.click("#manual-post-test .reservation-message-copy button");
   await a.ready("typeof window.copiedText==='string'");
   assert.equal(await a.evaluate("window.lineActivations.length"),0);
   assert.equal(await a.evaluate("window.copiedText===document.querySelector('#manual-post-test pre').textContent"),true);

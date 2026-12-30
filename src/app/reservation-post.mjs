@@ -92,11 +92,11 @@ export function manualCompletionData(rows){
  return withRemarks({version:1,id:"manual-"+rs.map(r=>r.id+"-"+(r.revision??0)).sort().join("-"),hospital,hospitalKey:hospitalBookingKey(hospital),reservationUrl,title,start:first.date+"T"+first.time+":00+09:00",durationMinutes:0,appointments},[...new Set(rs.map(r=>String(r.memo??"")).filter(x=>x.trim()))].join("\n\n"));
 }
 export function appendPostActions(panel,{d,compact=false}){
- const preview=element("pre",d.message);preview.style.whiteSpace="pre-wrap";preview.style.overflowWrap="anywhere";
+ const preview=element("pre",d.message,"reservation-line-message");preview.setAttribute("aria-label","LINEで送信する文面");
  const timing=element("p","iPhoneカレンダー： "+d.start.slice(0,10)+" "+d.start.slice(11,16)+"（早い方の時刻・開始と終了は同じ）","muted"),title=element("p",d.title,"muted");
  const status=element("p",null,"muted reservation-link-status");status.setAttribute("role","status");status.hidden=true;
  function tell(message){status.textContent=message;status.hidden=false}
- const msg=button(compact?"手動送信用コピー":"LINE文面コピー（手動送信用）",async()=>{if(msg.disabled)return;msg.disabled=true;reservationBusyLabel(msg,"コピー中…");try{await navigator.clipboard.writeText(d.message);tell("コピーしました。LINEを自分で開いて貼り付ける場合に使ってください。LINE送信ボタンを使う場合は貼り付け不要です。")}catch{tell("文面をコピーできませんでした。")}finally{msg.disabled=false;msg.removeAttribute("aria-busy");msg.removeAttribute("aria-label");msg.textContent=compact?"手動送信用コピー":"LINE文面コピー（手動送信用）"}});
+ const msg=button("文面コピー",async()=>{if(msg.disabled)return;msg.disabled=true;reservationBusyLabel(msg,"コピー中…");try{await navigator.clipboard.writeText(d.message);tell("コピーしました。LINEを自分で開いて貼り付ける場合に使ってください。LINE送信ボタンを使う場合は貼り付け不要です。")}catch{tell("文面をコピーできませんでした。")}finally{msg.disabled=false;msg.removeAttribute("aria-busy");msg.removeAttribute("aria-label");msg.textContent="文面コピー"}});
  const line=element("a","LINE送信（文面付き）","external-link");
  line.href="https://line.me/R/share?text="+encodeURIComponent(d.message);line.target="_self";line.rel="noopener noreferrer";line.referrerPolicy="no-referrer";line.setAttribute("aria-label","LINE送信（文面付き・宛先を選択）");
  // One native link activation, no window.open or additional send call.
@@ -104,12 +104,16 @@ export function appendPostActions(panel,{d,compact=false}){
  function updateRemarks(remarks){d=withRemarks(d,remarks);preview.textContent=d.message;line.href="https://line.me/R/share?text="+encodeURIComponent(d.message)}
  const calendar=button("iPhoneカレンダーに登録",()=>{try{downloadCalendarIcs(calendarFileForData(d));tell("ICSを作成しました。iPhoneで予定の追加を確認してください。")}catch{tell("カレンダー用ファイルを作成できませんでした。")}});
  calendar.dataset.calendarIcs="true";
- const lineHint=element("p","LINE送信は文面付きです。宛先を選び、追加メッセージ欄は空欄のまま送信してください。コピーは手動送信用です。","muted reservation-link-status");
+ const lineHint=element("p","LINE送信は文面付きです。宛先を選び、追加メッセージ欄は空欄のまま送信してください。","muted reservation-link-status");
+ const detail=element("details",null,"reservation-message-details");
+ const messageBox=element("div",null,"reservation-message-box");
+ messageBox.append(element("p","LINEで送信する文面","reservation-message-caption"),preview);
+ const copyRow=element("div",null,"reservation-message-copy");copyRow.append(msg);
+ detail.append(element("summary","文面を確認"),messageBox,copyRow,element("p","コピーはLINEを自分で開いて貼り付ける場合のみ。","muted reservation-link-status"),timing,title);
  if(compact){
-  const actions=element("div",null,"reservation-link-actions");actions.append(calendar,msg,line);
-  const detail=element("details",null,"reservation-message-details");detail.append(element("summary","文面を確認"),preview,timing,title);
+  const actions=element("div",null,"reservation-link-actions");actions.append(calendar,line);
   panel.append(actions,lineHint,status,detail);
- }else panel.append(preview,timing,title,calendar,lineHint,msg,line,status);
+ }else panel.append(calendar,line,lineHint,status,detail);
  return {updateRemarks};
 }
 export function mountManualPost(root,{rows,selectedId}){
