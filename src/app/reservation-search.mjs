@@ -7,16 +7,21 @@ const bookingUrls={gyotoku:"https://www.wizoo.co.jp/yoyaku/index.cgi",shinkamaga
 const button=(text,click,cls)=>{const b=document.createElement("button");b.type="button";b.textContent=text;if(cls)b.className=cls;b.addEventListener("click",click);return b};
 const element=(tag,text,cls)=>{const e=document.createElement(tag);if(text)e.textContent=text;if(cls)e.className=cls;return e};
 const isoMonth=(y,m)=>y+"-"+String(m).padStart(2,"0");
-export function mountReservationSearch(root,{search,openWeek,actor}){
+export function mountReservationSearch(root,{search,openWeek,actor,cats=[]}){
  root.classList.add("reservation-search");
  const key="nyanz-reservation-preference-v1-"+actor;
  let saved={};try{saved=JSON.parse(localStorage.getItem(key)||"{}")||{}}catch{}
  const now=new Date(),next=new Date(now.getFullYear(),now.getMonth()+1,1);
  let year=next.getFullYear(),month=next.getMonth()+1,hospital=Object.hasOwn(labelHospital,saved.hospital)?saved.hospital:"gyotoku",days=new Set(Array.isArray(saved.days)?saved.days.filter(x=>Number.isInteger(x)&&x>=0&&x<=6):[0,6]),exceptions=new Map(),mode="ng",busy=false,result=null,chosen=null,opening=false,prepared=null,prepareError="",prepareTimer=null;
+ const master=cats.map(c=>{const n=String(c.name||"").normalize("NFKC").trim();return {id:c.id,name:c.name,dead:!!c.death?.value,pet:["みゃー","ミャー"].includes(n)?"myaa":n==="こし"?"koshi":null}});const available=master.filter(c=>!c.dead&&c.pet&&master.filter(x=>!x.dead&&x.pet===c.pet).length===1);
  const flowKey="nyanz-reservation-flow-v1-"+actor;let flow=makeFlow("both",crypto.randomUUID()),postDone={line:false,calendar:false};try{const savedFlow=JSON.parse(sessionStorage.getItem(flowKey)||"null");const restored=restoreFlow(JSON.stringify(savedFlow?.flow));if(restored){flow=restored;postDone={line:savedFlow.postDone?.line===true,calendar:savedFlow.postDone?.calendar===true};const last=flow.pending||flow.confirmed[0];if(last){hospital=last.hospital;year=Number(last.date.slice(0,4));month=Number(last.date.slice(5,7));chosen={date:last.date,times:[last.time]}}}}catch{}
+ const selectionForMode=m=>available.filter(c=>m==="both"||c.pet===m).map(c=>c.id);
+ let checkedCats=new Set(selectionForMode(flow.mode));
+ function modeForCats(){const selected=available.filter(c=>checkedCats.has(c.id));return selected.length===2?"both":selected.length===1?selected[0].pet:null}
+ if(flow.phase==="select"&&modeForCats())flow=makeFlow(modeForCats(),flow.id);
  function saveFlow(){try{sessionStorage.setItem(flowKey,JSON.stringify({flow,postDone}))}catch{}}
  const locked=()=>busy||opening||flow.phase!=="select";
- function resetFlow(){flow=makeFlow(flow.mode,crypto.randomUUID());postDone={line:false,calendar:false};chosen=null;result=null;clearPrepared();saveFlow();draw()}
+ function resetFlow(){flow=makeFlow(flow.mode,crypto.randomUUID());checkedCats=new Set(selectionForMode(flow.mode));postDone={line:false,calendar:false};chosen=null;result=null;clearPrepared();saveFlow();draw()}
  function persist(){try{localStorage.setItem(key,JSON.stringify({hospital,days:[...days]}))}catch{}}
  function count(){return new Date(year,month,0).getDate()}
  function eligible(d){const e=exceptions.get(d);return e!=="ng"&&(e==="ok"||days.has(new Date(year,month-1,d).getDay()))}
@@ -26,7 +31,7 @@ export function mountReservationSearch(root,{search,openWeek,actor}){
  function moveMonth(n){change(()=>{const d=new Date(year,month-1+n,1);year=d.getFullYear();month=d.getMonth()+1;exceptions.clear()})}
  const messages={SLOT_NO_LONGER_AVAILABLE:"選択した時刻は埋まりました。空き枠を検索し直してください。",WEEK_CHECK_FAILED:"希望週の予約表を確認できませんでした。",LOGIN_FAILED:"病院へのログインに失敗しました。",RESERVATION_BUSY:"予約検索が実行中です。"};
  async function prepare(){
-  if(opening||typeof openWeek!=="function")return;
+  if(opening||typeof openWeek!=="function"||flow.phase==="select"&&!modeForCats())return;
   const selection=requestFor(flow,chosen?{hospital,date:chosen.date,time:chosen.times[0]}:null);if(!selection){if(flow.phase==="second"){flow=cancellationNeeded(flow);saveFlow();draw()}return}
   clearPrepared();opening=true;draw();
   try{
@@ -56,11 +61,13 @@ export function mountReservationSearch(root,{search,openWeek,actor}){
   }
   const n=Array.from({length:count()},(_,i)=>i+1).filter(eligible).length;
   const run=button(busy?"空き枠を検索中…":"空き枠を検索",async()=>{
-   if(locked()||!n)return;busy=true;result=null;chosen=null;clearPrepared();draw();
+   if(locked()||!n||!modeForCats())return;busy=true;result=null;chosen=null;clearPrepared();draw();
    const input={hospital,year,month,days:[...days],ng:[...exceptions].filter(x=>x[1]==="ng").map(x=>x[0]),ok:[...exceptions].filter(x=>x[1]==="ok").map(x=>x[0])};
    try{result=await search(input)}catch{result={ok:false,code:"OUTCOME_UNKNOWN"}}finally{busy=false;draw()}
-  },"primary wide");run.disabled=locked()||!n;
-  const target=element("fieldset",null,"reservation-pets reservation-target");target.append(element("legend","予約する猫"));for(const [id,name] of Object.entries(modes)){const l=element("label",null,"reservation-pet-radio"),input=document.createElement("input");input.type="radio";input.name="reservation-mode";input.value=id;input.checked=flow.mode===id;input.disabled=locked();input.addEventListener("change",()=>{if(locked()||!input.checked)return;flow=makeFlow(id,crypto.randomUUID());clearPrepared();saveFlow();if(chosen)void prepare();else draw()});l.append(input,element("span",name));target.append(l)}
+  },"primary wide");run.disabled=locked()||!n||!modeForCats();
+  const target=element("fieldset");target.append(element("legend","予約する猫"));const checks=element("div",null,"cat-checks");
+  for(const c of master){const l=element("label",null,"check"),input=document.createElement("input");input.type="checkbox";input.name="reservation-cat";input.value=c.id;input.checked=checkedCats.has(c.id);input.disabled=locked()||!available.some(x=>x.id===c.id);input.addEventListener("change",()=>{if(locked())return;input.checked?checkedCats.add(c.id):checkedCats.delete(c.id);const mode=modeForCats();clearPrepared();if(mode){flow=makeFlow(mode,crypto.randomUUID());saveFlow();if(chosen){void prepare();return}}draw()});l.append(input,document.createTextNode(c.name));checks.append(l)}
+  target.append(checks);if(master.some(c=>!available.some(x=>x.id===c.id)))target.append(element("small","亡くなった猫・病院側の対応が未確認の猫は選択できません。","muted"));if(!modeForCats())target.append(element("p","予約する猫を1匹以上選んでください。","muted"));
   root.replaceChildren(title,doctor,target,hospitalChoices,nav,element("strong","希望曜日"),weekdayChoices,element("strong","個別の日付指定"),exceptionChoices,cal,element("p","検索対象日："+n+"日（緑：希望曜日、青：追加OK、赤：NG）","muted"),run);
   if(busy){root.append(element("p","病院の予約表を確認しています。","muted"));return}
   if(!result){if(chosen)drawWorkflow(root);return}
@@ -72,7 +79,7 @@ export function mountReservationSearch(root,{search,openWeek,actor}){
   out.append(element("h2",labelHospital[hospital]+"・"+month+"月 "+slots+"件"));
   if(r.complete!==true)out.append(element("p","一部の週を取得できませんでした。未確認の週："+r.failedWeeks.join("、")+"。全件の検索結果ではありません。","error"));
   if(!slots)out.append(element("p",r.complete===true?"条件に合う空き枠はありません。":"確認済みの範囲に空き枠はありません。","muted"));
-  for(const [date,times] of [...groups].sort(([a],[b])=>a.localeCompare(b))){const options=[...new Set(times)].sort().map(t=>[t]);if(!options.length)continue;const block=element("div",null,"reservation-result-day"),d=Number(date.slice(-2)),list=element("div",null,"reservation-slots");block.append(element("strong",month+"/"+d+"("+weekdayNames[new Date(year,month-1,d).getDay()]+")"));for(const ts of options){const b=button(ts.join("・"),()=>{if(locked())return;chosen={date,times:ts};clearPrepared();if(typeof openWeek==="function")void prepare();else draw();root.querySelector(".reservation-chosen")?.scrollIntoView({block:"nearest"})});b.setAttribute("aria-pressed",String(chosen?.date===date&&chosen.times.join()===ts.join()));b.disabled=opening;list.append(b)}block.append(list);out.append(block)}
+  for(const [date,times] of [...groups].sort(([a],[b])=>a.localeCompare(b))){const options=[...new Set(times)].sort().map(t=>[t]);if(!options.length)continue;const block=element("div",null,"reservation-result-day"),d=Number(date.slice(-2)),list=element("div",null,"reservation-slots");block.append(element("strong",month+"/"+d+"("+weekdayNames[new Date(year,month-1,d).getDay()]+")"));for(const ts of options){const b=button(ts.join("・"),()=>{if(locked()||!modeForCats())return;chosen={date,times:ts};clearPrepared();if(typeof openWeek==="function")void prepare();else draw();root.querySelector(".reservation-chosen")?.scrollIntoView({block:"nearest"})});b.setAttribute("aria-pressed",String(chosen?.date===date&&chosen.times.join()===ts.join()));b.disabled=opening||!modeForCats();list.append(b)}block.append(list);out.append(block)}
   if(chosen)drawWorkflow(out);
   out.append(element("p","表示時点の空き枠です。予約は病院の公式サイトで確定してください。","muted"));root.append(out);
  }
@@ -107,7 +114,7 @@ export function mountReservationSearch(root,{search,openWeek,actor}){
    const next=button("予約処理を終了",resetFlow,"primary wide");next.disabled=!postDone.line||!postDone.calendar;panel.append(next);return
   }
   const candidate=prepared?.selection||requestFor(flow,chosen?{hospital,date:chosen.date,time:chosen.times[0]}:null);
-  if(!candidate)return;
+  if(!candidate||flow.phase==="select"&&!modeForCats())return;
   panel.append(element("strong",flow.phase==="second"?"こしの予約":"選択した空き枠"),element("p",describe(candidate)));
   if(flow.phase==="second"&&!opening)panel.append(button("みゃーの予約を取り消して探し直す",()=>{if(confirm("病院サイトでみゃーの予約を取り消す手順へ移ります。よろしいですか？")){flow=cancellationNeeded(flow);clearPrepared();saveFlow();draw()}}));
   if(flow.phase==="second")panel.append(element("p",flow.forceNext?"次の30分枠を確認します。":"みゃーの予約確定後の空きを確認し、同じ時刻を優先します。","muted"));
