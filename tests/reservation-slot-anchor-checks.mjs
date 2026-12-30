@@ -24,3 +24,13 @@ const r=await prepareWeekHandoff(p,{credentials:{chartNo:c,password:"0000"},tran
 assert.equal(r.level,"slot");assert.equal(r.url,expected);assert.equal(calls.length,3);
 assert.ok(!calls.includes(expected),"Must not follow unverified slot link server-side");
 console.log("PASS: select exact circle anchor, reject unsafe or ambiguous links, never submit reservation");
+
+const actualQuery="C=000000&amp;P=50&amp;AD=2027-1-16&amp;AT=17:00&amp;A=24&amp;D=1&amp;S=fixture-session";
+const withHandler=q=>make("index.cgi?"+q,'onclick="this.className=\'clicked\'"');
+assert.equal(findSlotAnchor(withHandler(actualQuery),p,c,s),"https://www.wizoo.co.jp/yoyaku/index.cgi?"+actualQuery.replaceAll("&amp;","&"));
+assert.equal(findSlotAnchor(withHandler(actualQuery.replace("2027-1-16","2027-1-15")),p,c,s),null);
+assert.equal(findSlotAnchor(withHandler(actualQuery.replace("17:00","17:30")),p,c,s),null);
+assert.equal(findSlotAnchor(withHandler(actualQuery+"&amp;X=1"),p,c,s),null);
+assert.equal(findSlotAnchor(withHandler(actualQuery.replace("P=50","P=51")),p,c,s),null);
+assert.ok(findSlotAnchor(withHandler(actualQuery.replace("2027-1-16","20270116").replace("17:00","1700")),p,c,s));
+console.log("PASS: observed P50 anchor with onclick, exact date/time validation");

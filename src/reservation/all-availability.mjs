@@ -163,6 +163,14 @@ export async function prepareWeekHandoff(input,{credentials,transport}){
 // Find an actual navigational anchor in the exact selected schedule cell.
 // We never invent action codes, run inline JavaScript, or submit a form.
 // Unknown layouts deliberately fall back to the confirmed weekly URL.
+function slotDateMatches(raw,wanted){
+ const s=String(raw||"");let m=s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/)||s.match(/^(\d{4})(\d{2})(\d{2})$/);
+ return !!m&&m[1]+"-"+m[2].padStart(2,"0")+"-"+m[3].padStart(2,"0")===wanted;
+}
+function slotTimeMatches(raw,wanted){
+ const s=String(raw||"");let m=s.match(/^(\d{1,2}):(\d{2})$/)||s.match(/^(\d{1,2})(\d{2})$/);
+ return !!m&&m[1].padStart(2,"0")+":"+m[2]===wanted;
+}
 export function findSlotAnchor(html,selection,chartNo,session){
  if(typeof html!=="string"||html.length>2000000)return null;
  const p=planHandoff(selection),h=hospitals[p.hospital],base=h.url,week=weekDate(p.week);
@@ -186,15 +194,22 @@ export function findSlotAnchor(html,selection,chartNo,session){
    const cell=cells[dayOffset+1];if(!/^[○〇]$/.test(cell.text))continue;
    const anchors=[...cell.html.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi)];
    if(anchors.length!==1||!/^[○〇]$/.test(htmlToScheduleText(anchors[0][2]).trim()))continue;
-   const a=attributes(anchors[0][1]);if(a.onclick||a.target&&a.target!=="_self"||a.download!==undefined)continue;
+   const a=attributes(anchors[0][1]);if(a.target&&a.target!=="_self"||a.download!==undefined)continue;
    const href=a.href||"",path=base.slice("https://www.wizoo.co.jp".length);
    let query=null;
    for(const start of [base+"?",path+"?","index.cgi?","./index.cgi?","?"])if(href.startsWith(start)){query=href.slice(start.length);break}
-   if(!query||query.length>1500||!/^[A-Za-z0-9_.~%=&+\-]+$/.test(query))continue;
+   if(!query||query.length>1500||!/^[A-Za-z0-9_.~%=&+:\/\-]+$/.test(query))continue;
    const fields=Object.create(null);let valid=true;
    try{for(const pair of query.split("&")){const k=pair.split("=")[0],v=pair.slice(k.length+1);if(!/^[A-Za-z][A-Za-z0-9_]{0,19}$/.test(k)||Object.hasOwn(fields,k)||!pair.includes("=")||/^PW$/i.test(k)){valid=false;break}fields[k]=decodeURIComponent(v.replace(/\+/g," "))}}catch{valid=false}
    if(!valid||fields.C!==chartNo||fields.S!==session||!/^\d{1,3}$/.test(fields.P||"")||["11","40"].includes(fields.P))continue;
    if(fields.A!==undefined&&fields.A!==h.menu||fields.D!==undefined&&fields.D!==h.doctor)continue;
+   // Actual ALL Gyotoku circle anchor: P=50 with AD/AT and an onclick.
+   // Use only its explicit GET href, never execute the handler. For this
+   // observed route require every field and the exact selected day/time.
+   if(a.onclick||fields.P==="50"){
+    if(fields.P!=="50"||Object.keys(fields).sort().join(",")!=="A,AD,AT,C,D,P,S"||fields.A!==h.menu||fields.D!==h.doctor)continue;
+    if(!slotDateMatches(fields.AD,p.date)||!slotTimeMatches(fields.AT,p.time))continue;
+   }
    targets.push(base+"?"+query);
   }
  }

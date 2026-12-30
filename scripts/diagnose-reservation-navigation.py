@@ -145,10 +145,19 @@ def main():
     # Only follow a uniquely identified direct, same-endpoint GET anchor.
     # Never execute a handler, submit a form, or navigate beyond the pet screen.
     if len(targets)==1:
-        t,cell=targets[0];links=[x for x in cell.walk({"a"}) if norm(x.text()) in ("○","〇") and not x.a.get("onclick") and not x.a.get("download") and not x.a.get("target")]
+        t,cell=targets[0];links=[x for x in cell.walk({"a"}) if norm(x.text()) in ("○","〇") and not x.a.get("download") and not x.a.get("target")]
         if len(links)==1:
             href=up.urljoin(base,links[0].a.get("href",""));u=up.urlsplit(href);q=up.parse_qs(u.query,keep_blank_values=True);b=up.urlsplit(base)
-            if (u.scheme,u.netloc,u.path)==(b.scheme,b.netloc,b.path) and all(len(v)==1 for v in q.values()) and q.get("C")==[c] and q.get("S")==[session] and re.fullmatch(r"\d{1,3}",q.get("P",[""])[0]) and q["P"][0] not in ("11","40") and not any(k.lower() in ("pw","pin","password") for k in q):
+            def date_match(v):
+                m=re.fullmatch(r"(\d{4})[-/](\d{1,2})[-/](\d{1,2})",v) or re.fullmatch(r"(\d{4})(\d{2})(\d{2})",v)
+                return bool(m and f"{m[1]}-{int(m[2]):02d}-{int(m[3]):02d}"==str(d))
+            def time_match(v):
+                m=re.fullmatch(r"(\d{1,2}):(\d{2})",v) or re.fullmatch(r"(\d{1,2})(\d{2})",v)
+                return bool(m and f"{int(m[1]):02d}:{m[2]}"==t)
+            ad=q.get("AD",[""])[0];at=q.get("AT",[""])[0]
+            exact_p50=set(q)=={"A","AD","AT","C","D","P","S"} and q.get("P")==["50"] and q.get("A")==["24"] and q.get("D")==["1"] and date_match(ad) and time_match(at)
+            print(json.dumps({"slotRoute":route(href,base),"dateMatches":date_match(ad),"timeMatches":time_match(at),"dateFormatLength":len(ad),"timeFormatLength":len(at),"verifiedP50":exact_p50},ensure_ascii=False))
+            if (u.scheme,u.netloc,u.path)==(b.scheme,b.netloc,b.path) and all(len(v)==1 for v in q.values()) and q.get("C")==[c] and q.get("S")==[session] and exact_p50 and not u.fragment:
                 pet=DOM(request(href)).root;pt=norm(pet.text())
                 found="ペットを選択してください" in pt and "来院理由を選択してください" not in pt
                 print(json.dumps({"petPage":found,"datePresent":f"{d.year}/{d.month}/{d.day}" in pt,"timePresent":t in pt,"controls":[{"label":norm(x.text() or x.a.get("value","")),**shape(x,base)} for x in pet.walk({"a","button","input"}) if norm(x.text() or x.a.get("value","")) in ("ミャー","みゃー","こし")] if found else []},ensure_ascii=False))
