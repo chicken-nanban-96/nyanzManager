@@ -57,7 +57,7 @@ export function completionData(f){
  if(f.phase!=="done"||!f.confirmed.length)throw Error("FLOW");
  const rows=f.confirmed.slice().sort((a,b)=>(a.date+" "+a.time).localeCompare(b.date+" "+b.time)),first=rows[0],hospital="ALL動物病院 "+labels[first.hospital];
  const appointments=rows.map(r=>({pet:petNames[r.pet],date:r.date,time:r.time})),reservationUrl=publicReservationLink(hospital),title=completionTitle(hospital,appointments);
- return withRemarks({version:1,id:f.id,hospital,hospitalKey:first.hospital,reservationUrl,title,start:first.date+"T"+first.time+":00+09:00",durationMinutes:0,appointments},"荻野先生／レギュラーチェック")
+ return withRemarks({version:1,id:f.id,hospital,hospitalKey:first.hospital,reservationUrl,title,start:first.date+"T"+first.time+":00+09:00",durationMinutes:0,appointments},"")
 }
 export function calendarFile(f,now=new Date()){return calendarFileForData(completionData(f),now)}
 export function calendarFileForData(d,now=new Date()){

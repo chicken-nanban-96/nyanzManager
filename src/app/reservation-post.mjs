@@ -79,8 +79,7 @@ export function manualCompletionData(rows){
  if(rs.some(r=>r.date!==first.date||r.hospitalId!==first.hospitalId||!/^\d{4}-\d{2}-\d{2}$/.test(r.date)||!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(r.time)||!Array.isArray(r.cats)||!r.cats.length))throw Error("DIFFERENT_VISIT");
  const appointments=rs.flatMap(storedCatTimes);
  const hospital=first.hospital||"病院未設定",reservationUrl=publicReservationLink(hospital,first.reservationUrl),title=completionTitle(hospital,appointments);
- const remarks=[...new Set(rs.map(r=>[r.doctor,r.purpose].filter(Boolean).join("／")).filter(Boolean))].join("\n");
- return withRemarks({version:1,id:"manual-"+rs.map(r=>r.id+"-"+(r.revision??0)).sort().join("-"),hospital,hospitalKey:hospitalBookingKey(hospital),reservationUrl,title,start:first.date+"T"+first.time+":00+09:00",durationMinutes:0,appointments},remarks);
+ return withRemarks({version:1,id:"manual-"+rs.map(r=>r.id+"-"+(r.revision??0)).sort().join("-"),hospital,hospitalKey:hospitalBookingKey(hospital),reservationUrl,title,start:first.date+"T"+first.time+":00+09:00",durationMinutes:0,appointments},"");
 }
 export function appendPostActions(panel,{d,actor,compact=false}){
  const notesKey="nyanz-reservation-remarks-v1-"+actor+"-"+d.id;let remarks=d.remarks||"";try{remarks=sessionStorage.getItem(notesKey)??remarks}catch{}d=withRemarks(d,remarks);

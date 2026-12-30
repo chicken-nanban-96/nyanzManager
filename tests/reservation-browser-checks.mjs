@@ -131,6 +131,8 @@ try{
   assert.equal(await a.evaluate("document.querySelector('#manual-post-test a[href^=\"https://line.me/\"]').textContent"),"LINE送信");
   assert.equal(await a.evaluate("document.querySelector('#manual-post-test').textContent.includes('iPhoneカレンダーに登録')"),true);
   assert.equal(await a.evaluate("document.querySelectorAll('#manual-post-test .reservation-link-actions>*').length"),3);
+  assert.equal(await a.evaluate("document.querySelector('#manual-post-test textarea').value"),"");
+  assert.equal(await a.evaluate("document.querySelector('#manual-post-test pre').textContent.includes('荻野先生')"),false);
   assert.equal(await a.evaluate("document.querySelector('#manual-post-test details').open"),false);
   assert.equal(await a.evaluate("document.querySelectorAll('#manual-post-test input[type=checkbox]').length"),2);
   await a.click("#manual-post-test [data-calendar-ics]");
