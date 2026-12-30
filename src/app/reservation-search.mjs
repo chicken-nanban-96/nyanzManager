@@ -120,7 +120,7 @@ export function mountReservationSearch(root,{search,openWeek,actor,cats=[],regis
     const promise=Promise.resolve().then(()=>registerAppointments(snapshot)).catch(()=>({ok:false,code:"OUTCOME_UNKNOWN"}));
     registrationTasks.set(taskKey,promise);void promise.then(z=>{if(registrationTasks.get(taskKey)===promise)registrationTasks.delete(taskKey);if(!z.ok)finishRequests.delete(taskKey)});draw()
    }
-   const errors={HOSPITAL_MASTER_REQUIRED:"病院マスタを確認してください。",CAT_MASTER_REQUIRED:"猫マスタを確認してください。",REFRESH_REQUIRED:"保存結果を確認するため画面を更新してください。",OUTCOME_UNKNOWN:"保存結果が未確認です。最新の通院予定を確認してから再試行してください。",REGISTRATION_UNAVAILABLE:"通院予定の保存機能が利用できません。"};
+   const errors={EXISTING_APPOINTMENTS:"同じ日・病院・猫の通院予定が既にあります。重複登録を避けるため新規保存は行いません。既存の通院予定をご確認ください。",HOSPITAL_MASTER_REQUIRED:"病院マスタを確認してください。",CAT_MASTER_REQUIRED:"猫マスタを確認してください。",REFRESH_REQUIRED:"保存結果を確認するため画面を更新してください。",OUTCOME_UNKNOWN:"保存結果が未確認です。最新の通院予定を確認してから再試行してください。",REGISTRATION_UNAVAILABLE:"通院予定の保存機能が利用できません。"};
    if(status.ok)panel.append(element("p","登録済み "+status.saved+" / "+status.total+" 件","muted"));if(registrationError||!status.ok)panel.append(element("p",errors[registrationError||status.code]||"通院予定を保存できませんでした。再試行できます。","error"));
    panel.append(element("p",saved?"にゃんまねに登録済み":"予約処理を終了すると、確定済みの通院予定をにゃんまねに登録します。","muted"));
    appendPostActions(panel,{d,actor,postDone,onDone:(key,value)=>{postDone[key]=value;saveFlow();draw()}});
