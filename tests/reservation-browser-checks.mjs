@@ -44,6 +44,16 @@ async function tab(debug){
 const test=async(name,fn)=>{await fn();rows.push({name,ok:true});console.log("PASS "+name)};
 try{
  const port=await startChrome(),a=await tab("http://127.0.0.1:"+port);await a.role("admin");
+ await test("ホームのALL予約とメニューの病院予約先を分離",async()=>{
+  await a.click('[data-action="go"][data-value="allBooking"]');
+  await a.ready("!!document.querySelector('#reservation-search-panel .reservation-calendar')");
+  assert.equal(await a.evaluate("document.querySelector('#view h1').textContent"),"ALL動物病院の予約");
+  assert.equal(await a.evaluate("!!document.querySelector('#view [data-action=detail]')"),false);
+  await a.click('nav [data-action="go"][data-value="menu"]');
+  await a.click('#view [data-action="go"][data-value="booking"]');
+  await a.ready("document.querySelector('#view h1').textContent==='病院の予約先'");
+  assert.equal(await a.evaluate("!!document.querySelector('#reservation-search-panel')"),false);
+ });
  await test("実Chrome・月間予約条件・結果表示",async()=>{
   await a.evaluate("(async()=>{const m=await import('/app/reservation-search.mjs'),root=document.createElement('section');root.id='reservation-test';document.getElementById('view').replaceChildren(root);m.mountReservationSearch(root,{actor:'test',openWeek:async p=>{window.prepares=(window.prepares||0)+1;await new Promise(r=>setTimeout(r,150));if(p.time==='11:00')return {ok:false,code:'SLOT_NO_LONGER_AVAILABLE'};return {ok:true,data:{...p,level:'week',url:'https://www.wizoo.co.jp/yoyaku/index.cgi?C=000000&P=40&VD=2027-1-3&A=24&D=1&S=fixture-session'}}},search:async p=>{window.criteria=p;const [y,mo]=[p.year,p.month],d=Array.from({length:new Date(y,mo,0).getDate()},(_,i)=>i+1).find(d=>!p.ng.includes(d)&&p.ok.includes(d));return {ok:true,data:{hospital:p.hospital,year:y,month:mo,complete:false,failedWeeks:['2027-01-10'],slots:[{date:y+'-'+String(mo).padStart(2,'0')+'-'+String(d).padStart(2,'0'),time:'11:00'},{date:y+'-'+String(mo).padStart(2,'0')+'-'+String(d).padStart(2,'0'),time:'11:30'}]}}}});return true})()");
   await a.ready("!!document.querySelector('#reservation-test .reservation-calendar')");
