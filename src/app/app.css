@@ -468,3 +468,8 @@ body[data-logged-out=true] #header,body[data-logged-out=true] #nav{display:none!
 .reservation-message-details{min-width:0}
 .reservation-message-details summary{font-size:.84rem;color:var(--muted)}
 .reservation-message-details pre{font-size:.85rem}
+
+/* Match the appointment detail's ordinary label/value spacing. */
+.appointment-memo{margin:1em 0;line-height:1.55}
+.appointment-memo>p,.appointment-memo>.rich-view{margin:0}
+.appointment-memo>.rich-view>.rich-line:first-child{margin-top:0}
