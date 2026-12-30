@@ -138,8 +138,50 @@ export async function prepareWeekHandoff(input,{credentials,transport}){
  if(typeof chartNo!=="string"||!/^\d{6}$/.test(chartNo)||typeof password!=="string"||!/^\d{4}$/.test(password))fail("CREDENTIALS_NOT_CONFIGURED");
  const session=await loginSession(h,{chartNo,password},transport);
  const url=weeklyUrl(p.hospital,p.week,chartNo,session);
- let slots;
- try{const html=await transport.get(url);slots=parseWeekText(htmlToScheduleText(html),p.week,[p.date])}catch{fail("WEEK_CHECK_FAILED")}
+ let slots,html;
+ try{html=await transport.get(url);slots=parseWeekText(htmlToScheduleText(html),p.week,[p.date])}catch{fail("WEEK_CHECK_FAILED")}
  if(!slots.some(x=>x.time===p.time))fail("SLOT_NO_LONGER_AVAILABLE");
- return {hospital:p.hospital,date:p.date,time:p.time,week:p.week,url,level:"week"};
+ const slotUrl=findSlotAnchor(html,p,chartNo,session);
+ return {hospital:p.hospital,date:p.date,time:p.time,week:p.week,url:slotUrl||url,level:slotUrl?"slot":"week"};
+}
+
+// Find an actual navigational anchor in the exact selected schedule cell.
+// We never invent action codes, run inline JavaScript, or submit a form.
+// Unknown layouts deliberately fall back to the confirmed weekly URL.
+export function findSlotAnchor(html,selection,chartNo,session){
+ if(typeof html!=="string"||html.length>2000000)return null;
+ const p=planHandoff(selection),h=hospitals[p.hospital],base=h.url,week=weekDate(p.week);
+ const dayOffset=Math.round((date(...p.date.split("-").map(Number))-week)/86400000);
+ if(dayOffset<0||dayOffset>6)return null;
+ const clean=html.replace(/<!--[\s\S]*?-->/g,"").replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,"");
+ function rows(table){return [...table.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr\s*>/gi)].map(m=>[...m[1].matchAll(/<t[dh]\b([^>]*)>([\s\S]*?)<\/t[dh]\s*>/gi)].map(c=>({attrs:attributes(c[1]),html:c[2],text:normalize(htmlToScheduleText(c[2])).trim()})))}
+ const targets=[];
+ for(const t of clean.matchAll(/<table\b[^>]*>([\s\S]*?)<\/table\s*>/gi)){
+  if(/<table\b/i.test(t[1]))continue;
+  const rr=rows(t[1]);let header=-1;
+  for(let i=0;i<rr.length;i++){
+   const cells=rr[i];if(cells.length!==8||cells.some(c=>c.attrs.rowspan&&c.attrs.rowspan!=="1"||c.attrs.colspan&&c.attrs.colspan!=="1"))continue;
+   if(cells.slice(1).every((c,j)=>{const dt=plus(week,j),m=c.text.match(/^(\d{1,2})\/(\d{1,2})\s*\(\s*([日月火水木金土])\s*\)$/);return m&&+m[1]===dt.getUTCMonth()+1&&+m[2]===dt.getUTCDate()&&m[3]===weekdays[j]})){header=i;break}
+  }
+  if(header<0)continue;
+  for(const cells of rr.slice(header+1)){
+   if(cells.length!==8||cells.some(c=>c.attrs.rowspan&&c.attrs.rowspan!=="1"||c.attrs.colspan&&c.attrs.colspan!=="1"))continue;
+   const m=cells[0].text.match(/^(\d{1,2}):(\d{2})$/);
+   if(!m||String(+m[1]).padStart(2,"0")+":"+m[2]!==p.time)continue;
+   const cell=cells[dayOffset+1];if(!/^[○〇]$/.test(cell.text))continue;
+   const anchors=[...cell.html.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi)];
+   if(anchors.length!==1||!/^[○〇]$/.test(htmlToScheduleText(anchors[0][2]).trim()))continue;
+   const a=attributes(anchors[0][1]);if(a.onclick||a.target&&a.target!=="_self"||a.download!==undefined)continue;
+   const href=a.href||"",path=base.slice("https://www.wizoo.co.jp".length);
+   let query=null;
+   for(const start of [base+"?",path+"?","index.cgi?","./index.cgi?","?"])if(href.startsWith(start)){query=href.slice(start.length);break}
+   if(!query||query.length>1500||!/^[A-Za-z0-9_.~%=&+\-]+$/.test(query))continue;
+   const fields=Object.create(null);let valid=true;
+   try{for(const pair of query.split("&")){const k=pair.split("=")[0],v=pair.slice(k.length+1);if(!/^[A-Za-z][A-Za-z0-9_]{0,19}$/.test(k)||Object.hasOwn(fields,k)||!pair.includes("=")||/^PW$/i.test(k)){valid=false;break}fields[k]=decodeURIComponent(v.replace(/\+/g," "))}}catch{valid=false}
+   if(!valid||fields.C!==chartNo||fields.S!==session||!/^\d{1,3}$/.test(fields.P||"")||["11","40"].includes(fields.P))continue;
+   if(fields.A!==undefined&&fields.A!==h.menu||fields.D!==undefined&&fields.D!==h.doctor)continue;
+   targets.push(base+"?"+query);
+  }
+ }
+ return targets.length===1?targets[0]:null;
 }
