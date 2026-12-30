@@ -1,4 +1,4 @@
-import {calendarFileForData} from "./reservation-flow.mjs";
+import {calendarFileForData,bookingMessage,hospitalBookingKey,publicReservationLink} from "./reservation-flow.mjs";
 const element=(tag,text,cls)=>{const e=document.createElement(tag);if(text)e.textContent=text;if(cls)e.className=cls;return e};
 const button=(text,fn,cls)=>{const b=element("button",text,cls);b.type="button";b.addEventListener("click",fn);return b};
 export function manualCompletionData(rows){
@@ -7,8 +7,8 @@ export function manualCompletionData(rows){
  if(rs.some(r=>r.date!==first.date||r.hospitalId!==first.hospitalId||!/^\d{4}-\d{2}-\d{2}$/.test(r.date)||!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(r.time)||!Array.isArray(r.cats)||!r.cats.length))throw Error("DIFFERENT_VISIT");
  const appointments=rs.flatMap(r=>r.cats.map(pet=>({pet,date:r.date,time:r.time})));
  const names=[...new Set(appointments.map(a=>a.pet))],hospital=first.hospital||"病院未設定";
- const lines=rs.map(r=>r.cats.join("・")+" "+r.time+([r.doctor,r.purpose].filter(Boolean).length?"　"+[r.doctor,r.purpose].filter(Boolean).join("／"):""));
- return {version:1,id:"manual-"+rs.map(r=>r.id+"-"+(r.revision??0)).sort().join("-"),hospital,title:names.join("・")+" 通院",start:first.date+"T"+first.time+":00+09:00",durationMinutes:60,message:[hospital,first.date.replaceAll("-","/"),...lines].join("\n"),appointments};
+ const reservationUrl=publicReservationLink(hospital,first.reservationUrl),message=bookingMessage({hospital,appointments,reservationUrl});
+ return {version:1,id:"manual-"+rs.map(r=>r.id+"-"+(r.revision??0)).sort().join("-"),hospital,hospitalKey:hospitalBookingKey(hospital),reservationUrl,title:names.join("・")+" 通院",start:first.date+"T"+first.time+":00+09:00",durationMinutes:60,message,appointments};
 }
 export function appendPostActions(panel,{d,actor,postDone,onDone}){
  panel.append(element("p",d.message),element("p","iPhoneカレンダー： "+d.start.slice(0,10)+" "+d.start.slice(11,16)+"（早い方の時刻・"+d.durationMinutes+"分）","muted"));
@@ -20,7 +20,7 @@ export function appendPostActions(panel,{d,actor,postDone,onDone}){
  const key="nyanz-reservation-shortcut-v1-"+actor;let storedName="";try{storedName=localStorage.getItem(key)||""}catch{}
  const details=element("details");details.append(element("summary","予約後処理のショートカット連携"));const label=element("label","ショートカット名"),name=document.createElement("input");name.type="text";name.value=storedName;name.placeholder="既存の連携用ショートカット名";name.maxLength=100;label.append(name);
  const shortcut=button("LINE・カレンダー連携を実行",()=>{const n=name.value.trim();if(!n)return;try{localStorage.setItem(key,n)}catch{}const a=document.createElement("a");a.href="shortcuts://run-shortcut?name="+encodeURIComponent(n)+"&input=text&text="+encodeURIComponent(JSON.stringify(d));document.body.append(a);a.click();a.remove()});shortcut.disabled=!storedName.trim();name.addEventListener("input",()=>{shortcut.disabled=!name.value.trim()});
- details.append(element("p","固定LINE宛先・カレンダーの自動登録は設定済みのiPhoneショートカットを使用します。実行結果を確認してから済みのチェックを付けてください。","muted"),label,shortcut);panel.append(details)
+ details.append(element("p","既存のiPhoneショートカットで宛先・病院別の定型文や認証情報を管理してください。病院名・猫別日時・予約リンクを渡します。実行結果を確認してから済みのチェックを付けてください。","muted"),label,shortcut);panel.append(details)
 }
 export function mountManualPost(root,{rows,selectedId,actor}){
  root.classList.add("reservation-workflow","reservation-search");
