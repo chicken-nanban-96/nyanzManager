@@ -45,7 +45,7 @@ const test=async(name,fn)=>{await fn();rows.push({name,ok:true});console.log("PA
 try{
  const port=await startChrome(),a=await tab("http://127.0.0.1:"+port);await a.role("admin");
  await test("実Chrome・月間予約条件・結果表示",async()=>{
-  await a.evaluate("(async()=>{const m=await import('/app/reservation-search.mjs'),root=document.createElement('section');root.id='reservation-test';document.getElementById('view').replaceChildren(root);m.mountReservationSearch(root,{actor:'test',search:async p=>{window.criteria=p;const [y,mo]=[p.year,p.month],d=Array.from({length:new Date(y,mo,0).getDate()},(_,i)=>i+1).find(d=>!p.ng.includes(d)&&p.ok.includes(d));return {ok:true,data:{hospital:p.hospital,year:y,month:mo,complete:false,failedWeeks:['2027-01-10'],slots:[{date:y+'-'+String(mo).padStart(2,'0')+'-'+String(d).padStart(2,'0'),time:'11:00'},{date:y+'-'+String(mo).padStart(2,'0')+'-'+String(d).padStart(2,'0'),time:'11:30'}]}}}});return true})()");
+  await a.evaluate("(async()=>{const m=await import('/app/reservation-search.mjs'),root=document.createElement('section');root.id='reservation-test';document.getElementById('view').replaceChildren(root);m.mountReservationSearch(root,{actor:'test',openWeek:async p=>({ok:false,code:'SLOT_NO_LONGER_AVAILABLE'}),search:async p=>{window.criteria=p;const [y,mo]=[p.year,p.month],d=Array.from({length:new Date(y,mo,0).getDate()},(_,i)=>i+1).find(d=>!p.ng.includes(d)&&p.ok.includes(d));return {ok:true,data:{hospital:p.hospital,year:y,month:mo,complete:false,failedWeeks:['2027-01-10'],slots:[{date:y+'-'+String(mo).padStart(2,'0')+'-'+String(d).padStart(2,'0'),time:'11:00'},{date:y+'-'+String(mo).padStart(2,'0')+'-'+String(d).padStart(2,'0'),time:'11:30'}]}}}});return true})()");
   await a.ready("!!document.querySelector('#reservation-test .reservation-calendar')");
   assert.equal(await a.evaluate("document.querySelectorAll('#reservation-test .reservation-calendar button').length>=28"),true);
   await a.evaluate("(()=>{const r=document.getElementById('reservation-test');[...r.querySelectorAll('button')].find(b=>b.textContent==='追加OK日').click();r.querySelector('.reservation-calendar button').click();[...r.querySelectorAll('button')].find(b=>b.textContent==='NG日').click();r.querySelectorAll('.reservation-calendar button')[1].click();return true})()");
@@ -60,6 +60,8 @@ try{
   assert.equal(await a.evaluate("document.querySelector('#reservation-test .reservation-chosen a').href"),"https://www.wizoo.co.jp/yoyaku/index.cgi");
   assert.equal(await a.evaluate("document.querySelector('#reservation-test .reservation-chosen').textContent.includes('11:00')"),true);
   assert.equal(await a.evaluate("document.querySelectorAll('#reservation-test .reservation-slots button').length"),2);
+  await a.evaluate("window.open=()=>null;true");await a.click("#reservation-test .reservation-chosen .primary");
+  await a.ready("document.querySelector('#reservation-test .reservation-chosen').textContent.includes('選択した時刻は埋まりました')");
   assert.equal(await a.evaluate("document.documentElement.scrollWidth<=innerWidth"),true);
   assert.equal(await a.evaluate("document.querySelector('#reservation-test').textContent.includes('全件の検索結果ではありません')"),true);
  });
