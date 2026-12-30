@@ -14,7 +14,18 @@ function createLogicalBackupController({archive,sourceJournal,sourcePort,readSta
    if(action==="status")return ok(status(s));
    if(action==="request"){if(s.requestedAt===null)s.requestedAt=now();if(s.active)s.active.paused=false;save(s);return ok(status(s))}
    if(action==="schedule"){if(!Object.hasOwn(schedules,p.schedule))return no("VALIDATION_ERROR");s.schedule=p.schedule;save(s);return ok(status(s))}
-   if(action==="purgeGuard"){if(s.active||s.requestedAt!==null)return no("BACKUP_IN_PROGRESS");if(!last)return no("BACKUP_REQUIRED");const v=archive.verifyReady(last.run);return v.ok?ok({}):no("BACKUP_REQUIRED")}
+   if(action==="purgeGuard"){
+    if(s.active?.paused)return no("BACKUP_PAUSED");
+    if(s.active||s.requestedAt!==null)return no("BACKUP_IN_PROGRESS");
+    if(!last)return no("BACKUP_REQUIRED");
+    if(s.lastCompleteGeneration!==last.backupGeneration||!int(last.sourceGeneration)||!int(last.originals))return no("BACKUP_INVALID");
+    // The preview must not perform remote archive IO. Apply rechecks the
+    // actual snapshot and final seal, under the existing state lock.
+    if(p.preview===true)return ok({});
+    const v=archive.verifyReady(last.run,{summaryOnly:true});
+    if(!v.ok)return no(v.code==="BUSY"?"BUSY":["INTEGRITY_ERROR","SOURCE_MISMATCH","BACKUP_NOT_VERIFIED","NOT_READY"].includes(v.code)?"BACKUP_INVALID":"BACKUP_CHECK_FAILED");
+    return v.data?.sourceGeneration===last.sourceGeneration&&v.data?.originals===last.originals?ok({}):no("BACKUP_INVALID")
+   }
    if(action==="auditStatus")return ok(null);
    // A pending restore stays pinned even when newer backups roll the display history forward.
    if(action==="restorePlan"&&s.restorePlan){const plan=s.restorePlan;if(plan.backupGeneration!==p.generation||!same(readSelection(plan),p.selection))return no("RESTORE_PLAN_EXISTS");return report(archive.restorePreview(plan.run,p.selection),{backupGeneration:plan.backupGeneration,requestedAt:plan.requestedAt})}

@@ -68,13 +68,15 @@ function createLogicalArchive({archive,sourceId,archiveId,hash,hashBytes,byteSiz
   })
  }
  function verifyReceipt(x,m){return {manifestHash:x.manifestHash,id:m.id,sha256:m.sha256,size:m.size}}
- function verified(x,run){
+ function verified(x,run,{summaryOnly=false}={}){
   const receipt=parse(name(run,"integrity"));if(receipt===null)return false;
   assert(same(receipt,{manifestHash:x.manifestHash,originals:x.media.length}));
-  for(const m of x.media)assert(same(parse(name(run,"integrity-"+m.id)),verifyReceipt(x,m)));
+  // A completed run has already checked every immutable original receipt.
+  // Purge checks the final seal and hashed snapshot; full audit/restore stays unchanged.
+  if(!summaryOnly)for(const m of x.media)assert(same(parse(name(run,"integrity-"+m.id)),verifyReceipt(x,m)));
   return true
  }
- function verifyReady(run){return guard(()=>{const x=load(run);return verified(x,run)?ok({sourceGeneration:x.manifest.sourceGeneration,snapshotHash:x.manifest.snapshotHash,mediaHash:x.manifest.mediaHash}):no("BACKUP_NOT_VERIFIED")})}
+ function verifyReady(run,{summaryOnly=false}={}){return guard(()=>{const x=load(run);if(summaryOnly)assert(x.manifest.sourceId===sourceId,"SOURCE_MISMATCH");return verified(x,run,{summaryOnly})?ok({sourceGeneration:x.manifest.sourceGeneration,snapshotHash:x.manifest.snapshotHash,mediaHash:x.manifest.mediaHash,...(summaryOnly?{originals:x.media.length}:{})}):no("BACKUP_NOT_VERIFIED")})}
  function verifyStep(run,offset=0,limit=4,{sequential=false}={}){return guard(()=>{
   const x=load(run);assert(int(offset)&&offset<=x.media.length&&int(limit)&&limit>=1&&limit<=20,"INVALID_REFERENCE");const end=Math.min(x.media.length,offset+limit);
   for(const m of x.media.slice(offset,end)){assert(original(m),"MEDIA_NOT_CONNECTED");write(name(run,"integrity-"+m.id),JSON.stringify(verifyReceipt(x,m)))}

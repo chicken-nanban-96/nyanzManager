@@ -37,7 +37,7 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
  async function auxiliary(fn,signal){
   if(held)return no("BUSY");if(!model||phase!=="ready"||pending)return no("REFRESH_REQUIRED");
   held=true;const e=epoch;
-  const call=async(a,p,options={})=>{if(e!==epoch||signal?.aborted)return no("CANCELLED");const z=typeof a==="string"&&a.startsWith("media.")?await callBusy(a,p,options,e):await client.call(a,p);if(e!==epoch||signal?.aborted)return no("CANCELLED");if(await confirmSessionLost(z,e))disconnect();return e===epoch||expired(z)?z:no("CANCELLED")};
+  const call=async(a,p,options={})=>{if(e!==epoch||signal?.aborted)return no("CANCELLED");const z=typeof a==="string"&&(a.startsWith("media.")||a==="trash.purgePreview")?await callBusy(a,p,options,e):await client.call(a,p);if(e!==epoch||signal?.aborted)return no("CANCELLED");if(await confirmSessionLost(z,e))disconnect();return e===epoch||expired(z)?z:no("CANCELLED")};
   try{if(!await waitPreview(e)||signal?.aborted)return no("CANCELLED");return await fn(call)}catch{return no("OUTCOME_UNKNOWN")}finally{held=false}
  }
  let previewHeld=false,previewRequest=null,previewAbort=null,previewQuotaBlocked=false;
@@ -158,7 +158,7 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
    // backends still require a complete projection.
    const options=inlineView?{includeView:true,...(projection.historyMode==="paged"?{historyMode:"paged"}:{}),...((!trashWrite||action!=="trash.purge"&&projection.mediaLimits?.trashDelta===true&&projection.compactDelta===true&&projection.historyMode==="paged")&&deltaView?{deltaBase:projection.generation,...(projection.compactDelta===true&&projection.historyMode==="paged"?{compactDelta:true,...(projection.mediaLimits?.notificationPatch===true&&["notification.mark","notification.settings.update","notification.settings.reset"].includes(action)?{notificationPatch:true}:{})}:{})}:{})}:{};
    // Only ledger-backed record writes retry a definitive BUSY, with identical payload/revision/operationId.
-   const z=await callBusy(action,payload,options,e,["record.create","record.update","settings.update"].includes(action)&&typeof payload.operationId==="string");if(e!==epoch)return no("CANCELLED");
+   const z=await callBusy(action,payload,options,e,["record.create","record.update","settings.update","trash.purge"].includes(action)&&typeof payload.operationId==="string");if(e!==epoch)return no("CANCELLED");
    if(await confirmSessionLost(z,e)){disconnect();return z}if(e!==epoch)return no("CANCELLED");
    if(z.code==="OUTCOME_UNKNOWN"){pending={action,payload:clone(payload)};status("unknown",z.code);return z}
    // Re-read on known success or conflict. A failed refresh never converts a

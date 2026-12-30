@@ -407,7 +407,7 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
      if(apply){const prior=locate(s,p.operationId);if(prior)return prior.kind==="notes"&&prior.entry.signature===signature?resultOf(prior.entry):no("OPERATION_MISMATCH");if(p.expectedGeneration!==generation)return no("STALE_GENERATION")}
      // Production requires a completed independent backup and no incomplete
      // backup capture. Never delete any Drive file or historical generation.
-     if(typeof backupControl==="function"){const gate=backupControl("purgeGuard");if(!gate.ok)return gate}
+     if(typeof backupControl==="function"){const gate=backupControl("purgeGuard",{preview:!apply});if(!gate.ok)return gate}
      const trash=api.trash(),chosen=new Set(p.targets.map(x=>x.id));
      if(p.targets.some(x=>!trash.some(y=>x.id===y.id&&x.type===y.type&&x.revision===y.revision)))return no("STALE_REVISION");
      const groups=[["domain","shards","operations"],["medical","records","ops"],["notes","records","ops"]],next=clone(s);
