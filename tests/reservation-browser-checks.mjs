@@ -134,6 +134,10 @@ try{
   assert.equal(await a.evaluate("document.querySelector('#manual-post-test a[href^=\"https://line.me/\"]').textContent"),"LINE送信（文面付き）");
   assert.equal(await a.evaluate("document.querySelector('#manual-post-test').textContent.includes('iPhoneカレンダーに登録')"),true);
   assert.equal(await a.evaluate("document.querySelectorAll('#manual-post-test .reservation-link-actions>*').length"),2);
+  assert.equal(await a.evaluate("(()=>{const [a,b]=[...document.querySelector('#manual-post-test .reservation-link-actions').children].map(e=>e.getBoundingClientRect());return Math.abs(a.top-b.top)<1&&b.left>=a.right&&Math.abs(a.width-b.width)<1})()"),true);
+  await a.resize(320);
+  assert.equal(await a.evaluate("(()=>{const [a,b]=[...document.querySelector('#manual-post-test .reservation-link-actions').children].map(e=>e.getBoundingClientRect());return Math.abs(a.top-b.top)<1&&b.left>=a.right&&Math.abs(a.width-b.width)<1&&document.documentElement.scrollWidth<=innerWidth})()"),true);
+  await a.resize(390);
   assert.equal(await a.evaluate("document.querySelectorAll('#manual-post-test .reservation-link-actions button').length"),1);
   assert.equal(await a.evaluate("document.querySelector('#manual-post-test .reservation-message-box pre').textContent===new URL(document.querySelector('#manual-post-test a[href^=\\\"https://line.me/\\\"]').href).searchParams.get('text')"),true);
   assert.equal(await a.evaluate("document.querySelector('#manual-post-test .reservation-message-copy button').textContent"),"文面コピー");
