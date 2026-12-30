@@ -11,6 +11,17 @@ cd "$work"
 mkdir current
 cd current
 clasp clone-script "$id"
+# The previous setup helper contains credentials and must never be deployed.
+# Remove only that exact helper; preserve every other file.
+python3 - <<'PY'
+from pathlib import Path
+for name in ('ReservationSetup.js','ReservationSetup.gs'):
+ p=Path(name)
+ if p.is_file():
+  assert 'function setupNyanzReservation(' in p.read_text(), 'Unexpected setup file; stop'
+  p.unlink()
+print('TEMP_SETUP_CLEARED')
+PY
 cp -a . ../original
 echo BACKUP_OK
 for kind in old new; do
@@ -66,6 +77,31 @@ done
 echo SYNTAX_OK
 clasp push --force
 echo PUSH_OK
+# Verify the actual remote project after push, not just the local directory.
+mkdir ../verify
+(cd ../verify && clasp clone-script "$id")
+python3 - <<'PY'
+from pathlib import Path
+root=Path('../verify')
+assert not any(p.stem=='ReservationSetup' for p in root.iterdir()), 'Setup helper still exists remotely; stop before deploy'
+for p in Path('.').iterdir():
+ if p.suffix in ('.js','.gs','.json') and p.name!='.clasp.json':
+  assert (root/p.name).read_bytes()==p.read_bytes(), 'Remote file differs; stop before deploy'
+print('REMOTE_VERIFIED')
+PY
 clasp update-deployment "$did" --description "NyanzManager authenticated weekly reservation handoff"
+# Clear only copies of the credential setup helper from our reservation-week
+# working/backup folders, including the earlier failed upgrade.
+python3 - <<'PY'
+from pathlib import Path
+root=Path.home()/'nyanz-gas-backups'
+for folder in root.glob('reservation-week-*'):
+ for sub in ('current','original','verify'):
+  for name in ('ReservationSetup.js','ReservationSetup.gs'):
+   p=folder/sub/name
+   if p.is_file() and not p.is_symlink() and 'function setupNyanzReservation(' in p.read_text():
+    p.unlink()
+print('TEMP_SETUP_BACKUPS_CLEARED')
+PY
 echo RESERVATION_WEEK_GAS_OK
 echo "Backup: $work/original"
