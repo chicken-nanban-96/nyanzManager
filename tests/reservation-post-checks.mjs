@@ -1,6 +1,18 @@
 import assert from "node:assert/strict";
-import {manualCompletionData} from "../src/app/reservation-post.mjs";
+import {manualCompletionData,confirmedAppointmentPlan,confirmedAppointmentStatus,registerConfirmedAppointments} from "../src/app/reservation-post.mjs";
 import {calendarFileForData,withRemarks} from "../src/app/reservation-flow.mjs";
 const a={id:"a",revision:1,hospitalId:"h",hospital:"ALL動物病院 行徳",date:"2027-01-16",time:"17:30",cats:["こし"],doctor:"荻野先生",purpose:"定期受診"};
 const b={...a,id:"b",time:"17:00",cats:["みゃー"]};
 const d=manualCompletionData([a,b]);assert.equal(d.start,"2027-01-16T17:00:00+09:00");assert.equal(d.appointments.length,2);assert.ok(d.message.includes("17:00（みゃー）"));assert.ok(d.message.includes("17:30（こし）"));assert.ok(d.message.includes("ねこ：みゃー / こし"));assert.equal(d.reservationUrl,"https://www.wizoo.co.jp/yoyaku/");assert.equal(manualCompletionData([{...a,hospital:"ALL 動物病院 新鎌ヶ谷"}]).reservationUrl,"https://www.wizoo.co.jp/yoyaku_shinkamagaya/");assert.ok(manualCompletionData([{...a,hospital:"別の病院",reservationUrl:"https://example.com/reserve"}]).message.includes("予約：https://example.com/reserve"));assert.equal(manualCompletionData([{...a,hospital:"別の病院",reservationUrl:"https://example.com/reserve?token=secret"}]).reservationUrl,"");assert.ok(calendarFileForData(d).includes("DTSTART:20270116T080000Z"));assert.equal(manualCompletionData([a]).title,"猫病院（ALL動物病院 行徳：こし）");assert.equal(d.durationMinutes,0);assert.ok(!calendarFileForData(d).includes("DTEND:"));assert.ok(d.message.includes("\n\n備考：\n荻野先生／定期受診\n\n予約："));assert.ok(d.message.startsWith("ALL動物病院 行徳 の予約が完了しました。\n\n病院："));assert.throws(()=>manualCompletionData([a,{...b,hospitalId:"other"}]),/DIFFERENT_VISIT/);assert.ok(withRemarks(d,"備考テスト").message.includes("備考：\n備考テスト"));assert.ok(!manualCompletionData([{...a,hospital:"別の病院"}]).message.includes("予約："));console.log("PASS: manual appointments and automatic booking share completion data, earliest time and calendar output");
+
+const flow={phase:"done",id:"fixture-completed",confirmed:[{hospital:"gyotoku",date:"2027-01-16",time:"17:00",pet:"myaa"},{hospital:"gyotoku",date:"2027-01-16",time:"17:30",pet:"koshi"}]};
+const records=[],calls=[],masters={hospital:[{id:"h",name:"ALL動物病院 行徳",primaryDoctorName:"荻野 直孝"}],cat:[{id:"m",name:"みゃー"},{id:"k",name:"こし"}],appointmentPurpose:[{id:"p",name:"レギュラーチェック"}],appointment:records};
+let failSecond=true;
+const data={list:t=>masters[t]||[],ids:r=>r.scope.catIds,save:async(t,p,old,op)=>{calls.push(op);if(p.scope.catIds[0]==="k"&&failSecond){failSecond=false;return {ok:false,code:"BUSY"}}records.push({hospitalId:p.hospitalId,scheduled:{date:p.date,time:p.time},scope:p.scope});return {ok:true}}};
+const plan=confirmedAppointmentPlan(data,flow);assert.equal(plan.length,2);assert.equal(plan[0].fields.doctor.kind,"primary");assert.deepEqual(plan[0].fields.purposeIds,["p"]);
+assert.equal((await registerConfirmedAppointments(data,flow)).code,"BUSY");assert.equal(confirmedAppointmentStatus(data,flow).saved,1);
+assert.deepEqual(await registerConfirmedAppointments(data,flow),{ok:true,total:2,saved:2});assert.equal(calls.length,3);assert.equal(calls[1],calls[2]);
+assert.equal((await registerConfirmedAppointments(data,flow)).saved,2);assert.equal(records.length,2);assert.equal(calls.length,3);
+assert.equal((await registerConfirmedAppointments(data,{...flow,phase:"pending"})).code,"INVALID_CONFIRMED_BOOKING");
+assert.equal((await registerConfirmedAppointments({...data,list:t=>t==="hospital"?[]:data.list(t)},flow)).code,"HOSPITAL_MASTER_REQUIRED");
+console.log("PASS: confirmed appointments, master matching, stable retry IDs, partial failure, duplicate avoidance");

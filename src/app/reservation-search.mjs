@@ -1,5 +1,6 @@
 import {petNames,makeFlow,requestFor,matchesResponse,launched,confirmed,unsuccessful,cancellationNeeded,finishSingle,restoreFlow,completionData} from "./reservation-flow.mjs";
 import {appendPostActions} from "./reservation-post.mjs";
+const registrationTasks=new Map();
 // Loaded only on the existing hospital booking page. No credentials are accepted
 // or stored by this module; only weekday/month preferences live in localStorage.
 const weekdayNames=["日","月","火","水","木","金","土"];
@@ -8,7 +9,7 @@ const bookingUrls={gyotoku:"https://www.wizoo.co.jp/yoyaku/index.cgi",shinkamaga
 const button=(text,click,cls)=>{const b=document.createElement("button");b.type="button";b.textContent=text;if(cls)b.className=cls;b.addEventListener("click",click);return b};
 const element=(tag,text,cls)=>{const e=document.createElement(tag);if(text)e.textContent=text;if(cls)e.className=cls;return e};
 const isoMonth=(y,m)=>y+"-"+String(m).padStart(2,"0");
-export function mountReservationSearch(root,{search,openWeek,actor,cats=[]}){
+export function mountReservationSearch(root,{search,openWeek,actor,cats=[],registerAppointments,registrationStatus}){
  root.classList.add("reservation-search");
  const key="nyanz-reservation-preference-v1-"+actor;
  let saved={};try{saved=JSON.parse(localStorage.getItem(key)||"{}")||{}}catch{}
@@ -22,7 +23,7 @@ export function mountReservationSearch(root,{search,openWeek,actor,cats=[]}){
  if(flow.phase==="select"&&modeForCats())flow=makeFlow(modeForCats(),flow.id);
  function saveFlow(){try{sessionStorage.setItem(flowKey,JSON.stringify({flow,postDone,checkedCats:[...checkedCats]}))}catch{}}
  const locked=()=>busy||opening||flow.phase!=="select";
- function resetFlow(){flow=makeFlow(flow.mode,crypto.randomUUID());checkedCats=new Set(selectionForMode(flow.mode));postDone={line:false,calendar:false};chosen=null;result=null;clearPrepared();saveFlow();draw()}
+ function resetFlow(){registrationError="";flow=makeFlow(flow.mode,crypto.randomUUID());checkedCats=new Set(selectionForMode(flow.mode));postDone={line:false,calendar:false};chosen=null;result=null;clearPrepared();saveFlow();draw()}
  function persist(){try{localStorage.setItem(key,JSON.stringify({hospital,days:[...days]}))}catch{}}
  function count(){return new Date(year,month,0).getDate()}
  function eligible(d){const e=exceptions.get(d);return e!=="ng"&&(e==="ok"||days.has(new Date(year,month-1,d).getDay()))}
@@ -86,6 +87,7 @@ export function mountReservationSearch(root,{search,openWeek,actor,cats=[]}){
  }
  function launchOfficial(url){const link=document.createElement("a");link.href=url;link.target="_blank";link.rel="noreferrer noopener";link.referrerPolicy="no-referrer";document.body.append(link);link.click();link.remove()}
  const describe=x=>labelHospital[x.hospital]+" "+x.date+" "+x.time+"　"+petNames[x.pet];
+ let registrationError="",observedTask=null;
  function drawWorkflow(parent){
   const panel=element("div",null,"reservation-chosen reservation-workflow");panel.setAttribute("aria-live","polite");parent.append(panel);
   if(flow.phase==="select"&&checkedCats.size&&!modeForCats()){if(chosen){panel.append(element("strong",chosen.date+" "+chosen.times[0]),element("p","選択中の猫："+master.filter(c=>checkedCats.has(c.id)).map(c=>c.name).join("・")));const link=element("a","公式予約サイトを開く（手動）","external-link");link.href=bookingUrls[hospital];link.target="_blank";link.rel="noopener noreferrer";link.referrerPolicy="no-referrer";panel.append(link,element("p","予約確定後は通院予定から追加してください。","muted"))}return}
@@ -104,8 +106,18 @@ export function mountReservationSearch(root,{search,openWeek,actor,cats=[]}){
   }
   if(flow.phase==="done"){
    const d=completionData(flow);panel.append(element("h2","必要な予約が完了"));
-   appendPostActions(panel,{d,actor,postDone,onDone:(key,value)=>{postDone[key]=value;saveFlow();draw()}});
-   const next=button("予約処理を終了",resetFlow,"primary wide");next.disabled=!postDone.line||!postDone.calendar;panel.append(next);return
+   const taskKey=actor+"|"+flow.id,status=typeof registrationStatus==="function"?registrationStatus(flow):{ok:false,code:"REGISTRATION_UNAVAILABLE"},task=registrationTasks.get(taskKey),saved=status.ok&&status.total>0&&status.saved===status.total;
+   if(task&&observedTask!==task){observedTask=task;void task.then(z=>{if(observedTask!==task)return;observedTask=null;registrationError=z.ok?"":z.code||"OUTCOME_UNKNOWN";if(root.isConnected)draw()})}
+   const save=button(task?"通院予定を登録中…":saved?"にゃんまねに登録済み":"にゃんまねに通院予定を登録",()=>{
+    if(saved||registrationTasks.has(taskKey)||typeof registerAppointments!=="function")return;
+    registrationError="";const snapshot=flow;
+    const promise=Promise.resolve().then(()=>registerAppointments(snapshot)).catch(()=>({ok:false,code:"OUTCOME_UNKNOWN"}));
+    registrationTasks.set(taskKey,promise);void promise.then(()=>{if(registrationTasks.get(taskKey)===promise)registrationTasks.delete(taskKey)});draw()
+   },"primary wide");save.disabled=saved||!!task||typeof registerAppointments!=="function";panel.append(save);
+   const errors={HOSPITAL_MASTER_REQUIRED:"病院マスタを確認してください。",CAT_MASTER_REQUIRED:"猫マスタを確認してください。",REFRESH_REQUIRED:"保存結果を確認するため画面を更新してください。",OUTCOME_UNKNOWN:"保存結果が未確認です。最新の通院予定を確認してから再試行してください。",REGISTRATION_UNAVAILABLE:"通院予定の保存機能が利用できません。"};
+   if(status.ok)panel.append(element("p","登録済み "+status.saved+" / "+status.total+" 件","muted"));if(registrationError||!status.ok)panel.append(element("p",errors[registrationError||status.code]||"通院予定を保存できませんでした。再試行できます。","error"));
+   if(saved)appendPostActions(panel,{d,actor,postDone,onDone:(key,value)=>{postDone[key]=value;saveFlow();draw()}});
+   const next=button("予約処理を終了",resetFlow,"primary wide");next.disabled=!saved||!!task;panel.append(next);return
   }
   const candidate=prepared?.selection||requestFor(flow,chosen?{hospital,date:chosen.date,time:chosen.times[0]}:null);
   if(!candidate||flow.phase==="select"&&!modeForCats())return;

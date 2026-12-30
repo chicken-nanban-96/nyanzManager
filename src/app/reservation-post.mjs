@@ -1,6 +1,38 @@
-import {calendarFileForData,completionTitle,withRemarks,hospitalBookingKey,publicReservationLink} from "./reservation-flow.mjs";
+import {calendarFileForData,completionTitle,withRemarks,hospitalBookingKey,publicReservationLink,validSelection,petNames} from "./reservation-flow.mjs";
 const element=(tag,text,cls)=>{const e=document.createElement(tag);if(text)e.textContent=text;if(cls)e.className=cls;return e};
 const button=(text,fn,cls)=>{const b=element("button",text,cls);b.type="button";b.addEventListener("click",fn);return b};
+// A hospital-side confirmation is distinct from saving the local calendar.
+// Match the master unambiguously and never silently create master records.
+export function confirmedAppointmentPlan(data,flow){
+ if(flow?.phase!=="done"||!Array.isArray(flow.confirmed)||!flow.confirmed.length||!flow.confirmed.every(validSelection)||typeof flow.id!=="string"||!flow.id)throw Error("INVALID_CONFIRMED_BOOKING");
+ const clinic=flow.confirmed[0].hospital;
+ if(flow.confirmed.some(x=>x.hospital!==clinic))throw Error("INVALID_CONFIRMED_BOOKING");
+ const hospitals=data.list("hospital").filter(h=>hospitalBookingKey(h.name)===clinic);
+ if(hospitals.length!==1)throw Error("HOSPITAL_MASTER_REQUIRED");
+ const h=hospitals[0],cats=data.list("cat"),purposes=data.list("appointmentPurpose").filter(x=>String(x.name).normalize("NFKC").trim()==="レギュラーチェック");
+ return flow.confirmed.map(r=>{
+  const norm=x=>String(x).normalize("NFKC").trim().replace(/ミャー/g,"みゃー");
+  const matches=cats.filter(c=>norm(c.name)===petNames[r.pet]);
+  if(matches.length!==1)throw Error("CAT_MASTER_REQUIRED");
+  const catId=matches[0].id,doctor=String(h.primaryDoctorName||"").includes("荻野")?{kind:"primary",name:""}:{kind:"other",name:"荻野先生"};
+  const fields={scope:{mode:"selected",catIds:[catId]},hospitalId:h.id,date:r.date,time:r.time,doctor,purposeIds:purposes.length===1?[purposes[0].id]:[],purposeText:purposes.length===1?"":"レギュラーチェック",body:""};
+  return {catId,fields,operationId:"reservation-"+flow.id+"-"+r.pet};
+ });
+}
+function appointmentExists(data,row){const p=row.fields;return data.list("appointment").some(x=>x.hospitalId===p.hospitalId&&x.scheduled?.date===p.date&&x.scheduled?.time===p.time&&data.ids(x).includes(row.catId))}
+export function confirmedAppointmentStatus(data,flow){
+ try{const plan=confirmedAppointmentPlan(data,flow);return {ok:true,total:plan.length,saved:plan.filter(r=>appointmentExists(data,r)).length}}catch(e){return {ok:false,code:e.message}}
+}
+export async function registerConfirmedAppointments(data,flow){
+ let plan;try{plan=confirmedAppointmentPlan(data,flow)}catch(e){return {ok:false,code:e.message}}
+ for(const row of plan){
+  if(appointmentExists(data,row))continue;
+  const z=await data.save("appointment",row.fields,null,row.operationId);
+  if(!z?.ok||z.refreshRequired)return {ok:false,code:z?.refreshRequired?"REFRESH_REQUIRED":z?.code||"OUTCOME_UNKNOWN"};
+ }
+ const status=confirmedAppointmentStatus(data,flow);
+ return status.ok&&status.saved===status.total?status:{ok:false,code:status.code||"REFRESH_REQUIRED"};
+}
 export function manualCompletionData(rows){
  if(!Array.isArray(rows)||!rows.length)throw Error("NO_APPOINTMENTS");
  const rs=rows.slice().sort((a,b)=>(a.date+" "+a.time).localeCompare(b.date+" "+b.time)),first=rs[0];
@@ -17,11 +49,8 @@ export function appendPostActions(panel,{d,actor,postDone,onDone}){
  const line=element("a","LINEで共有（宛先を選択）","external-link");line.href="https://line.me/R/share?text="+encodeURIComponent(d.message);line.target="_blank";line.rel="noopener noreferrer";line.referrerPolicy="no-referrer";notes.addEventListener("input",()=>{d=withRemarks(d,notes.value);preview.textContent=d.message;line.href="https://line.me/R/share?text="+encodeURIComponent(d.message);try{sessionStorage.setItem(notesKey,notes.value)}catch{}});
  const calendar=button("カレンダー用ファイルを出力",async()=>{const file=new File([calendarFileForData(d)],"nyanz-reservation.ics",{type:"text/calendar"});if(navigator.canShare?.({files:[file]})){try{await navigator.share({files:[file]});return}catch(e){if(e?.name==="AbortError")return}}const url=URL.createObjectURL(file),a=document.createElement("a");a.href=url;a.download=file.name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000)});
  const mark=(key,label)=>{const l=element("label",null,"reservation-post-check check"),input=document.createElement("input");input.type="checkbox";input.checked=postDone[key]===true;input.addEventListener("change",()=>onDone(key,input.checked));l.append(input,element("span",label));return l};
- panel.append(msg,line,mark("line","LINE送信済み"),calendar,mark("calendar","iPhoneカレンダー登録済み"));
- const key="nyanz-reservation-shortcut-v1-"+actor;let storedName="にゃんまね予約後処理";try{storedName=localStorage.getItem(key)||storedName}catch{}
- const details=element("details");details.open=true;details.append(element("summary","予約後処理のショートカット連携"));const label=element("label","ショートカット名"),name=document.createElement("input");name.type="text";name.value=storedName;name.placeholder="入力対応済みショートカット名";name.maxLength=100;label.append(name);
- const shortcut=button("LINE・カレンダー連携を実行",()=>{const n=name.value.trim();if(!n)return;try{localStorage.setItem(key,n)}catch{}const a=document.createElement("a");a.href="shortcuts://run-shortcut?name="+encodeURIComponent(n)+"&input=text&text="+encodeURIComponent(JSON.stringify(d));document.body.append(a);a.click();a.remove()});shortcut.disabled=!storedName.trim();name.addEventListener("input",()=>{shortcut.disabled=!name.value.trim()});
- details.append(element("p","既存ショートカットを複製して入力対応したものを指定します。LINEの固定宛先とログイン情報はiPhone側だけで管理します。病院名・猫別日時・備考・予約リンク・予定名を渡します。LINEを送るかはショートカットで選択し、実行結果を確認してから済みのチェックを付けてください。","muted"),label,shortcut);panel.append(details)
+ panel.append(calendar,mark("calendar","iPhoneカレンダー登録済み"),element("p","LINEの直接送信は未設定です。必要な場合のみ共有・コピーできます。","muted"),msg,line,mark("line","LINE送信済み"));
+
 }
 export function mountManualPost(root,{rows,selectedId,actor}){
  root.classList.add("reservation-workflow","reservation-search");
