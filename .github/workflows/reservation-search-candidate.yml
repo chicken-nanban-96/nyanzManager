@@ -14,6 +14,7 @@ jobs:
           node-version: '22'
       - run: bash -n scripts/install-reservation-week-owner.sh
       - run: bash -n scripts/install-reservation-slot-owner.sh
+      - run: bash -n scripts/install-reservation-pet-owner.sh
       - run: node tests/reservation-search-checks.mjs
       - run: node tests/reservation-slot-anchor-checks.mjs
       - run: node tests/reservation-pet-checks.mjs
