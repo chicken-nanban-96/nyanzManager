@@ -216,7 +216,7 @@ export function findPetNavigation(html,selection,chartNo,session,slotUrl){
  const text=htmlToScheduleText(clean).normalize("NFKC"),compact=text.replace(/\s+/g,"");
  if(!/ペットを選択してください/.test(compact)||/来院理由を選択してください|予約を確定する|予約完了|予約が完了/.test(compact))return null;
  if(!/\[予約項目\]レギュラーチェック/.test(compact)||!/\[担当医\]荻野直孝/.test(compact))return null;
- const dt=compact.match(/\[予約日時\](\d{4})[/-](\d{1,2})[/-](\d{1,2})(\d{1,2}):(\d{2})/);
+ const dt=text.match(/\[予約日時\]\s*(\d{4})[/-](\d{1,2})[/-](\d{1,2})\s+(\d{1,2}):(\d{2})/);
  if(!dt)return null;
  const k=dt[1]+"-"+dt[2].padStart(2,"0")+"-"+dt[3].padStart(2,"0"),time=dt[4].padStart(2,"0")+":"+dt[5];
  if(k!==p.date||time!==p.time)return null;

@@ -41,3 +41,10 @@ assert.equal(invoke({...slot,time:"10:00"},"reservation.openWeek").code,"SLOT_NO
 broken=true;assert.equal(invoke(slot,"reservation.openWeek").code,"WEEK_CHECK_FAILED");
 assert.equal(cache.size,0);assert.equal(lockHeld,false);
 console.log("PASS: fresh authorized week handoff, selected time recheck, no PIN in link, unavailable and failed week handling");
+
+broken=false;
+assert.equal(invoke({...slot,pet:"other"},"reservation.openWeek").code,"INVALID_CRITERIA");
+const withPet=invoke({...slot,pet:"myaa"},"reservation.openWeek");
+assert.equal(withPet.ok,true);assert.equal(withPet.data.pet,"myaa");assert.equal(withPet.data.level,"week");
+assert.equal(cache.size,0);
+console.log("PASS: authenticated optional pet parameter and weekly fallback");

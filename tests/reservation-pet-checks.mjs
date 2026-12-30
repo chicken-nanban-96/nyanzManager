@@ -8,6 +8,7 @@ const stage='<p>[予約項目]レギュラーチェック</p><p>[予約日時]20
 const a=(pet,label)=>'<a href="index.cgi?'+query(pet)+'">'+label+'</a>';
 const html=stage+a(1,"ミャー")+a(2,"こし");
 assert.equal(findPetNavigation(html,p,c,s,slot),petUrl(1));
+assert.equal(findPetNavigation(html.replace("2027/1/16","2027/1/6"),{...p,date:"2027-01-06"},c,s,slot),petUrl(1));
 assert.equal(findPetNavigation(html,{...p,pet:"koshi"},c,s,slot),petUrl(2));
 assert.equal(findPetNavigation(html.replace("17:00","17:30"),p,c,s,slot),null);
 assert.equal(findPetNavigation(html.replace("荻野","別人"),p,c,s,slot),null);
