@@ -7,12 +7,21 @@ const d=manualCompletionData([a,b]);assert.equal(d.start,"2027-01-16T17:00:00+09
 
 const flow={phase:"done",id:"fixture-completed",confirmed:[{hospital:"gyotoku",date:"2027-01-16",time:"17:00",pet:"myaa"},{hospital:"gyotoku",date:"2027-01-16",time:"17:30",pet:"koshi"}]};
 const records=[],calls=[],masters={hospital:[{id:"h",name:"ALL動物病院 行徳",primaryDoctorName:"荻野 直孝"}],cat:[{id:"m",name:"みゃー"},{id:"k",name:"こし"}],appointmentPurpose:[{id:"p",name:"レギュラーチェック"}],appointment:records};
-let failSecond=true;
-const data={list:t=>masters[t]||[],ids:r=>r.scope.catIds,save:async(t,p,old,op)=>{calls.push(op);if(p.scope.catIds[0]==="k"&&failSecond){failSecond=false;return {ok:false,code:"BUSY"}}records.push({hospitalId:p.hospitalId,scheduled:{date:p.date,time:p.time},scope:p.scope});return {ok:true}}};
-const plan=confirmedAppointmentPlan(data,flow);assert.equal(plan.length,2);assert.equal(plan[0].fields.doctor.kind,"primary");assert.deepEqual(plan[0].fields.purposeIds,["p"]);
-assert.equal((await registerConfirmedAppointments(data,flow)).code,"BUSY");assert.equal(confirmedAppointmentStatus(data,flow).saved,1);
-assert.deepEqual(await registerConfirmedAppointments(data,flow),{ok:true,total:2,saved:2});assert.equal(calls.length,3);assert.equal(calls[1],calls[2]);
-assert.equal((await registerConfirmedAppointments(data,flow)).saved,2);assert.equal(records.length,2);assert.equal(calls.length,3);
+let failOnce=true;
+const data={list:t=>masters[t]||[],ids:r=>r.scope.catIds,save:async(t,p,old,op)=>{calls.push(op);if(failOnce){failOnce=false;return {ok:false,code:"BUSY"}}records.push({hospitalId:p.hospitalId,scheduled:{date:p.date,time:p.time},scope:p.scope,body:p.body});return {ok:true}}};
+const plan=confirmedAppointmentPlan(data,flow);
+assert.equal(plan.length,1);assert.equal(plan[0].fields.time,"17:00");assert.deepEqual(plan[0].fields.scope.catIds,["m","k"]);
+assert.equal(plan[0].fields.doctor.kind,"primary");assert.deepEqual(plan[0].fields.purposeIds,["p"]);
+assert.equal(plan[0].fields.body,"猫別予約時刻\nみゃー：17:00\nこし：17:30");
+assert.equal((await registerConfirmedAppointments(data,flow)).code,"BUSY");assert.equal(confirmedAppointmentStatus(data,flow).saved,0);
+assert.deepEqual(await registerConfirmedAppointments(data,flow),{ok:true,total:1,saved:1});assert.equal(calls.length,2);assert.equal(calls[0],calls[1]);
+assert.equal((await registerConfirmedAppointments(data,flow)).saved,1);assert.equal(records.length,1);assert.equal(calls.length,2);
+const grouped=manualCompletionData([{...b,cats:["みゃー","こし"],memo:records[0].body}]);assert.equal(grouped.start,d.start);assert.ok(grouped.message.includes("17:30（こし）"));
+const same=confirmedAppointmentPlan(data,{...flow,confirmed:flow.confirmed.map(x=>({...x,time:"17:00"}))});assert.equal(same.length,1);assert.equal(same[0].fields.body,"");
+const single=confirmedAppointmentPlan(data,{...flow,confirmed:[flow.confirmed[1]]});assert.deepEqual(single[0].fields.scope.catIds,["k"]);assert.equal(single[0].fields.time,"17:30");
 assert.equal((await registerConfirmedAppointments(data,{...flow,phase:"pending"})).code,"INVALID_CONFIRMED_BOOKING");
 assert.equal((await registerConfirmedAppointments({...data,list:t=>t==="hospital"?[]:data.list(t)},flow)).code,"HOSPITAL_MASTER_REQUIRED");
-console.log("PASS: confirmed appointments, master matching, stable retry IDs, partial failure, duplicate avoidance");
+records.splice(0,1,{hospitalId:"h",scheduled:{date:"2027-01-16",time:"17:00"},scope:{catIds:["m"]}},{hospitalId:"h",scheduled:{date:"2027-01-16",time:"17:30"},scope:{catIds:["k"]}});
+assert.equal((await registerConfirmedAppointments(data,flow)).code,"EXISTING_APPOINTMENTS");assert.equal(records.length,2);assert.equal(calls.length,2);
+assert.throws(()=>confirmedAppointmentPlan(data,{...flow,confirmed:[flow.confirmed[0],{...flow.confirmed[1],date:"2027-01-17"}]}),/INVALID_CONFIRMED_BOOKING/);
+console.log("PASS: one grouped appointment, earliest time, per-cat memo, stable retry, duplicate guard and single cat");
