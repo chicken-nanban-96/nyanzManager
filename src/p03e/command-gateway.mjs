@@ -181,10 +181,11 @@ function createCommandGateway({auth,journal,makeData,withRequestLock,mode,byteSi
      return typeof backupControl==="function"?backupControl("schedule",p):no("NOT_IMPLEMENTED");
     }
     if(r.action==="backup.status"||r.action==="backup.request"){
-     if(!exact(p,[]))return no("VALIDATION_ERROR");
+     const request=r.action==="backup.request";
+     if(!exact(p,[])&&!(request&&exact(p,["fresh"])&&typeof p.fresh==="boolean"))return no("VALIDATION_ERROR");
      if(typeof backupControl!=="function")return no("NOT_IMPLEMENTED");
-     if(r.action==="backup.request"&&u.role!=="admin")return no("FORBIDDEN");
-     return backupControl(r.action==="backup.request"?"request":"status");
+     if(request&&u.role!=="admin")return no("FORBIDDEN");
+     return backupControl(request?"request":"status",p);
     }
     if(r.action==="storage.auditStatus"){
      if(!exact(p,[]))return no("VALIDATION_ERROR");if(typeof backupControl!=="function")return no("NOT_IMPLEMENTED");return backupControl("auditStatus");

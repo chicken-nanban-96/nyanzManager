@@ -45,7 +45,7 @@ function createLogicalArchive({archive,sourceId,archiveId,hash,hashBytes,byteSiz
  }
  function captureStep({run,sourceJournal,sourcePort,maxFiles=4,offset=0}={}){
   return guard(()=>{
-   assert(id(run)&&sourceJournal&&sourcePort&&int(maxFiles)&&maxFiles>=1&&maxFiles<=20,"INVALID_CONFIG");
+   assert(id(run)&&sourceJournal&&sourcePort&&int(maxFiles)&&maxFiles<=20,"INVALID_CONFIG");
    const manifestName=name(run,"manifest");if(archive.readText(manifestName)===null){assert(archive.readText(name(run,"complete"))===null);const z=sourcePlan(run,sourceJournal);if(!z.ok)return z}
    const x=load(run,{complete:false}),m=x.manifest;assert(m.sourceId===sourceId,"SOURCE_MISMATCH");const plan=parse(name(run,"capture-plan"));assert(plan&&hash(JSON.stringify(plan.sourceHead))===m.sourceHeadHash&&Array.isArray(plan.refs)&&plan.refs.length===m.media.length);
    for(let i=0;i<m.media.length;i++){const e=plan.refs[i],v=m.media[i];assert(same(e.meta,v)&&id(e.ref.key)&&e.ref.sha256===v.sha256&&e.ref.bytes===v.size)}

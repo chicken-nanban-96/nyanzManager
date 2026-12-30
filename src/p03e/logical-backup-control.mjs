@@ -6,13 +6,17 @@ const schedules={off:0,daily:1,weekly:7,monthly:30};
 function createLogicalBackupController({archive,sourceJournal,sourcePort,readState,writeState,withStateLock,withWorkerLock,uuid,packSelection=selection=>({selection:copy(selection)}),readSelection=plan=>plan.selection,now=()=>Date.now()}){
  const initial=()=>({schedule:"weekly",requestedAt:null,lastStep:null,lastCompleteAt:null,lastCompleteGeneration:null,lastCheckedAt:null,history:[],active:null,next:0,restorePlan:null});
  const state=()=>{const s=readState()??initial();if(!Object.hasOwn(schedules,s.schedule)||!int(s.next)||!Array.isArray(s.history)||s.history.length>12)throw Error("INTEGRITY_ERROR");return copy(s)};
- const save=s=>writeState(copy(s)),status=s=>({configured:true,schedule:s.schedule,requestedAt:s.requestedAt,lastStep:s.lastStep,lastCompleteAt:s.lastCompleteAt,lastCompleteGeneration:s.lastCompleteGeneration,lastCheckedAt:s.lastCheckedAt,active:s.active?{phase:s.active.phase,offset:s.active.offset,paused:s.active.paused,generation:s.active.generation}:null,history:s.history.map(({run,...v})=>v)});
+ const save=s=>writeState(copy(s)),status=s=>({configured:true,manualImmediate:true,restartRequested:s.restartRequested===true,schedule:s.schedule,requestedAt:s.requestedAt,lastStep:s.lastStep,lastCompleteAt:s.lastCompleteAt,lastCompleteGeneration:s.lastCompleteGeneration,lastCheckedAt:s.lastCheckedAt,active:s.active?{phase:s.active.phase,offset:s.active.offset,paused:s.active.paused,generation:s.active.generation}:null,history:s.history.map(({run,...v})=>v)});
  const current=s=>s.history.at(-1)??null;
  const report=(r,extra={})=>r.ok?ok({...r.data,...extra}):r;
  function control(action,p={}){
   try{const s=state(),last=current(s);
    if(action==="status")return ok(status(s));
-   if(action==="request"){if(s.requestedAt===null)s.requestedAt=now();if(s.active)s.active.paused=false;save(s);return ok(status(s))}
+   if(action==="request"){
+    if(p.fresh===true&&s.active){s.restartRequested=true;s.requestedAt=now()}
+    else if(s.requestedAt===null)s.requestedAt=now();
+    if(s.active)s.active.paused=false;save(s);return ok(status(s))
+   }
    if(action==="schedule"){if(!Object.hasOwn(schedules,p.schedule))return no("VALIDATION_ERROR");s.schedule=p.schedule;save(s);return ok(status(s))}
    if(action==="purgeGuard"){
     if(s.active?.paused)return no("BACKUP_PAUSED");
@@ -44,16 +48,17 @@ function createLogicalBackupController({archive,sourceJournal,sourcePort,readSta
    return no("VALIDATION_ERROR")
   }catch{return no("MAINTENANCE")}
  }
- function tick(){
+ function tick({manual=false}={}){
   try{return withWorkerLock(()=>{
    const plan=withStateLock(()=>{
     const s=state(),days=schedules[s.schedule],due=s.requestedAt!==null||days&&(s.lastCheckedAt===null||now()-s.lastCheckedAt>=days*86400000);
-    if(!s.active&&!due)return null;
-    if(!s.active){const run=uuid();if(typeof run!=="string"||!/^[A-Za-z0-9_-]{1,100}$/.test(run))throw Error("INVALID_CONFIG");s.active={run,generation:s.next++,phase:"capture",offset:0,paused:false};save(s)}
-    if(s.active.paused)return null;return copy(s.active)
+    if(!s.active&&!due&&!s.restartRequested)return null;
+    let fresh=false;
+    if(!s.active||s.restartRequested===true){const run=uuid();if(typeof run!=="string"||!/^[A-Za-z0-9_-]{1,100}$/.test(run))throw Error("INVALID_CONFIG");s.active={run,generation:s.next++,phase:"capture",offset:0,paused:false};delete s.restartRequested;fresh=true;save(s)}
+    if(s.active.paused)return null;return {...copy(s.active),fresh}
    });if(!plan)return {ok:true,code:"NOT_DUE"};
    const at=now();let r;
-   try{r=plan.phase==="capture"?archive.captureStep({run:plan.run,sourceJournal,sourcePort,maxFiles:2,offset:plan.offset}):archive.verifyStep(plan.run,plan.offset,2,{sequential:true})}catch{r=no("MAINTENANCE")}
+   try{r=plan.phase==="capture"?archive.captureStep({run:plan.run,sourceJournal,sourcePort,maxFiles:manual?(plan.fresh?0:1):2,offset:plan.offset}):archive.verifyStep(plan.run,plan.offset,2,{sequential:true})}catch{r=no("MAINTENANCE")}
    // Independent final archive verification may read many files. Never hold the application state lock for it.
    if(r.ok&&r.data?.complete&&plan.phase==="verify"){try{const v=archive.verifyReady(plan.run);if(!v.ok)r=v}catch{r=no("MAINTENANCE")}}
    return withStateLock(()=>{
@@ -68,7 +73,7 @@ function createLogicalBackupController({archive,sourceJournal,sourcePort,readSta
     }
     if(plan.phase==="capture"){s.active.offset=x.progress;if(x.complete){s.active.phase="verify";s.active.offset=0}}
     else if(plan.phase==="verify"){s.active.offset=x.progress;if(complete){
-     s.history.push({at:now(),backupGeneration:plan.generation,sourceGeneration:x.sourceGeneration,originals:x.total,run:plan.run});s.history=s.history.slice(-12);s.lastCompleteAt=now();s.lastCheckedAt=now();s.lastCompleteGeneration=plan.generation;s.active=null;if(s.requestedAt!==null&&s.requestedAt<=at)s.requestedAt=null;
+     s.history.push({at:now(),backupGeneration:plan.generation,sourceGeneration:x.sourceGeneration,originals:x.total,run:plan.run});s.history=s.history.slice(-12);s.lastCompleteAt=now();s.lastCheckedAt=now();s.lastCompleteGeneration=plan.generation;s.active=null;if(s.requestedAt!==null&&s.requestedAt<=at&&!s.restartRequested)s.requestedAt=null;
     }}
     save(s);return ok({...x,complete:!!complete})
    })
@@ -76,7 +81,7 @@ function createLogicalBackupController({archive,sourceJournal,sourcePort,readSta
  }
  // Owner may abandon a failed attempt without deleting files. A subsequent
  // run gets a new ID; prior verified history and original dedup are retained.
- function abandon(){return withWorkerLock(()=>withStateLock(()=>{const s=state();if(!s.active?.paused)return no("NOT_PAUSED");s.active=null;s.requestedAt=null;s.lastCheckedAt=now();save(s);return ok(status(s))}))}
+ function abandon(){return withWorkerLock(()=>withStateLock(()=>{const s=state();if(!s.active?.paused)return no("NOT_PAUSED");s.active=null;s.requestedAt=null;delete s.restartRequested;s.lastCheckedAt=now();save(s);return ok(status(s))}))}
  return {control,tick,abandon}
 }
 export {createLogicalBackupController};
