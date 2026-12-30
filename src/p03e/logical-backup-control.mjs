@@ -6,7 +6,7 @@ const schedules={off:0,daily:1,weekly:7,monthly:30};
 function createLogicalBackupController({archive,sourceJournal,sourcePort,readState,writeState,withStateLock,withWorkerLock,uuid,packSelection=selection=>({selection:copy(selection)}),readSelection=plan=>plan.selection,now=()=>Date.now()}){
  const initial=()=>({schedule:"weekly",requestedAt:null,lastStep:null,lastCompleteAt:null,lastCompleteGeneration:null,lastCheckedAt:null,history:[],active:null,next:0,restorePlan:null});
  const state=()=>{const s=readState()??initial();if(!Object.hasOwn(schedules,s.schedule)||!int(s.next)||!Array.isArray(s.history)||s.history.length>12)throw Error("INTEGRITY_ERROR");return copy(s)};
- const save=s=>writeState(copy(s)),status=s=>({configured:true,schedule:s.schedule,requestedAt:s.requestedAt,lastStep:s.lastStep,lastCompleteAt:s.lastCompleteAt,lastCompleteGeneration:s.lastCompleteGeneration,lastCheckedAt:s.lastCheckedAt,history:s.history.map(({run,...v})=>v)});
+ const save=s=>writeState(copy(s)),status=s=>({configured:true,schedule:s.schedule,requestedAt:s.requestedAt,lastStep:s.lastStep,lastCompleteAt:s.lastCompleteAt,lastCompleteGeneration:s.lastCompleteGeneration,lastCheckedAt:s.lastCheckedAt,active:s.active?{phase:s.active.phase,offset:s.active.offset,paused:s.active.paused,generation:s.active.generation}:null,history:s.history.map(({run,...v})=>v)});
  const current=s=>s.history.at(-1)??null;
  const report=(r,extra={})=>r.ok?ok({...r.data,...extra}):r;
  function control(action,p={}){
@@ -59,8 +59,13 @@ function createLogicalBackupController({archive,sourceJournal,sourcePort,readSta
    return withStateLock(()=>{
     const s=state();if(!s.active||s.active.run!==plan.run)return no("STALE_GENERATION");
     const x=r.data??{},complete=r.ok&&x.complete&&plan.phase==="verify";
-    s.lastStep={at,code:r.ok?"OK":r.code,complete:!!complete,progress:x.progress??null,total:x.total??null,sourceGeneration:x.sourceGeneration??null,backupGeneration:plan.generation};
-    if(!r.ok){if(r.code!=="BUSY")s.active.paused=true;save(s);return r}
+    const prev=s.lastStep,matching=prev?.backupGeneration===plan.generation&&prev?.phase===plan.phase;
+    s.lastStep={at,code:r.ok?"OK":r.code,phase:plan.phase,complete:!!complete,progress:x.progress??(matching?prev.progress:null),total:x.total??(matching?prev.total:null),sourceGeneration:x.sourceGeneration??(matching?prev.sourceGeneration:null),backupGeneration:plan.generation,reason:x.reason??null,fileProgress:x.fileProgress??null,fileBytes:x.fileBytes??null};
+    if(!r.ok){
+     if(r.code==="BUSY"&&plan.phase==="capture"&&int(x.progress)&&int(x.total)&&x.progress>=plan.offset&&x.progress<=x.total)s.active.offset=x.progress;
+     if(r.code!=="BUSY")s.active.paused=true;
+     save(s);return r
+    }
     if(plan.phase==="capture"){s.active.offset=x.progress;if(x.complete){s.active.phase="verify";s.active.offset=0}}
     else if(plan.phase==="verify"){s.active.offset=x.progress;if(complete){
      s.history.push({at:now(),backupGeneration:plan.generation,sourceGeneration:x.sourceGeneration,originals:x.total,run:plan.run});s.history=s.history.slice(-12);s.lastCompleteAt=now();s.lastCheckedAt=now();s.lastCompleteGeneration=plan.generation;s.active=null;if(s.requestedAt!==null&&s.requestedAt<=at)s.requestedAt=null;
