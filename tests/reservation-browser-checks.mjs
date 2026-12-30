@@ -131,9 +131,11 @@ try{
   assert.equal(await a.evaluate("document.querySelectorAll('#manual-post-test fieldset input').length"),2);
   await a.click("#manual-post-test fieldset input:not(:disabled)");
   await a.ready("document.querySelector('#manual-post-test').textContent.includes('17:00（早い方')");
-  assert.equal(await a.evaluate("document.querySelector('#manual-post-test a[href^=\"https://line.me/\"]').textContent"),"LINE送信");
+  assert.equal(await a.evaluate("document.querySelector('#manual-post-test a[href^=\"https://line.me/\"]').textContent"),"LINE送信（文面付き）");
   assert.equal(await a.evaluate("document.querySelector('#manual-post-test').textContent.includes('iPhoneカレンダーに登録')"),true);
   assert.equal(await a.evaluate("document.querySelectorAll('#manual-post-test .reservation-link-actions>*').length"),3);
+  assert.equal(await a.evaluate("document.querySelector('#manual-post-test .reservation-link-actions button:nth-child(2)').textContent"),"手動送信用コピー");
+  assert.equal(await a.evaluate("document.querySelector('#manual-post-test').textContent.includes('追加メッセージ欄は空欄のまま送信')"),true);
   assert.equal(await a.evaluate("document.querySelectorAll('#manual-post-test textarea').length"),0);
   assert.equal(await a.evaluate("document.querySelector('#manual-post-test pre').textContent.includes('手術前の検査')"),true);
   assert.equal(await a.evaluate("document.querySelector('#manual-post-test pre').textContent.includes('荻野先生')"),false);
