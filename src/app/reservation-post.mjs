@@ -29,12 +29,17 @@ export function storedCatTimes(row){
  const fallback=row.cats.map(pet=>({pet,date:row.date,time:row.time}));
  if(row.cats.length<2||typeof row.memo!=="string")return fallback;
  const lines=row.memo.trim().split(/\r?\n/);
- if(lines[0]!==slotMemoTitle||lines.length!==row.cats.length+1)return fallback;
- const entries=lines.slice(1).map(line=>{const i=line.lastIndexOf("：");return {pet:line.slice(0,i),time:line.slice(i+1),date:row.date}});
+ if(lines[0]!==slotMemoTitle||lines.length<row.cats.length+1||lines.length>row.cats.length+1&&lines[row.cats.length+1]!=="")return fallback;
+ const entries=lines.slice(1,row.cats.length+1).map(line=>{const i=line.lastIndexOf("：");return {pet:line.slice(0,i),time:line.slice(i+1),date:row.date}});
  if(entries.some(e=>!row.cats.includes(e.pet)||!timeOK(e.time))||new Set(entries.map(e=>e.pet)).size!==row.cats.length||entries.map(e=>e.time).sort()[0]!==row.time)return fallback;
  return entries;
 }
-export function confirmedAppointmentPlan(data,flow){
+// The common appointment memo is used for both storage and outgoing messages.
+export function appointmentMemo(flow,remarks=""){
+ const slots=flow.confirmed.map(r=>({pet:petNames[r.pet],time:r.time}));
+ return [slotMemo(slots),String(remarks??"")].filter(Boolean).join("\n\n");
+}
+export function confirmedAppointmentPlan(data,flow,remarks=""){
  if(flow?.phase!=="done"||!Array.isArray(flow.confirmed)||!flow.confirmed.length||!flow.confirmed.every(validSelection)||typeof flow.id!=="string"||!flow.id)throw Error("INVALID_CONFIRMED_BOOKING");
  const rows=flow.confirmed.slice().sort((a,b)=>(a.date+" "+a.time).localeCompare(b.date+" "+b.time)),first=rows[0],clinic=first.hospital;
  if(rows.some(x=>x.hospital!==clinic||x.date!==first.date)||new Set(rows.map(x=>x.pet)).size!==rows.length)throw Error("INVALID_CONFIRMED_BOOKING");
@@ -46,7 +51,7 @@ export function confirmedAppointmentPlan(data,flow){
  // Use the same master order as the rest of the app.
  const orderedIds=cats.filter(c=>catIds.includes(c.id)).map(c=>c.id);
  const doctor=String(h.primaryDoctorName||"").includes("荻野")?{kind:"primary",name:""}:{kind:"other",name:"荻野先生"};
- const fields={scope:{mode:"selected",catIds:orderedIds},hospitalId:h.id,date:first.date,time:first.time,doctor,purposeIds:purposes.length===1?[purposes[0].id]:[],purposeText:purposes.length===1?"":"レギュラーチェック",body:slotMemo(rows.map(r=>({pet:petNames[r.pet],time:r.time})))};
+ const fields={scope:{mode:"selected",catIds:orderedIds},hospitalId:h.id,date:first.date,time:first.time,doctor,purposeIds:purposes.length===1?[purposes[0].id]:[],purposeText:purposes.length===1?"":"レギュラーチェック",body:appointmentMemo(flow,remarks)};
  return [{fields,slots:rows.map((r,i)=>({catId:catIds[i],time:r.time})),operationId:"reservation-"+flow.id+"-visit"}];
 }
 function existingAppointments(data,row){
@@ -56,13 +61,16 @@ function existingAppointments(data,row){
  const exact=relevant.filter(x=>x.scheduled?.time===p.time&&data.ids(x).length===wanted.length&&wanted.every(id=>data.ids(x).includes(id)));
  // Do not silently overwrite or delete previous reservations, including ones
  // created with the old per-cat storage format. Avoid creating a third copy.
- return {saved:exact.length===1&&relevant.length===1,conflict:relevant.length>0&&(exact.length!==1||relevant.length!==1)};
+ return {saved:exact.length===1&&relevant.length===1,conflict:relevant.length>0&&(exact.length!==1||relevant.length!==1),record:exact.length===1&&relevant.length===1?exact[0]:null};
 }
 export function confirmedAppointmentStatus(data,flow){
  try{const plan=confirmedAppointmentPlan(data,flow),states=plan.map(r=>existingAppointments(data,r));if(states.some(s=>s.conflict))return {ok:false,code:"EXISTING_APPOINTMENTS"};return {ok:true,total:plan.length,saved:states.filter(s=>s.saved).length}}catch(e){return {ok:false,code:e.message}}
 }
-export async function registerConfirmedAppointments(data,flow){
- let plan;try{plan=confirmedAppointmentPlan(data,flow)}catch(e){return {ok:false,code:e.message}}
+export function confirmedAppointmentMemo(data,flow){
+ try{const row=confirmedAppointmentPlan(data,flow)[0],r=existingAppointments(data,row).record;return r?data.text(r.body):null}catch{return null}
+}
+export async function registerConfirmedAppointments(data,flow,remarks=""){
+ let plan;try{plan=confirmedAppointmentPlan(data,flow,remarks)}catch(e){return {ok:false,code:e.message}}
  for(const row of plan){
   const existing=existingAppointments(data,row);
   if(existing.conflict)return {ok:false,code:"EXISTING_APPOINTMENTS"};
@@ -79,11 +87,9 @@ export function manualCompletionData(rows){
  if(rs.some(r=>r.date!==first.date||r.hospitalId!==first.hospitalId||!/^\d{4}-\d{2}-\d{2}$/.test(r.date)||!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(r.time)||!Array.isArray(r.cats)||!r.cats.length))throw Error("DIFFERENT_VISIT");
  const appointments=rs.flatMap(storedCatTimes);
  const hospital=first.hospital||"病院未設定",reservationUrl=publicReservationLink(hospital,first.reservationUrl),title=completionTitle(hospital,appointments);
- return withRemarks({version:1,id:"manual-"+rs.map(r=>r.id+"-"+(r.revision??0)).sort().join("-"),hospital,hospitalKey:hospitalBookingKey(hospital),reservationUrl,title,start:first.date+"T"+first.time+":00+09:00",durationMinutes:0,appointments},"");
+ return withRemarks({version:1,id:"manual-"+rs.map(r=>r.id+"-"+(r.revision??0)).sort().join("-"),hospital,hospitalKey:hospitalBookingKey(hospital),reservationUrl,title,start:first.date+"T"+first.time+":00+09:00",durationMinutes:0,appointments},[...new Set(rs.map(r=>String(r.memo??"")).filter(x=>x.trim()))].join("\n\n"));
 }
-export function appendPostActions(panel,{d,actor,compact=false}){
- const notesKey="nyanz-reservation-remarks-v1-"+actor+"-"+d.id;let remarks=d.remarks||"";try{remarks=sessionStorage.getItem(notesKey)??remarks}catch{}d=withRemarks(d,remarks);
- const notesLabel=element("label","備考"),notes=document.createElement("textarea");notes.rows=3;notes.value=remarks;notesLabel.append(notes);
+export function appendPostActions(panel,{d,compact=false}){
  const preview=element("pre",d.message);preview.style.whiteSpace="pre-wrap";preview.style.overflowWrap="anywhere";
  const timing=element("p","iPhoneカレンダー： "+d.start.slice(0,10)+" "+d.start.slice(11,16)+"（早い方の時刻・開始と終了は同じ）","muted"),title=element("p",d.title,"muted");
  const status=element("p",null,"muted reservation-link-status");status.setAttribute("role","status");status.hidden=true;
@@ -91,16 +97,17 @@ export function appendPostActions(panel,{d,actor,compact=false}){
  const msg=button(compact?"LINE文面コピー":"LINE用の連絡文をコピー",async()=>{if(msg.disabled)return;msg.disabled=true;reservationBusyLabel(msg,"コピー中…");try{await navigator.clipboard.writeText(d.message);tell("LINEの文面をコピーしました。")}catch{tell("文面をコピーできませんでした。")}finally{msg.disabled=false;msg.removeAttribute("aria-busy");msg.removeAttribute("aria-label");msg.textContent=compact?"LINE文面コピー":"LINE用の連絡文をコピー"}});
  const line=element("a",compact?"LINE送信":"LINEで共有（宛先を選択）","external-link");
  line.href="https://line.me/R/share?text="+encodeURIComponent(d.message);line.target="_blank";line.rel="noopener noreferrer";line.referrerPolicy="no-referrer";if(compact)line.setAttribute("aria-label","LINE送信（宛先を選択）");
- notes.addEventListener("input",()=>{d=withRemarks(d,notes.value);preview.textContent=d.message;line.href="https://line.me/R/share?text="+encodeURIComponent(d.message);try{sessionStorage.setItem(notesKey,notes.value)}catch{}});
+ function updateRemarks(remarks){d=withRemarks(d,remarks);preview.textContent=d.message;line.href="https://line.me/R/share?text="+encodeURIComponent(d.message)}
  const calendar=button("iPhoneカレンダーに登録",()=>{try{downloadCalendarIcs(calendarFileForData(d));tell("ICSを作成しました。iPhoneで予定の追加を確認してください。")}catch{tell("カレンダー用ファイルを作成できませんでした。")}});
  calendar.dataset.calendarIcs="true";
  if(compact){
   const actions=element("div",null,"reservation-link-actions");actions.append(calendar,msg,line);
-  const detail=element("details",null,"reservation-message-details");detail.append(element("summary","文面・備考を確認"),notesLabel,preview,timing,title);
+  const detail=element("details",null,"reservation-message-details");detail.append(element("summary","文面を確認"),preview,timing,title);
   panel.append(actions,status,detail);
- }else panel.append(notesLabel,preview,timing,title,calendar,element("p","LINEの直接送信は未設定です。共有から宛先を選択してください。","muted"),msg,line,status);
+ }else panel.append(preview,timing,title,calendar,element("p","LINEの直接送信は未設定です。共有から宛先を選択してください。","muted"),msg,line,status);
+ return {updateRemarks};
 }
-export function mountManualPost(root,{rows,selectedId,actor}){
+export function mountManualPost(root,{rows,selectedId}){
  root.classList.add("reservation-workflow","reservation-search","reservation-link-compact");
  const current=rows.find(r=>r.id===selectedId);if(!current){root.textContent="予約情報を確認できませんでした。";return}
  const choices=rows.filter(r=>r.date===current.date&&r.hospitalId===current.hospitalId&&r.cats.length).sort((a,b)=>a.time.localeCompare(b.time));
@@ -109,7 +116,7 @@ export function mountManualPost(root,{rows,selectedId,actor}){
   if(!root.isConnected)return;root.replaceChildren();
   if(choices.length>1){const field=element("fieldset");field.append(element("legend","まとめて連絡・登録する予約"));for(const r of choices){const l=element("label",null,"check"),input=document.createElement("input");input.type="checkbox";input.checked=selected.has(r.id);input.disabled=r.id===selectedId;input.addEventListener("change",()=>{input.checked?selected.add(r.id):selected.delete(r.id);draw()});l.append(input,element("span",r.time+"　"+r.cats.join("・")));field.append(l)}root.append(field)}
   let d;try{d=manualCompletionData(choices.filter(r=>selected.has(r.id)))}catch{root.append(element("p","選択した予約情報を確認できません。","error"));return}
-  appendPostActions(root,{d,actor,compact:true});
+  appendPostActions(root,{d,compact:true});
  }
  draw();
 }

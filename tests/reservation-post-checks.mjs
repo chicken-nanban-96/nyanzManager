@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import {manualCompletionData,confirmedAppointmentPlan,confirmedAppointmentStatus,registerConfirmedAppointments} from "../src/app/reservation-post.mjs";
+import {manualCompletionData,confirmedAppointmentPlan,confirmedAppointmentStatus,registerConfirmedAppointments,appointmentMemo,confirmedAppointmentMemo} from "../src/app/reservation-post.mjs";
 import {calendarFileForData,withRemarks} from "../src/app/reservation-flow.mjs";
 const a={id:"a",revision:1,hospitalId:"h",hospital:"ALL動物病院 行徳",date:"2027-01-16",time:"17:30",cats:["こし"],doctor:"荻野先生",purpose:"定期受診"};
 const b={...a,id:"b",time:"17:00",cats:["みゃー"]};
@@ -8,15 +8,15 @@ const d=manualCompletionData([a,b]);assert.equal(d.start,"2027-01-16T17:00:00+09
 const flow={phase:"done",id:"fixture-completed",confirmed:[{hospital:"gyotoku",date:"2027-01-16",time:"17:00",pet:"myaa"},{hospital:"gyotoku",date:"2027-01-16",time:"17:30",pet:"koshi"}]};
 const records=[],calls=[],masters={hospital:[{id:"h",name:"ALL動物病院 行徳",primaryDoctorName:"荻野 直孝"}],cat:[{id:"m",name:"みゃー"},{id:"k",name:"こし"}],appointmentPurpose:[{id:"p",name:"レギュラーチェック"}],appointment:records};
 let failOnce=true;
-const data={list:t=>masters[t]||[],ids:r=>r.scope.catIds,save:async(t,p,old,op)=>{calls.push(op);if(failOnce){failOnce=false;return {ok:false,code:"BUSY"}}records.push({hospitalId:p.hospitalId,scheduled:{date:p.date,time:p.time},scope:p.scope,body:p.body});return {ok:true}}};
+const data={list:t=>masters[t]||[],ids:r=>r.scope.catIds,text:x=>x,save:async(t,p,old,op)=>{calls.push(op);if(failOnce){failOnce=false;return {ok:false,code:"BUSY"}}records.push({hospitalId:p.hospitalId,scheduled:{date:p.date,time:p.time},scope:p.scope,body:p.body});return {ok:true}}};
 const plan=confirmedAppointmentPlan(data,flow);
 assert.equal(plan.length,1);assert.equal(plan[0].fields.time,"17:00");assert.deepEqual(plan[0].fields.scope.catIds,["m","k"]);
 assert.equal(plan[0].fields.doctor.kind,"primary");assert.deepEqual(plan[0].fields.purposeIds,["p"]);
-assert.equal(plan[0].fields.body,"猫別予約時刻\nみゃー：17:00\nこし：17:30");
-assert.equal((await registerConfirmedAppointments(data,flow)).code,"BUSY");assert.equal(confirmedAppointmentStatus(data,flow).saved,0);
-assert.deepEqual(await registerConfirmedAppointments(data,flow),{ok:true,total:1,saved:1});assert.equal(calls.length,2);assert.equal(calls[0],calls[1]);
+assert.equal(plan[0].fields.body,"猫別予約時刻\nみゃー：17:00\nこし：17:30");assert.equal(confirmedAppointmentPlan(data,flow,"手術前の検査").at(0).fields.body,appointmentMemo(flow,"手術前の検査"));
+assert.equal((await registerConfirmedAppointments(data,flow,"手術前の検査")).code,"BUSY");assert.equal(confirmedAppointmentStatus(data,flow).saved,0);
+assert.deepEqual(await registerConfirmedAppointments(data,flow,"手術前の検査"),{ok:true,total:1,saved:1});assert.equal(confirmedAppointmentMemo(data,flow),appointmentMemo(flow,"手術前の検査"));assert.equal(calls.length,2);assert.equal(calls[0],calls[1]);
 assert.equal((await registerConfirmedAppointments(data,flow)).saved,1);assert.equal(records.length,1);assert.equal(calls.length,2);
-const grouped=manualCompletionData([{...b,cats:["みゃー","こし"],memo:records[0].body}]);assert.equal(grouped.start,d.start);assert.ok(grouped.message.includes("17:30（こし）"));
+const grouped=manualCompletionData([{...b,cats:["みゃー","こし"],memo:records[0].body}]);assert.equal(grouped.start,d.start);assert.ok(grouped.message.includes("17:30（こし）"));assert.ok(grouped.message.includes("手術前の検査"));assert.ok(calendarFileForData(grouped).includes("手術前の検査"));const memoOnly=manualCompletionData([{...a,memo:"手術前の検査"}]);assert.equal(memoOnly.remarks,"手術前の検査");
 const same=confirmedAppointmentPlan(data,{...flow,confirmed:flow.confirmed.map(x=>({...x,time:"17:00"}))});assert.equal(same.length,1);assert.equal(same[0].fields.body,"");
 const single=confirmedAppointmentPlan(data,{...flow,confirmed:[flow.confirmed[1]]});assert.deepEqual(single[0].fields.scope.catIds,["k"]);assert.equal(single[0].fields.time,"17:30");
 assert.equal((await registerConfirmedAppointments(data,{...flow,phase:"pending"})).code,"INVALID_CONFIRMED_BOOKING");
