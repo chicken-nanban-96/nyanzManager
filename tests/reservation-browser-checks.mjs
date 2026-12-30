@@ -100,5 +100,14 @@ try{
   assert.equal(await a.evaluate("document.documentElement.scrollWidth<=innerWidth"),true);
   assert.equal(await a.evaluate("document.querySelector('#reservation-test .reservation-chosen').textContent.includes('LINE送信済み')"),true);
  });
+ await test("手動予約の連携画面・2件の早い時刻を採用",async()=>{
+  await a.evaluate("(async()=>{const m=await import('/app/reservation-post.mjs'),r=document.createElement('section');r.id='manual-post-test';document.getElementById('view').replaceChildren(r);const common={hospitalId:'h',hospital:'ALL動物病院 行徳',date:'2027-01-16',revision:1,doctor:'荻野先生',purpose:'定期受診'};m.mountManualPost(r,{actor:'test',selectedId:'later',rows:[{...common,id:'later',time:'17:30',cats:['こし']},{...common,id:'earlier',time:'17:00',cats:['みゃー']},{...common,id:'other',hospitalId:'other',time:'09:00',cats:['みゃー']}]});return true})()");
+  await a.ready("document.querySelector('#manual-post-test').textContent.includes('17:30（早い方')");
+  assert.equal(await a.evaluate("document.querySelectorAll('#manual-post-test fieldset input').length"),2);
+  await a.click("#manual-post-test fieldset input:not(:disabled)");
+  await a.ready("document.querySelector('#manual-post-test').textContent.includes('17:00（早い方')");
+  assert.equal(await a.evaluate("document.querySelector('#manual-post-test a[href^=\"https://line.me/\"]').textContent"),"LINEで共有（宛先を選択）");
+  assert.equal(await a.evaluate("document.querySelector('#manual-post-test').textContent.includes('カレンダー用ファイルを出力')"),true);
+ });
  console.log("PASS: reservation UI browser tests");
 }finally{for(const ws of sockets)ws.close();await stopChrome();await host.close()}
