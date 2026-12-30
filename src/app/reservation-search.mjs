@@ -52,7 +52,7 @@ export function mountReservationSearch(root,{search,openWeek,actor,cats=[],regis
  }
  function draw(){
   if(!root.isConnected)return;
-  const title=element("h2","予約空き枠検索"),doctor=element("p","荻野先生・レギュラーチェック","muted");
+  const title=element("h2","予約空き枠検索"),doctor=element("p","担当医：荻野先生（固定）\n予約目的：レギュラーチェック","muted");
   if(flow.phase!=="select"){root.replaceChildren(title,doctor);drawWorkflow(root);return}
   const hospitalChoices=controls("病院",Object.entries(labelHospital),v=>v===hospital,v=>change(()=>{hospital=v;persist()}));
   const nav=element("div",null,"reservation-month"),back=button("‹",()=>moveMonth(-1)),forward=button("›",()=>moveMonth(1));back.disabled=forward.disabled=locked();back.setAttribute("aria-label","前月");forward.setAttribute("aria-label","翌月");nav.append(back,element("strong",year+"年"+month+"月"),forward);
