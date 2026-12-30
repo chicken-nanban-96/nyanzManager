@@ -105,20 +105,11 @@ export function appendPostActions(panel,{d,actor,postDone,onDone}){
  const line=element("a","LINEで共有（宛先を選択）","external-link");line.href="https://line.me/R/share?text="+encodeURIComponent(d.message);line.target="_blank";line.rel="noopener noreferrer";line.referrerPolicy="no-referrer";notes.addEventListener("input",()=>{d=withRemarks(d,notes.value);preview.textContent=d.message;line.href="https://line.me/R/share?text="+encodeURIComponent(d.message);try{sessionStorage.setItem(notesKey,notes.value)}catch{}});
  const calendarStatus=element("p","","muted");calendarStatus.setAttribute("role","status");
  const fallback=button("ICSファイルを保存（代替）",()=>saveCalendarFile(d));fallback.hidden=true;
- async function runCalendar(beforeNavigate=()=>{}){
-  if(calendar.disabled)return false;
-  calendar.disabled=true;calendarStatus.textContent="カレンダー登録画面を準備中…";
-  try{
-   await openCalendarForData(d,{navigate:url=>{beforeNavigate();navigateCalendar(url)}});
-   calendarStatus.textContent="iPhoneの追加画面で登録してください。追加の確認は任意です。";return true
-  }catch{calendarStatus.textContent="カレンダーの登録画面を準備できませんでした。もう一度お試しください。";fallback.hidden=false;return false}
-  finally{calendar.disabled=false}
- }
- const calendar=button("iPhoneカレンダーに登録",()=>void runCalendar());
+ const calendar=button("iPhoneカレンダーに登録",async()=>{if(calendar.disabled)return;calendar.disabled=true;calendarStatus.textContent="カレンダー登録画面を準備中…";try{await openCalendarForData(d);calendarStatus.textContent="iPhoneの追加画面で登録してください。追加の確認は任意です。"}catch{calendarStatus.textContent="カレンダーの登録画面を準備できませんでした。もう一度お試しください。";fallback.hidden=false}finally{calendar.disabled=false}});
 
  const mark=(key,label)=>{const l=element("label",null,"reservation-post-check check"),input=document.createElement("input");input.type="checkbox";input.checked=postDone[key]===true;input.addEventListener("change",()=>onDone(key,input.checked));l.append(input,element("span",label));return l};
  panel.append(calendar,calendarStatus,fallback,mark("calendar","iPhoneカレンダー登録済み（任意）"),element("p","LINEの直接送信は未設定です。必要な場合のみ共有・コピーできます。","muted"),msg,line,mark("line","LINE送信済み"));
- return {openCalendar:runCalendar,openLine:()=>line.click()};
+
 }
 export function mountManualPost(root,{rows,selectedId,actor}){
  root.classList.add("reservation-workflow","reservation-search");
