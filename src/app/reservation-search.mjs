@@ -28,8 +28,11 @@ export function mountReservationSearch(root,{search,openWeek,actor}){
    const z=await openWeek(selection);if(!root.isConnected)return;
    if(!z.ok){prepareError=messages[z.code]||"希望週を準備できませんでした。公式サイトからも予約できます。";return}
    const d=z.data,u=new URL(d.url),base=new URL(bookingUrls[selection.hospital]),keys=["C","P","VD","A","D","S"];
-   if(d.hospital!==selection.hospital||d.date!==selection.date||d.time!==selection.time||d.level!=="week"||u.origin!==base.origin||u.pathname!==base.pathname||u.username||u.password||u.hash||[...u.searchParams.keys()].length!==6||!keys.every(k=>u.searchParams.getAll(k).length===1)||u.searchParams.get("P")!=="40"||!u.searchParams.get("S")||!/^\d{6}$/.test(u.searchParams.get("C")))throw Error("INVALID_HANDOFF");
-   prepared={url:u.href,expires:Date.now()+30000};
+   const names=[...u.searchParams.keys()],action=u.searchParams.get("P"),unique=names.length===new Set(names).size;
+   if(d.hospital!==selection.hospital||d.date!==selection.date||d.time!==selection.time||!["week","slot"].includes(d.level)||u.origin!==base.origin||u.pathname!==base.pathname||u.username||u.password||u.hash||!unique||names.some(k=>!(/^[A-Za-z][A-Za-z0-9_]{0,19}$/.test(k))||/^PW$/i.test(k))||!u.searchParams.get("S")||!/^\d{6}$/.test(u.searchParams.get("C")))throw Error("INVALID_HANDOFF");
+   if(d.level==="week"&&(names.length!==6||!keys.every(k=>u.searchParams.getAll(k).length===1)||action!=="40"))throw Error("INVALID_HANDOFF");
+   if(d.level==="slot"&&(!/^\d{1,3}$/.test(action||"")||["11","40"].includes(action)||u.href.length>1800))throw Error("INVALID_HANDOFF");
+   prepared={url:u.href,level:d.level,expires:Date.now()+30000};
    prepareTimer=setTimeout(()=>{prepared=null;prepareTimer=null;if(root.isConnected){prepareError="準備した予約表の有効時間が過ぎました。再準備してください。";draw()}},30000);
   }catch{if(root.isConnected)prepareError="希望週を準備できませんでした。公式サイトからも予約できます。"}
   finally{opening=false;if(root.isConnected)draw()}
@@ -63,15 +66,15 @@ export function mountReservationSearch(root,{search,openWeek,actor}){
   if(r.complete!==true)out.append(element("p","一部の週を取得できませんでした。未確認の週："+r.failedWeeks.join("、")+"。全件の検索結果ではありません。","error"));
   if(!slots)out.append(element("p",r.complete===true?"条件に合う空き枠はありません。":"確認済みの範囲に空き枠はありません。","muted"));
   for(const [date,times] of [...groups].sort(([a],[b])=>a.localeCompare(b))){const options=[...new Set(times)].sort().map(t=>[t]);if(!options.length)continue;const block=element("div",null,"reservation-result-day"),d=Number(date.slice(-2)),list=element("div",null,"reservation-slots");block.append(element("strong",month+"/"+d+"("+weekdayNames[new Date(year,month-1,d).getDay()]+")"));for(const ts of options){const b=button(ts.join("・"),()=>{if(opening)return;chosen={date,times:ts};clearPrepared();if(typeof openWeek==="function")void prepare();else draw();root.querySelector(".reservation-chosen")?.scrollIntoView({block:"nearest"})});b.setAttribute("aria-pressed",String(chosen?.date===date&&chosen.times.join()===ts.join()));b.disabled=opening;list.append(b)}block.append(list);out.append(block)}
-  if(chosen){const selected=element("div",null,"reservation-chosen");const summary=labelHospital[hospital]+" "+chosen.date+" "+chosen.times.join("・")+" 荻野先生／レギュラーチェック";selected.append(element("strong","選択した空き枠"),element("p",summary));const copy=button("日時をコピー",async()=>{try{await navigator.clipboard.writeText(summary);copy.textContent="コピーしました"}catch{copy.textContent="コピーできませんでした"}});const a=element("a","公式予約サイトを開く","external-link");a.href=bookingUrls[hospital];a.target="_blank";a.rel="noopener noreferrer";a.referrerPolicy="no-referrer";const status=element("p",opening?"予約表を確認しています…":prepared?"準備完了":prepareError,"muted");status.setAttribute("role","status");
-  const direct=button(opening?"希望週を準備中…":prepared?"希望週を開く":"希望週を再準備",()=>{
+  if(chosen){const selected=element("div",null,"reservation-chosen");const summary=labelHospital[hospital]+" "+chosen.date+" "+chosen.times.join("・")+" 荻野先生／レギュラーチェック";selected.append(element("strong","選択した空き枠"),element("p",summary));const copy=button("日時をコピー",async()=>{try{await navigator.clipboard.writeText(summary);copy.textContent="コピーしました"}catch{copy.textContent="コピーできませんでした"}});const a=element("a","公式予約サイトを開く","external-link");a.href=bookingUrls[hospital];a.target="_blank";a.rel="noopener noreferrer";a.referrerPolicy="no-referrer";const status=element("p",opening?"予約表を確認しています…":prepared?(prepared.level==="slot"?"日時の準備完了":"準備完了（週間予約表）"):prepareError,"muted");status.setAttribute("role","status");
+  const direct=button(opening?"希望週を準備中…":prepared?(prepared.level==="slot"?"選んだ日時で予約画面を開く":"希望週を開く"):"希望週を再準備",()=>{
    if(opening||typeof openWeek!=="function")return;
    if(!prepared||Date.now()>=prepared.expires){void prepare();return}
    // Direct, user-initiated navigation to the actual clinic URL, without a
    // preliminary about:blank tab. Never persist or copy the bearer URL.
-   const url=prepared.url;clearPrepared();
+   const {url,level}=prepared;clearPrepared();
    const link=document.createElement("a");link.href=url;link.target="_blank";link.rel="noreferrer noopener";link.referrerPolicy="no-referrer";document.body.append(link);link.click();link.remove();
-   prepareError="公式サイトで時刻と猫を選んでください。";draw();
+   prepareError=level==="slot"?"公式サイトで日時を確認し、猫を選んでください。":"公式サイトで時刻と猫を選んでください。";draw();
   },"primary wide");direct.disabled=opening||typeof openWeek!=="function";
   selected.append(direct,status,copy,a,element("p","希望週を開いた後は、公式サイトで時刻と猫を選び、予約を確定してください。○は空きのある時刻で、残り枠数は表示していません。","muted"));out.append(selected)}
   out.append(element("p","表示時点の空き枠です。予約は病院の公式サイトで確定してください。","muted"));root.append(out);
