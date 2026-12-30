@@ -6,7 +6,18 @@ const labels={gyotoku:"行徳",shinkamagaya:"新鎌ヶ谷"};
 const publicBookingUrls={gyotoku:"https://www.wizoo.co.jp/yoyaku/",shinkamagaya:"https://www.wizoo.co.jp/yoyaku_shinkamagaya/"};
 export function hospitalBookingKey(name){const n=String(name||"").normalize("NFKC").replace(/\s/g,"");return n.includes("ALL動物病院")?(n.includes("新鎌ヶ谷")?"shinkamagaya":n.includes("行徳")?"gyotoku":null):null}
 export function publicReservationLink(hospital,url){const key=hospitalBookingKey(hospital);if(key)return publicBookingUrls[key];try{const u=new URL(url);return u.protocol==="https:"&&!u.username&&!u.password&&!u.search&&!u.hash?u.href:""}catch{return ""}}
-export function bookingMessage({hospital,appointments,reservationUrl}){const rs=appointments.slice().sort((a,b)=>(a.date+" "+a.time).localeCompare(b.date+" "+b.time)),first=rs[0],names=[...new Set(rs.map(r=>r.pet))],isAll=!!hospitalBookingKey(hospital),display=isAll?"ALL 動物病院 "+labels[hospitalBookingKey(hospital)]:hospital;const lines=[(isAll?"ALL 動物病院":hospital)+"の予約が完了しました。","病院："+display,"ねこ："+names.join(" / ")];if(rs.every(r=>r.date===first.date&&r.time===first.time))lines.push("日時："+first.date.replaceAll("-","/")+" "+first.time);else for(const r of rs)lines.push("日時："+r.date.replaceAll("-","/")+" "+r.time+"（"+r.pet+"）");if(reservationUrl)lines.push("予約："+reservationUrl);return lines.join("\n")}
+export function completionTitle(hospital,appointments){return "猫病院（"+hospital+"："+[...new Set(appointments.map(r=>r.pet))].join(" / ")+"）"}
+export function bookingMessage({hospital,appointments,reservationUrl,remarks=""}){
+ const rs=appointments.slice().sort((a,b)=>(a.date+" "+a.time).localeCompare(b.date+" "+b.time)),first=rs[0],names=[...new Set(rs.map(r=>r.pet))];
+ const lines=[hospital+" の予約が完了しました。","","病院："+hospital,"ねこ："+names.join(" / ")];
+ if(rs.every(r=>r.date===first.date&&r.time===first.time))lines.push("日時："+first.date.replaceAll("-","/")+" "+first.time);
+ else for(const r of rs)lines.push("日時："+r.date.replaceAll("-","/")+" "+r.time+"（"+r.pet+"）");
+ lines.push("","備考：",String(remarks||""));
+ if(reservationUrl)lines.push("","予約："+reservationUrl);
+ return lines.join("\n");
+}
+export function withRemarks(d,remarks){return {...d,remarks:String(remarks||""),message:bookingMessage({...d,remarks})}}
+
 const dateOk=s=>typeof s==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(Date.parse(s+"T00:00:00Z"))&&new Date(s+"T00:00:00Z").toISOString().slice(0,10)===s;
 const timeOk=s=>typeof s==="string"&&/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(s);
 export function nextHalfHour(t){if(!timeOk(t))return null;const [h,m]=t.split(":").map(Number),n=h*60+m+30;return n<1440?String(Math.floor(n/60)).padStart(2,"0")+":"+String(n%60).padStart(2,"0"):null}
@@ -45,9 +56,8 @@ export function restoreFlow(raw){
 export function completionData(f){
  if(f.phase!=="done"||!f.confirmed.length)throw Error("FLOW");
  const rows=f.confirmed.slice().sort((a,b)=>(a.date+" "+a.time).localeCompare(b.date+" "+b.time)),first=rows[0],hospital="ALL動物病院 "+labels[first.hospital];
- const title=rows.map(r=>petNames[r.pet]).join("・")+" 通院";
- const appointments=rows.map(r=>({pet:petNames[r.pet],date:r.date,time:r.time})),reservationUrl=publicReservationLink(hospital),message=bookingMessage({hospital,appointments,reservationUrl});
- return {version:1,id:f.id,hospital,hospitalKey:first.hospital,reservationUrl,title,start:first.date+"T"+first.time+":00+09:00",durationMinutes:60,message,appointments}
+ const appointments=rows.map(r=>({pet:petNames[r.pet],date:r.date,time:r.time})),reservationUrl=publicReservationLink(hospital),title=completionTitle(hospital,appointments);
+ return withRemarks({version:1,id:f.id,hospital,hospitalKey:first.hospital,reservationUrl,title,start:first.date+"T"+first.time+":00+09:00",durationMinutes:0,appointments},"荻野先生／レギュラーチェック")
 }
 export function calendarFile(f,now=new Date()){return calendarFileForData(completionData(f),now)}
 export function calendarFileForData(d,now=new Date()){
@@ -55,7 +65,7 @@ export function calendarFileForData(d,now=new Date()){
  const stamp=t=>t.toISOString().replace(/[-:]/g,"").replace(/\.\d{3}Z$/,"Z");
  const esc=s=>s.replace(/\\/g,"\\\\").replace(/\r?\n/g,"\\n").replace(/[,;]/g,x=>"\\"+x);
  const uid=String(d.id).replace(/[^A-Za-z0-9_-]/g,"").slice(0,80)||"reservation";
- const lines=["BEGIN:VCALENDAR","VERSION:2.0","PRODID:-//NyanzManager//Reservation//JA","CALSCALE:GREGORIAN","BEGIN:VEVENT","UID:"+uid+"@nyanzmanager","DTSTAMP:"+stamp(now),"DTSTART:"+stamp(start),"DTEND:"+stamp(end),"SUMMARY:"+esc(d.title),"LOCATION:"+esc(d.hospital),"DESCRIPTION:"+esc(d.message),"END:VEVENT","END:VCALENDAR"];
+ const lines=["BEGIN:VCALENDAR","VERSION:2.0","PRODID:-//NyanzManager//Reservation//JA","CALSCALE:GREGORIAN","BEGIN:VEVENT","UID:"+uid+"@nyanzmanager","DTSTAMP:"+stamp(now),"DTSTART:"+stamp(start),...(d.durationMinutes>0?["DTEND:"+stamp(end)]:[]),"SUMMARY:"+esc(d.title),"LOCATION:"+esc(d.hospital),"DESCRIPTION:"+esc(d.message),"END:VEVENT","END:VCALENDAR"];
  // RFC 5545 folding by UTF-8 byte length.
  const fold=s=>{let out="",n=0;for(const c of s){const k=new TextEncoder().encode(c).length;if(n+k>75){out+="\r\n ";n=1}out+=c;n+=k}return out};
  return lines.map(fold).join("\r\n")+"\r\n";
