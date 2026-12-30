@@ -444,3 +444,9 @@ body[data-logged-out=true] #header,body[data-logged-out=true] #nav{display:none!
 .reservation-search .reservation-slots button{padding:7px 10px;min-height:40px;border-radius:7px;font-variant-numeric:tabular-nums}
 .reservation-search .reservation-chosen{display:grid;gap:6px;margin-top:12px;padding:10px;border:1px solid var(--line);border-radius:10px;background:var(--card)}
 .reservation-search .reservation-chosen p{margin:2px 0}
+
+.reservation-search .reservation-pets{display:flex;gap:8px;margin:4px 0;padding:6px 0;border:0;min-width:0}
+.reservation-search .reservation-pets legend{font-weight:600;font-size:.9rem;margin-bottom:4px}
+.reservation-search .reservation-pet-radio{flex:1;display:flex;align-items:center;justify-content:center;gap:8px;min-height:44px;border:1px solid var(--line);border-radius:8px;padding:6px;cursor:pointer}
+.reservation-search .reservation-pet-radio:has(input:checked){background:var(--sel);border-color:var(--accent)}
+.reservation-search .reservation-pet-radio input[type=radio]{appearance:auto;-webkit-appearance:auto;width:20px;min-height:0;height:20px;margin:0;padding:0;accent-color:var(--accent)}
