@@ -472,6 +472,7 @@ body[data-logged-out=true] #header,body[data-logged-out=true] #nav{display:none!
 .reservation-message-box>.reservation-line-message{white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;max-width:100%;margin:0;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);font-family:inherit;line-height:1.55}
 .reservation-message-copy{display:flex;justify-content:flex-end;margin:6px 0}
 .reservation-message-copy>button{font-size:.84rem;min-height:44px;padding:6px 12px}
+.reservation-message-details:not([open])>:not(summary){display:none}
 
 /* Match the appointment detail's ordinary label/value spacing. */
 .appointment-memo{margin:1em 0;line-height:1.55}
