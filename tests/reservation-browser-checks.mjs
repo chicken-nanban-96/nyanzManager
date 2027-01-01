@@ -47,12 +47,13 @@ try{
  await test("端末通知の個人設定・毎日の備忘時刻を保存",async()=>{
   await a.evaluate("(async()=>{const {getConnectedAppData}=await import('/app/app-context.mjs');const d=getConnectedAppData(),prefs={toilet:false,toiletTime:'21:00',billing:false,billingTime:'09:00',quota:false};window.pushOriginal={status:d.push.status,prefs:d.push.prefs};d.push.status=async()=>({ok:true,data:{configured:true,registered:true,prefs,billingConfigured:false,quotaConfigured:true}});d.push.prefs=async(id,p)=>{window.savedPushPrefs=p;return {ok:true,data:{configured:true,registered:true,prefs:p,billingConfigured:false,quotaConfigured:true}}};return true})()");
   await a.click('#header [data-action="go"][data-value="notifications"]');
-  await a.click('#view [data-action="openPushSettings"]');
-  await a.ready("document.querySelector('#view h1').textContent==='端末通知の設定'&&!!document.querySelector('#push-form')");
+  assert.equal(await a.evaluate("!!document.querySelector('#view [data-action=openPushSettings]')"),false);
+  await a.click('#view [data-action="go"][data-value="notificationSettings"]');
+  await a.ready("document.querySelector('#view h1').textContent==='通知設定'&&!!document.querySelector('#notification-form input[name=toilet]')&&!!document.querySelector('#notification-form input[name=appointment-lead]')");
   assert.equal(await a.evaluate("document.querySelector('#view').textContent.includes('アプリ終了中も配信対象')"),true);
-  await a.click('#push-form input[name="toilet"]');
-  await a.set('#push-form input[name="toiletTime"]','20:30');
-  await a.click('#push-form button[type="submit"]');
+  await a.click('#notification-form input[name="toilet"]');
+  await a.set('#notification-form input[name="toiletTime"]','20:30');
+  await a.click('#notification-form button[type="submit"]');
   await a.ready("window.savedPushPrefs?.toiletTime==='20:30'");
   assert.equal(await a.evaluate("window.savedPushPrefs.toilet"),true);
   await a.evaluate("(async()=>{const {getConnectedAppData}=await import('/app/app-context.mjs');const d=getConnectedAppData();d.push.status=window.pushOriginal.status;d.push.prefs=window.pushOriginal.prefs;return true})()");
