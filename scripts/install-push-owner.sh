@@ -48,11 +48,17 @@ matches=[p for p in files if 'function nfServer_(' in p.read_text() and 'functio
 assert len(matches)==1
 p=matches[0];s=p.read_text()
 assert 'const step=nfBackupTick_(d,{manual:true})' in s,'Update ver.90 backend first'
-for x in json.loads(Path('../patch.json').read_text()):
-    old,new=x['from'],x['to']
-    if s.count(old)==1 and s.count(new)==0:s=s.replace(old,new)
-    elif s.count(old)==0 and s.count(new)==1:pass
-    else:raise AssertionError('Existing code differs; stop before push')
+def apply_push_patches(s, patches):
+    for i,x in enumerate(patches,1):
+        old,new=x['from'],x['to']
+        if s.count(new)==1 and s.replace(new,'',1).count(old)==0:
+            continue
+        if s.count(new)==0 and s.count(old)==1:
+            s=s.replace(old,new,1)
+            continue
+        raise AssertionError(f'Existing code differs at push patch {i}; stop before push')
+    return s
+s=apply_push_patches(s,json.loads(Path('../patch.json').read_text()))
 p.write_text(s)
 core=Path('../push-core.mjs').read_text()
 exp=re.search(r'^export \{([^}]+)\};',core,re.M);assert exp
