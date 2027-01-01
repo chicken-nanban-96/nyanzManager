@@ -29,6 +29,7 @@ jobs:
       - run: bash -n scripts/install-backup-now-owner.sh
       - run: node tests/backup-now-gas-checks.mjs
       - run: bash -n scripts/prepare-push-firebase-owner.sh
+      - run: bash -n scripts/prepare-push-billing-owner.sh
       - run: bash -n scripts/install-push-owner.sh
       - run: node tests/push-delivery-checks.mjs
       - run: node tests/push-gas-worker-checks.mjs

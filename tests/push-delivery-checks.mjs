@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {createPushDelivery,publicConfig,dailyDue,quotaLevel,billingQuery,parseBilling,fcmMessage} from "../src/p03e/push-delivery.mjs";
-const cfg={firebase:{projectId:"nyanz-fixture",apiKey:"AIza"+"A".repeat(35),messagingSenderId:"123456789012",appId:"1:123456789012:web:abcdef"},vapidKey:"A".repeat(87),billingTable:"nyanz-fixture.billing.gcp_billing_export_v1_fixture",quotaEnabled:true};
+const cfg={firebase:{projectId:"nyanz-fixture",apiKey:"AIza"+"A".repeat(35),messagingSenderId:"123456789012",appId:"1:123456789012:web:abcdef"},vapidKey:"A".repeat(87),billingTable:"nyanz-fixture.billing.gcp_billing_export_v1_fixture",quotaEnabled:true,billingProjects:["nyanz-fixture","nyanz-gcs-20261229"]};
 assert.ok(publicConfig(cfg));assert.equal(publicConfig({...cfg,vapidKey:"secret"}),null);
 let now=Date.parse("2027-01-02T12:00:00Z");const rows=[],stored=new Map(),sent=[];
 let head=2,fail=false;
@@ -20,8 +20,13 @@ assert.ok(sent.some(v=>v.body.includes("みゃー")));assert.ok(sent.some(v=>v.b
 assert.ok(cmd(a,"remove",{deviceId}).ok);assert.equal(x.tick().data.sent,0);assert.equal(cmd(a,"test",{deviceId}).code,"PUSH_NOT_REGISTERED");
 assert.equal(quotaLevel(39999,50000),0);assert.equal(quotaLevel(40000,50000),80);assert.equal(quotaLevel(50000,50000),100);
 assert.ok(dailyDue(now,"21:00",null));assert.ok(!dailyDue(now,"21:00","2027-01-02"));
-const q=billingQuery(cfg.billingTable,cfg.firebase.projectId,now);assert.equal(q.maximumBytesBilled,"50000000");assert.ok(q.query.includes("UNNEST(credits)"));assert.throws(()=>billingQuery("bad`",cfg.firebase.projectId,now));
+const q=billingQuery(cfg.billingTable,cfg.billingProjects,now);assert.ok(q.query.includes("IN UNNEST(@projects)"));assert.deepEqual(q.queryParameters[0].parameterValue.arrayValues.map(x=>x.value),cfg.billingProjects);assert.throws(()=>billingQuery(cfg.billingTable,["nyanz-fixture","nyanz-fixture"],now));assert.equal(q.maximumBytesBilled,"50000000");assert.ok(q.query.includes("UNNEST(credits)"));assert.throws(()=>billingQuery("bad`",cfg.firebase.projectId,now));
 assert.equal(parseBilling({jobComplete:true,rows:[]}),null);
 assert.deepEqual(parseBilling({jobComplete:true,rows:[{f:[{v:"JPY"},{v:"2"},{v:"0"},{v:"1767300000"}]}]}).amount,0);
 const m=fcmMessage(token,{body:"テスト",tag:"nyanz-test"});assert.equal(m.message.data.nyanz,"1");assert.equal(m.message.notification,undefined);
+const pending=new Map(),pendingSent=[];
+const y=createPushDelivery({config:()=>({...cfg,billingTable:undefined}),read:a=>structuredClone(pending.get(a)),write:(a,v)=>pending.set(a,structuredClone(v)),headSequence:()=>0,readBatch:()=>[],readPrefs:()=>({}),activeMember:a=>a==="fixture-admin",send:(token,p)=>{pendingSent.push(p);return {ok:true}},readBilling:()=>{throw Error("must not query without config")},now:()=>now});
+assert.ok(y.control(a,"register",{deviceId,token}).ok);
+assert.ok(y.control(a,"prefs",{deviceId,prefs:{toilet:false,toiletTime:"21:00",billing:true,billingTime:"09:00",quota:false}}).ok);
+assert.equal(y.tick().data.sent,1);assert.ok(pendingSent[0].body.includes("未設定"));assert.equal(y.tick().data.sent,0);
 console.log("PASS: private device enrollment, account separation, opt-in preferences, sequence cursor, retries, daily and quota deduplication, bounded billing query and push payload");

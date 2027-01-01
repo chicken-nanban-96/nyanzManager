@@ -13,9 +13,10 @@ function publicConfig(c){
 }
 function dailyDue(at,time,last){return jst(at).slice(11,16)>=time&&last!==jst(at).slice(0,10)}
 function quotaLevel(value,limit){if(!Number.isFinite(value)||value<0||!Number.isFinite(limit)||limit<=0)return 0;return [80,90,100].filter(x=>value>=limit*x/100).at(-1)||0}
-function billingQuery(table,project,at){
- if(!/^[a-z][a-z0-9-]{4,29}\.[A-Za-z_][A-Za-z0-9_]{0,100}\.gcp_billing_export_v1_[A-Za-z0-9_]+$/.test(table)||!/^[a-z][a-z0-9-]{4,29}$/.test(project))throw Error("BILLING_CONFIG");
- return {query:"SELECT currency, COUNT(*) AS entries, SUM(cost + IFNULL((SELECT SUM(c.amount) FROM UNNEST(credits) c), 0)) AS net, MAX(export_time) AS updated FROM `"+table+"` WHERE project.id = @project AND usage_start_time >= @start AND usage_start_time < @end GROUP BY currency",useLegacySql:false,parameterMode:"NAMED",queryParameters:[{name:"project",parameterType:{type:"STRING"},parameterValue:{value:project}},{name:"start",parameterType:{type:"TIMESTAMP"},parameterValue:{value:new Date(Date.parse(jst(at).slice(0,7)+"-01T00:00:00+09:00")).toISOString()}},{name:"end",parameterType:{type:"TIMESTAMP"},parameterValue:{value:new Date(at).toISOString()}}],maximumBytesBilled:"50000000",timeoutMs:5000};
+function billingQuery(table,projects,at){
+ const ids=Array.isArray(projects)?projects:[projects];
+ if(!/^[a-z][a-z0-9-]{4,29}\.[A-Za-z_][A-Za-z0-9_]{0,100}\.gcp_billing_export_v1_[A-Za-z0-9_]+$/.test(table)||ids.length<1||ids.length>2||new Set(ids).size!==ids.length||!ids.every(p=>typeof p==="string"&&/^[a-z][a-z0-9-]{4,29}$/.test(p)))throw Error("BILLING_CONFIG");
+ return {query:"SELECT currency, COUNT(*) AS entries, SUM(cost + IFNULL((SELECT SUM(c.amount) FROM UNNEST(credits) c), 0)) AS net, MAX(export_time) AS updated FROM `"+table+"` WHERE project.id IN UNNEST(@projects) AND usage_start_time >= @start AND usage_start_time < @end GROUP BY currency",useLegacySql:false,parameterMode:"NAMED",queryParameters:[{name:"projects",parameterType:{type:"ARRAY",arrayType:{type:"STRING"}},parameterValue:{arrayValues:ids.map(value=>({value}))}},{name:"start",parameterType:{type:"TIMESTAMP"},parameterValue:{value:new Date(Date.parse(jst(at).slice(0,7)+"-01T00:00:00+09:00")).toISOString()}},{name:"end",parameterType:{type:"TIMESTAMP"},parameterValue:{value:new Date(at).toISOString()}}],maximumBytesBilled:"50000000",timeoutMs:5000};
 }
 function parseBilling(r){
  const fields=r?.rows?.[0]?.f;
@@ -27,7 +28,7 @@ function parseBilling(r){
 function createPushDelivery({config,read,write,headSequence,readBatch,readPrefs,activeMember,send,readBilling=()=>null,readQuota=()=>null,withStateLock=fn=>fn(),now=()=>Date.now()}){
  const cfg=()=>publicConfig(config());
  const state=actor=>read(actor)||{prefs:defaults(),device:null,cursor:0,days:{},quotaDay:null,levels:{}};
- const safeStatus=(actor,deviceId)=>{const s=state(actor),c=cfg(),raw=config()||{};return {configured:!!c,config:c,registered:!!s.device&&s.device.id===deviceId,prefs:s.prefs,billingConfigured:typeof raw.billingTable==="string",quotaConfigured:raw.quotaEnabled===true,quotaStatus:actor==="fixture-admin"?s.quotaStatus||null:null,last:s.last||null}};
+ const safeStatus=(actor,deviceId)=>{const s=state(actor),c=cfg(),raw=config()||{};return {configured:!!c,config:c,registered:!!s.device&&s.device.id===deviceId,prefs:s.prefs,billingConfigured:typeof raw.billingTable==="string"&&Array.isArray(raw.billingProjects)&&raw.billingProjects.length===2,quotaConfigured:raw.quotaEnabled===true,quotaStatus:actor==="fixture-admin"?s.quotaStatus||null:null,last:s.last||null}};
  function control(actor,action,p={}){
   if(!actors.includes(actor)||!activeMember(actor))return no("FORBIDDEN");
   const s=state(actor);
@@ -83,9 +84,10 @@ function createPushDelivery({config,read,write,headSequence,readBatch,readPrefs,
    if(s.prefs.toilet&&dailyDue(at,s.prefs.toiletTime,s.days.toilet)){
     if(deliver("みゃーのトイレ掃除の時間です。","nyanz-toilet-"+day))s.days.toilet=day;persist()
    }
-   if(actor==="fixture-admin"&&s.prefs.billing&&config()?.billingTable&&dailyDue(at,s.prefs.billingTime,s.days.billing)){
-    let bill=null;try{bill=readBilling(at)}catch{}
-    if(!bill){if(deliver("クラウド利用額はまだ取得できません。請求データの反映または設定を確認してください。","nyanz-billing-"+day))s.days.billing=day;persist()}
+   if(actor==="fixture-admin"&&s.prefs.billing&&dailyDue(at,s.prefs.billingTime,s.days.billing)){
+    const configured=typeof config()?.billingTable==="string"&&Array.isArray(config()?.billingProjects)&&config().billingProjects.length===2;
+    let bill=null;try{if(configured)bill=readBilling(at)}catch{}
+    if(!bill){if(deliver(configured?"クラウド利用額はまだ取得できません。請求データの反映または設定を確認してください。":"クラウド利用額：請求データ連携は未設定です。","nyanz-billing-"+day))s.days.billing=day;persist()}
     else{const fmt=bill.currency==="JPY"?Math.round(bill.amount).toLocaleString("ja-JP")+"円":bill.amount.toFixed(2)+" "+bill.currency;
      if(deliver("今月のクラウド利用額（反映済み・税等除く場合あり）："+fmt,"nyanz-billing-"+day))s.days.billing=day;persist()
     }

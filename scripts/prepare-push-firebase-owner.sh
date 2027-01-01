@@ -44,7 +44,7 @@ assert out['firebase']['projectId']==project
 if os.path.exists(path):
     old=json.load(open(path))
     if old.get('firebase',{}).get('projectId')==project and old.get('firebase',{}).get('appId')==out['firebase']['appId']:
-        for k in ('vapidKey','billingTable','billingLocation'):
+        for k in ('vapidKey','billingTable','billingLocation','billingProjects'):
             if k in old: out[k]=old[k]
 with open(path,'w') as f: json.dump(out,f)
 os.chmod(path,0o600)

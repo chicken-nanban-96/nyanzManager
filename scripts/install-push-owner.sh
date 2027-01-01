@@ -33,11 +33,14 @@ python3 - "$cfg" <<'PY'
 from pathlib import Path
 import json,re,sys
 cfg=json.load(open(sys.argv[1]))
-assert set(cfg)<=set(('firebase','vapidKey','quotaEnabled','billingTable','billingLocation'))
+assert set(cfg)<=set(('firebase','vapidKey','quotaEnabled','billingTable','billingLocation','billingProjects'))
 assert re.fullmatch(r'[A-Za-z0-9_-]{87}',cfg['vapidKey'])
 assert re.fullmatch(r'nyanz-fs-[a-z0-9-]+',cfg['firebase']['projectId'])
 assert set(cfg['firebase'])==set(('apiKey','projectId','messagingSenderId','appId'))
 if 'billingTable' in cfg: assert re.fullmatch(r'[a-z][a-z0-9-]{4,29}\.[A-Za-z_][A-Za-z0-9_]{0,100}\.gcp_billing_export_v1_[A-Za-z0-9_]+',cfg['billingTable'])
+if 'billingTable' in cfg:
+    assert set(cfg.get('billingProjects',[]))=={cfg['firebase']['projectId'],'nyanz-gcs-20261229'} and len(cfg['billingProjects'])==2
+    assert 'billingLocation' in cfg
 if 'billingLocation' in cfg: assert re.fullmatch(r'[A-Za-z0-9-]+',cfg['billingLocation'])
 files=[p for p in Path('.').iterdir() if p.suffix in ('.js','.gs')]
 assert not any(p.stem=='ReservationSetup' for p in files),'Unexpected credential helper; stop'
