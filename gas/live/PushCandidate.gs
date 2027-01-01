@@ -1,5 +1,5 @@
 // Owner-installed private adapter. No client secrets; uses the existing cloud-platform scope.
-function nfPushConfig_(d){try{return JSON.parse(d.properties.get("NYANZ_PUSH_CONFIG_V1")||"null")}catch{return null}}
+function nfPushConfig_(d){try{const raw=d.properties.get("NYANZ_PUSH_CONFIG_V1");const c=raw?JSON.parse(raw):typeof NYANZ_PUSH_OWNER_CONFIG_==="undefined"?null:NYANZ_PUSH_OWNER_CONFIG_;return nyanzPushCandidate_.publicConfig(c)&&c.firebase.projectId===nfState_(d)?.project?c:null}catch{return null}}
 function nfPushController_(d){
  const config=()=>nfPushConfig_(d),s=nfState_(d),store=nfStore_(d,s),p=d.properties,key=a=>"NYANZ_PUSH_DEVICE_V1_"+a;
  const read=a=>{const v=p.get(key(a));return v?JSON.parse(v):null};
@@ -14,7 +14,7 @@ function nfPushController_(d){
   if(!Number.isFinite(start)||at<=start)return null;
   const defs=[["reads","read_count",50000],["writes","write_count",20000],["deletes","delete_count",20000]],metrics=[];
   for(const [k,metric,limit] of defs){
-   const params={"filter":'metric.type = "firestore.googleapis.com/document/'+metric+'" AND resource.type = "firestore_instance"',"interval.startTime":new Date(start).toISOString(),"interval.endTime":new Date(at).toISOString(),"aggregation.alignmentPeriod":"86400s","aggregation.perSeriesAligner":"ALIGN_SUM","aggregation.crossSeriesReducer":"REDUCE_SUM","pageSize":"100"};
+   const params={"filter":'metric.type = "firestore.googleapis.com/document/'+metric+'" AND resource.type = "firestore_instance"',"interval.startTime":new Date(start).toISOString(),"interval.endTime":new Date(at).toISOString(),"aggregation.alignmentPeriod":"3600s","aggregation.perSeriesAligner":"ALIGN_SUM","aggregation.crossSeriesReducer":"REDUCE_SUM","pageSize":"100"};
    const url="https://monitoring.googleapis.com/v3/projects/"+encodeURIComponent(s.project)+"/timeSeries?"+Object.entries(params).map(([a,b])=>encodeURIComponent(a)+"="+encodeURIComponent(b)).join("&");
    const z=request(url);if(z.code!==200||z.json?.nextPageToken)continue;const pts=(z.json?.timeSeries||[]).flatMap(x=>x.points||[]);if(!pts.length)continue;const vals=pts.map(x=>Number(x.value?.int64Value));if(vals.every(x=>Number.isFinite(x)&&x>=0))metrics.push({key:k,value:vals.reduce((n,v)=>n+v,0),limit});
   }return {day,metrics};

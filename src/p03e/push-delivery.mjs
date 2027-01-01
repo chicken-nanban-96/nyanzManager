@@ -54,13 +54,13 @@ function createPushDelivery({config,read,write,headSequence,readBatch,readPrefs,
  }
  function tick(){
   if(!cfg())return ok({sent:0,disabled:true});
-  const at=now(),day=jst(at).slice(0,10),limit=headSequence();let sent=0,failed=0;
+  const at=now(),day=jst(at).slice(0,10);if(!actors.some(a=>activeMember(a)&&state(a).device))return ok({sent:0,failed:0});const limit=headSequence();let sent=0,failed=0;
   for(const actor of actors){
    if(!activeMember(actor))continue;
    let s=state(actor);if(!s.device)continue;
    const device={...s.device};
    const stillBound=()=>{const current=state(actor);return activeMember(actor)&&current.device?.id===device.id&&current.device.token===device.token};
-   const persist=()=>withStateLock(()=>{if(!stillBound())return false;const current=state(actor);write(actor,{...current,cursor:s.cursor,days:s.days,quotaDay:s.quotaDay,levels:s.levels,last:s.last||null});return true});
+   const persist=()=>withStateLock(()=>{if(!stillBound())return false;const current=state(actor);write(actor,{...current,cursor:s.cursor,days:s.days,quotaDay:s.quotaDay,levels:s.levels,quotaCheckedAt:s.quotaCheckedAt??null,last:s.last||null});return true});
    const deliver=(body,tag)=>{
     if(!stillBound())return false;
     const z=send(device.token,{body,tag});s.last={at,code:z.ok?"ACCEPTED":z.code||"PUSH_SEND_FAILED"};
@@ -68,7 +68,7 @@ function createPushDelivery({config,read,write,headSequence,readBatch,readPrefs,
     if(z.ok)sent++;else failed++;return z.ok
    };
    // Only IDs after enrollment. Bound the reads to 24 IDs per account/tick.
-   const end=Math.min(limit,s.cursor+24),prefs=readPrefs(actor);
+   const end=Math.min(limit,s.cursor+24),prefs=end>s.cursor?readPrefs(actor):null;
    const rows=end>s.cursor?readBatch(actor,s.cursor+1,end):[];
    const byId=new Map(rows.map(n=>[Number(n.id.slice(13)),n]));
    for(let seq=s.cursor+1;seq<=end;seq++){
@@ -90,9 +90,9 @@ function createPushDelivery({config,read,write,headSequence,readBatch,readPrefs,
      if(deliver("今月のクラウド利用額（反映済み・税等除く場合あり）："+fmt,"nyanz-billing-"+day))s.days.billing=day;persist()
     }
    }
-   if(actor==="fixture-admin"&&s.prefs.quota&&config()?.quotaEnabled===true){
+   if(actor==="fixture-admin"&&s.prefs.quota&&config()?.quotaEnabled===true&&(!Number.isFinite(s.quotaCheckedAt)||at-s.quotaCheckedAt>=3600000)){
     let q=null;try{q=readQuota(at)}catch{}
-    if(q&&typeof q.day==="string"&&Array.isArray(q.metrics)){
+    s.quotaCheckedAt=at;if(q&&typeof q.day==="string"&&Array.isArray(q.metrics)){
      if(s.quotaDay!==q.day){s.quotaDay=q.day;s.levels={}}
      for(const v of q.metrics){
       if(!["reads","writes","deletes"].includes(v.key))continue;
@@ -100,6 +100,7 @@ function createPushDelivery({config,read,write,headSequence,readBatch,readPrefs,
       if(level>(s.levels[v.key]||0)&&deliver("Firestore "+({reads:"読み取り",writes:"書き込み",deletes:"削除"})[v.key]+"：無料枠の目安 "+level+"％到達（集計遅延あり）","nyanz-quota-"+q.day+"-"+v.key+"-"+level)){s.levels[v.key]=level;persist()}
      }
     }
+    persist();
    }
   }
   return ok({sent,failed})

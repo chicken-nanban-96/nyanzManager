@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {createPushDelivery,publicConfig,dailyDue,quotaLevel,billingQuery,parseBilling,fcmMessage} from "../src/p03e/push-delivery.mjs";
 const cfg={firebase:{projectId:"nyanz-fixture",apiKey:"AIza"+"A".repeat(35),messagingSenderId:"123456789012",appId:"1:123456789012:web:abcdef"},vapidKey:"A".repeat(87),billingTable:"nyanz-fixture.billing.gcp_billing_export_v1_fixture",quotaEnabled:true};
 assert.ok(publicConfig(cfg));assert.equal(publicConfig({...cfg,vapidKey:"secret"}),null);
-const now=Date.parse("2027-01-02T12:00:00Z"),rows=[],stored=new Map(),sent=[];
+let now=Date.parse("2027-01-02T12:00:00Z");const rows=[],stored=new Map(),sent=[];
 let head=2,fail=false;
 const x=createPushDelivery({config:()=>cfg,read:a=>structuredClone(stored.get(a)),write:(a,v)=>stored.set(a,structuredClone(v)),headSequence:()=>head,activeMember:a=>a.startsWith("fixture-"),readPrefs:()=>({appointment:{push:true}}),readBatch:(a,from,to)=>rows.filter(n=>n.userId===a&&Number(n.id.slice(13))>=from&&Number(n.id.slice(13))<=to),send:(token,p)=>{if(fail)return {ok:false,code:"TRANSIENT"};sent.push({token,...p});return {ok:true}},readBilling:()=>({currency:"JPY",amount:22.4}),readQuota:()=>({day:"2027-01-02",metrics:[{key:"reads",value:46000,limit:50000}]}),now:()=>now});
 const a="fixture-admin",b="fixture-member",deviceId="fixture-device-123",token="x".repeat(100),cmd=(actor,action,p={})=>x.control(actor,action,p);
@@ -13,7 +13,8 @@ assert.equal(cmd(b,"prefs",{deviceId,prefs:{toilet:true,toiletTime:"21:00",billi
 assert.ok(cmd(a,"prefs",{deviceId,prefs:{toilet:true,toiletTime:"21:00",billing:true,billingTime:"09:00",quota:true}}).ok);
 head=4;rows.push({id:"notification-3",userId:a,kind:"appointment",delivery:{pushState:"not_connected"},createdAt:new Date(now).toISOString(),readAt:null},{id:"notification-4",userId:a,kind:"other_update",delivery:{pushState:"not_connected"},createdAt:new Date(now).toISOString(),readAt:null});
 fail=true;x.tick();assert.equal(stored.get(a).cursor,2);assert.equal(sent.length,0);
-fail=false;assert.equal(x.tick().data.sent,4);assert.equal(stored.get(a).cursor,4);assert.equal(x.tick().data.sent,0);
+fail=false;// Advance the fixture clock by an hour to allow another quota sample after a failed send.
+now+=3600000;assert.equal(x.tick().data.sent,4);assert.equal(stored.get(a).cursor,4);assert.equal(x.tick().data.sent,0);
 assert.ok(sent.some(v=>v.body.includes("みゃー")));assert.ok(sent.some(v=>v.body.includes("22円")));assert.ok(sent.some(v=>v.body.includes("90％")));
 assert.ok(cmd(a,"remove",{deviceId}).ok);assert.equal(x.tick().data.sent,0);assert.equal(cmd(a,"test",{deviceId}).code,"PUSH_NOT_REGISTERED");
 assert.equal(quotaLevel(39999,50000),0);assert.equal(quotaLevel(40000,50000),80);assert.equal(quotaLevel(50000,50000),100);
