@@ -1,0 +1,16 @@
+import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
+import {runInNewContext} from "node:vm";
+const src=readFileSync(new URL("../src/app/app.mjs",import.meta.url),"utf8");
+const body=src.slice(src.indexOf("async function saveUnifiedNotifications("),src.indexOf("const sizes="));
+const saved=[],errs=[],before={appointment:{app:true,push:false,leadMinutes:45},backup_success:{app:true,push:false,leadMinutes:0}},p={toilet:true,toiletTime:"21:00",billing:true,billingTime:"09:00",quota:true};
+const ctx={data:{actor:"fixture-admin",notifications:{getSettings:()=>({data:before}),setMany:async(a,v)=>{saved.push(["normal",v]);Object.assign(before,v);return {ok:true}}}},pushClient:{savePrefs:async v=>{saved.push(["push",v]);return {ok:true,data:{prefs:v}}}},pushSummary:{actor:"fixture-admin",value:{prefs:p}},timedKinds:["appointment"],FormData:class{constructor(f){this.f=f}get(k){return this.f[k]??null}has(k){return Object.hasOwn(this.f,k)}},notice:{},$:()=>({set textContent(v){errs.push(v)}}),dirty:true,render:()=>{}};
+const save=runInNewContext(body+"\nsaveUnifiedNotifications",ctx);
+const f={"appointment-app":"1","appointment-push":"1","appointment-lead":"60","backup_success-app":"1","push-prefs-loaded":"1",toilet:"1",toiletTime:"20:00",billing:"1",billingTime:"09:00",quota:"1"};
+await save(f);assert.equal(saved.length,2);assert.equal(saved[0][1].appointment.leadMinutes,60);assert.equal(saved[1][1].toiletTime,"20:00");
+await save(f);assert.equal(saved.length,2);
+await save({...f,"appointment-lead":"-1"});assert.equal(saved.length,2);assert.ok(errs.length);
+const {["push-prefs-loaded"]:omit,...ordinary}=f;await save({...ordinary,"appointment-lead":"30"});assert.equal(saved.length,3);assert.equal(saved[2][1].appointment.leadMinutes,30);
+ctx.pushClient.savePrefs=async()=>({ok:false,code:"TEST_FAILURE"});await save({...f,"appointment-lead":"90",toiletTime:"19:00"});assert.equal(before.appointment.leadMinutes,90);assert.ok(errs.at(-1).includes("予定等の通知は保存済み"));
+assert.ok(src.includes('name="\'+E(k)+\'-lead"'));assert.ok(src.includes('何分前に通知するか'));
+console.log("PASS: unified notification save, lead times, unchanged settings, partial failure, unloaded push settings");

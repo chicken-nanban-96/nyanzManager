@@ -33,6 +33,7 @@ jobs:
       - run: bash -n scripts/install-push-owner.sh
       - run: python3 tests/push-install-repeat-checks.py
       - run: node tests/push-delivery-checks.mjs
+      - run: node tests/unified-notification-settings-checks.mjs
       - run: node tests/push-gas-worker-checks.mjs
       - run: node tests/logical-backup-control-checks.mjs
       - run: node tests/firestore-logical-archive-checks.mjs
