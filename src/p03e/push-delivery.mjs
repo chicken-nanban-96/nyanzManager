@@ -24,7 +24,7 @@ function parseBilling(r){
  if(!/^[A-Z]{3}$/.test(currency)||!Number.isFinite(Number(net))||net==null||!Number.isSafeInteger(Number(entries))||Number(entries)<1||!Number.isFinite(Number(updated)))return null;
  return {currency,amount:Number(net),exportedAt:new Date(Number(updated)*1000).toISOString()}
 }
-function createPushDelivery({config,read,write,headSequence,readBatch,readPrefs,activeMember,send,readBilling=()=>null,readQuota=()=>null,now=()=>Date.now()}){
+function createPushDelivery({config,read,write,headSequence,readBatch,readPrefs,activeMember,send,readBilling=()=>null,readQuota=()=>null,withStateLock=fn=>fn(),now=()=>Date.now()}){
  const cfg=()=>publicConfig(config());
  const state=actor=>read(actor)||{prefs:defaults(),device:null,cursor:0,days:{},quotaDay:null,levels:{}};
  const safeStatus=(actor,deviceId)=>{const s=state(actor),c=cfg(),raw=config()||{};return {configured:!!c,config:c,registered:!!s.device&&s.device.id===deviceId,prefs:s.prefs,billingConfigured:typeof raw.billingTable==="string",quotaConfigured:raw.quotaEnabled===true,last:s.last||null}};
@@ -60,11 +60,11 @@ function createPushDelivery({config,read,write,headSequence,readBatch,readPrefs,
    let s=state(actor);if(!s.device)continue;
    const device={...s.device};
    const stillBound=()=>{const current=state(actor);return activeMember(actor)&&current.device?.id===device.id&&current.device.token===device.token};
-   const persist=()=>{if(!stillBound())return false;const current=state(actor);write(actor,{...current,cursor:s.cursor,days:s.days,quotaDay:s.quotaDay,levels:s.levels,last:s.last||null});return true};
+   const persist=()=>withStateLock(()=>{if(!stillBound())return false;const current=state(actor);write(actor,{...current,cursor:s.cursor,days:s.days,quotaDay:s.quotaDay,levels:s.levels,last:s.last||null});return true});
    const deliver=(body,tag)=>{
     if(!stillBound())return false;
     const z=send(device.token,{body,tag});s.last={at,code:z.ok?"ACCEPTED":z.code||"PUSH_SEND_FAILED"};
-    if(z.invalid){const current=state(actor);if(current.device?.token===device.token){current.device=null;current.last=s.last;write(actor,current)}}
+    if(z.invalid)withStateLock(()=>{const current=state(actor);if(current.device?.token===device.token){current.device=null;current.last=s.last;write(actor,current)}});
     if(z.ok)sent++;else failed++;return z.ok
    };
    // Only IDs after enrollment. Bound the reads to 24 IDs per account/tick.
@@ -83,13 +83,14 @@ function createPushDelivery({config,read,write,headSequence,readBatch,readPrefs,
    if(s.prefs.toilet&&dailyDue(at,s.prefs.toiletTime,s.days.toilet)){
     if(deliver("みゃーのトイレ掃除の時間です。","nyanz-toilet-"+day))s.days.toilet=day;persist()
    }
-   if(actor==="fixture-admin"&&s.prefs.billing&&dailyDue(at,s.prefs.billingTime,s.days.billing)){
+   if(actor==="fixture-admin"&&s.prefs.billing&&config()?.billingTable&&dailyDue(at,s.prefs.billingTime,s.days.billing)){
     let bill=null;try{bill=readBilling(at)}catch{}
-    if(bill){const fmt=bill.currency==="JPY"?Math.round(bill.amount).toLocaleString("ja-JP")+"円":bill.amount.toFixed(2)+" "+bill.currency;
+    if(!bill){if(deliver("クラウド利用額はまだ取得できません。請求データの反映または設定を確認してください。","nyanz-billing-"+day))s.days.billing=day;persist()}
+    else{const fmt=bill.currency==="JPY"?Math.round(bill.amount).toLocaleString("ja-JP")+"円":bill.amount.toFixed(2)+" "+bill.currency;
      if(deliver("今月のクラウド利用額（反映済み・税等除く場合あり）："+fmt,"nyanz-billing-"+day))s.days.billing=day;persist()
     }
    }
-   if(actor==="fixture-admin"&&s.prefs.quota){
+   if(actor==="fixture-admin"&&s.prefs.quota&&config()?.quotaEnabled===true){
     let q=null;try{q=readQuota(at)}catch{}
     if(q&&typeof q.day==="string"&&Array.isArray(q.metrics)){
      if(s.quotaDay!==q.day){s.quotaDay=q.day;s.levels={}}

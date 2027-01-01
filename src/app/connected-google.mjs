@@ -2,6 +2,7 @@ import {config} from "./connected-google-config.mjs";
 import {REDIRECT,validGoogleConfig,createGasTransport,createGoogleFlow,isGoogleCallback,createTabSession,sessionRejected} from "./google-connected-auth.mjs";
 import {createCommandClient} from "./command-client.mjs";
 import {mountConnectedApp} from "./connected-start.mjs";
+import {createPushClient} from "./push-client.mjs";
 
 const $=id=>document.getElementById(id),notice=$("notice"),view=$("view"),login=$("google-login"),logout=$("google-logout");
 let token=null,model=null,busy=false,leaving=false;
@@ -42,6 +43,8 @@ if(!allowed||!cleaned||!validGoogleConfig(config)){
  }
  login.addEventListener("click",()=>run(async()=>{msg("");const prior=tab.read();if(prior){token=prior.session;const retired=await client.call("session.logout",{});if(!retired.ok&&!sessionRejected(retired)){token=null;msg("接続を確認できませんでした。更新で再試行してください。");return}clear()}const r=await flow.begin();if(!r.ok){msg("認証を開始できませんでした。");return}location.assign(r.url)}));
  logout.addEventListener("click",()=>run(async()=>{
+  // Explicit logout must not leave this device receiving private notifications.
+  if(model?.push){let enrolled=false;try{enrolled=localStorage.getItem("nyanz-push-active-v1")==="true"}catch{}if(enrolled){const z=await createPushClient({api:model.push}).disable();if(!z.ok){msg("端末通知を解除できませんでした。通信を確認して再試行してください。");return}}}
   const r=await client.call("session.logout",{});clear();flow.clear();
   showLoggedOut(r.ok);
  }));

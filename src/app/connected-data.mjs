@@ -251,6 +251,7 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
   setMany:(actor,patches)=>actor===projection?.actor?write("notification.settings.update",{expectedGeneration:projection.notification.generation,patches}):Promise.resolve(no("FORBIDDEN")),
   reset:actor=>actor===projection?.actor?write("notification.settings.reset",{expectedGeneration:projection.notification.generation}):Promise.resolve(no("FORBIDDEN"))
  };
+ const push={status:deviceId=>auxiliary(call=>call("push.status",{deviceId})),register:(deviceId,token)=>auxiliary(call=>call("push.register",{deviceId,token})),remove:deviceId=>auxiliary(call=>call("push.remove",{deviceId})),prefs:(deviceId,prefs)=>auxiliary(call=>call("push.prefs",{deviceId,prefs})),test:deviceId=>auxiliary(call=>call("push.test",{deviceId}))};
  const operationStatus=operationId=>auxiliary(call=>call("operation.status",{operationId}));
  const deviceNotifications=()=>{const n=projection?.notification;return (n?.inbox??[]).map(r=>({id:r.id,unread:!r.readAt,enabled:n.settings?.[r.kind]?.push===true&&r.delivery?.pushState==="not_connected"}))};
  const storageUsage=()=>auxiliary(call=>call("storage.usage",{}));
@@ -265,7 +266,7 @@ function createConnectedData({client,uuid,now=()=>new Date().toISOString(),onCha
  const mediaLimits=()=>clone(projection?.mediaLimits??{maxFile:12*1024*1024,maxCommittedBytes:24*1024*1024,maxCommittedCount:100,maxStageBytes:24*1024*1024});
  const reservationSearch=criteria=>auxiliary(call=>call("reservation.search",criteria));
  const reservationOpenWeek=selection=>auxiliary(call=>call("reservation.openWeek",selection));
- const api={mode:"CONNECTED_SYNTHETIC_ONLY",reservationSearch,reservationOpenWeek,publicProfile:id=>clone(projection?.publicProfiles?.[id]??(id===projection?.actor?projection?.settings?.userProfile??null:null)),operationStatus,deviceNotifications,storageUsage,storageAudit,recordPages,backups,conflicts,mediaLimits,refresh,disconnect,state,write,resolveUnknown,retryUnknown,acknowledgeUnknown,settings,notifications,media,drafts,importCheckpoints,...methods};
+ const api={mode:"CONNECTED_SYNTHETIC_ONLY",reservationSearch,reservationOpenWeek,publicProfile:id=>clone(projection?.publicProfiles?.[id]??(id===projection?.actor?projection?.settings?.userProfile??null:null)),operationStatus,deviceNotifications,storageUsage,storageAudit,recordPages,backups,conflicts,mediaLimits,refresh,disconnect,state,write,resolveUnknown,retryUnknown,acknowledgeUnknown,settings,notifications,push,media,drafts,importCheckpoints,...methods};
  for(const k of readMethods)api[k]=(...args)=>requireModel()[k](...args);
  for(const k of ["actor","otherActor","names","visible","trashTypes","relationKinds"])Object.defineProperty(api,k,{get:()=>requireModel()[k],enumerable:true});
  return api;

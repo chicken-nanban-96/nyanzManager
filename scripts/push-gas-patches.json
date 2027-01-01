@@ -1,0 +1,18 @@
+[
+  {
+    "from": "\"backup.status\",\"backup.request\",\"backup.schedule\"",
+    "to": "\"backup.status\",\"backup.request\",\"backup.schedule\",\"push.status\",\"push.register\",\"push.remove\",\"push.prefs\",\"push.test\""
+  },
+  {
+    "from": "    if(r.action===\"storage.auditStatus\"){",
+    "to": "    if(r.action.startsWith(\"push.\")){return typeof backupControl===\"function\"?backupControl(\"push\",{actor,action:r.action.slice(5),payload:p}):no(\"NOT_IMPLEMENTED\")}\n    if(r.action===\"storage.auditStatus\"){"
+  },
+  {
+    "from": "backupControl:(action,payload)=>{const r=nfBackup_(d,s).control(action,payload);",
+    "to": "backupControl:(action,payload)=>{if(action===\"push\")return nfPushController_(d).control(payload.actor,payload.action,payload.payload);const r=nfBackup_(d,s).control(action,payload);"
+  },
+  {
+    "from": "function tickNyanzTimedNotifications(){const r=nfNotificationTick_(p03gLiveDeps_());console.log(JSON.stringify(r));return r}",
+    "to": "function tickNyanzTimedNotifications(){const d=p03gLiveDeps_(),r=nfNotificationTick_(d),push=nfPushTick_(d);const result={...r,push};console.log(JSON.stringify(result));return result}"
+  }
+]

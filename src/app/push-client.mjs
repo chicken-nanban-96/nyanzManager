@@ -7,7 +7,7 @@ function createPushClient({api,env=globalThis}){
  let deviceId=null;
  function device(){if(deviceId)return deviceId;deviceId=env.localStorage.getItem(storageKey)||env.crypto.randomUUID();env.localStorage.setItem(storageKey,deviceId);return deviceId}
  function supported(){return !!(env.isSecureContext&&env.Notification&&env.navigator?.serviceWorker&&env.PushManager&&env.location.pathname.startsWith(SCOPE))}
- async function status(){try{return await api.status(device())}catch{return fail("PUSH_STORAGE")}}
+ async function status(){try{const z=await api.status(device());if(z.ok)env.localStorage.setItem("nyanz-push-active-v1",String(z.data.registered));return z}catch{return fail("PUSH_STORAGE")}}
  async function enable(config){
   if(!supported())return fail("PUSH_UNSUPPORTED");
   if(!config?.firebase||!config.vapidKey)return fail("PUSH_NOT_CONFIGURED");
@@ -21,11 +21,11 @@ function createPushClient({api,env=globalThis}){
    if(!await messaging.isSupported())return fail("PUSH_UNSUPPORTED");
    const f=app.getApps().find(a=>a.name==="nyanz-push")||app.initializeApp(config.firebase,"nyanz-push");
    const token=await messaging.getToken(messaging.getMessaging(f),{vapidKey:config.vapidKey,serviceWorkerRegistration:registration});
-   return token?await api.register(device(),token):fail("PUSH_TOKEN");
+   if(!token)return fail("PUSH_TOKEN");const z=await api.register(device(),token);if(z.ok)env.localStorage.setItem("nyanz-push-active-v1","true");return z;
   }catch{return fail("PUSH_REGISTRATION_FAILED")}
  }
  async function disable(){
-  try{const z=await api.remove(device());if(z.ok){const r=await env.navigator.serviceWorker?.getRegistration(SCOPE);await (await r?.pushManager?.getSubscription())?.unsubscribe()}return z}catch{return fail("PUSH_REMOVE_FAILED")}
+  try{const z=await api.remove(device());if(z.ok){env.localStorage.removeItem("nyanz-push-active-v1");const r=await env.navigator.serviceWorker?.getRegistration(SCOPE);await (await r?.pushManager?.getSubscription())?.unsubscribe()}return z}catch{return fail("PUSH_REMOVE_FAILED")}
  }
  const test=()=>api.test(device()),savePrefs=prefs=>api.prefs(device(),prefs);
  return {supported,status,enable,disable,test,savePrefs};
