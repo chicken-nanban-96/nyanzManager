@@ -21,6 +21,33 @@ dp=${dataset%%:*}
 ds=${dataset#*:}
 [[ "$(account_for "$dp")" == "$account" ]] || { echo "Dataset project billing account differs; stop"; exit 1; }
 if [[ "$mode" == prepare ]]; then
+  # Read-only Firestore monitoring probe using the existing owner session.
+  # No Firestore document reads, billing changes, or token output.
+  python3 - "$project" <<'PY'
+import datetime as dt, json, subprocess, sys, urllib.parse, urllib.request, urllib.error
+from zoneinfo import ZoneInfo
+project=sys.argv[1]
+try:
+    token=subprocess.check_output(['gcloud','auth','print-access-token'],text=True).strip()
+    now=dt.datetime.now(dt.timezone.utc)
+    local=now.astimezone(ZoneInfo('America/Los_Angeles'))
+    start=local.replace(hour=0,minute=0,second=0,microsecond=0).astimezone(dt.timezone.utc)
+    for key,metric,limit in [('reads','document/read_ops_count',50000),('writes','document/write_ops_count',20000),('deletes','document/delete_ops_count',20000),('storage','storage/data_and_index_storage_bytes',1073741824)]:
+        gauge=key=='storage'
+        p={'filter':'metric.type = "firestore.googleapis.com/'+metric+'" AND resource.type = "firestore.googleapis.com/Database" AND resource.labels.database_id = "(default)"','interval.startTime':(now-dt.timedelta(hours=1) if gauge else start).isoformat(),'interval.endTime':now.isoformat(),'aggregation.alignmentPeriod':'3600s','aggregation.perSeriesAligner':'ALIGN_MAX' if gauge else 'ALIGN_SUM','aggregation.crossSeriesReducer':'REDUCE_MAX' if gauge else 'REDUCE_SUM','pageSize':'100'}
+        url='https://monitoring.googleapis.com/v3/projects/'+project+'/timeSeries?'+urllib.parse.urlencode(p)
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url,headers={'Authorization':'Bearer '+token}),timeout=15) as response: data=json.load(response)
+            vals=[int(v['value']['int64Value']) for s in data.get('timeSeries',[]) for v in s.get('points',[])]
+            if vals and not data.get('nextPageToken') and min(vals)>=0:
+                value=max(vals) if gauge else sum(vals)
+                print(f'QUOTA {key}: {value}/{limit} ({value/limit:.2%})')
+            else: print(f'QUOTA {key}: NO_COMPLETE_DATA')
+        except urllib.error.HTTPError as e: print(f'QUOTA {key}: HTTP_{e.code}')
+        except Exception as e: print(f'QUOTA {key}: {type(e).__name__}')
+except Exception as e:
+    print('QUOTA_PROBE_UNAVAILABLE: '+type(e).__name__)
+PY
   # Only use this mode after checking that standard export is not already enabled.
   gcloud services enable bigquery.googleapis.com --project "$storage" --quiet
   if ! bq --project_id="$storage" show "$dataset" >/dev/null 2>&1; then
