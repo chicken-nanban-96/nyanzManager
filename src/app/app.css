@@ -478,3 +478,10 @@ body[data-logged-out=true] #header,body[data-logged-out=true] #nav{display:none!
 .appointment-memo{margin:1em 0;line-height:1.55}
 .appointment-memo>p,.appointment-memo>.rich-view{margin:0}
 .appointment-memo>.rich-view>.rich-line:first-child{margin-top:0}
+
+/* Keep native WebKit time controls inside their labels, including notification settings. */
+#view input[type=time]{-webkit-appearance:none;appearance:none;display:block;min-width:0;max-width:100%;box-sizing:border-box;height:44px;text-align:left;}
+#view input[type=time]::-webkit-date-and-time-value{margin:0;min-height:1.2em;text-align:left;}
+#view input[type=time]::-webkit-datetime-edit{padding:0;}
+#push-form,#push-form label{min-width:0;max-width:100%;}
+#push-form input[type=time]{width:min(100%,10rem);height:44px;padding:6px 10px;font-weight:400;}
