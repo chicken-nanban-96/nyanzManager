@@ -44,6 +44,17 @@ async function tab(debug){
 const test=async(name,fn)=>{await fn();rows.push({name,ok:true});console.log("PASS "+name)};
 try{
  const port=await startChrome(),a=await tab("http://127.0.0.1:"+port);await a.role("admin");
+ await test("既読のバックアップ通知から詳細・完了履歴へ移動",async()=>{
+  await a.evaluate("(async()=>{const {getConnectedAppData}=await import('/app/app-context.mjs');const d=getConnectedAppData();window.originalNoticeList=d.notifications.list;window.originalBackupStatus=d.backups.status;window.originalNoticeMark=d.notifications.mark;const created='2026-12-31T13:10:00Z';const n={id:'notification-test',kind:'backup_success',dedupeKey:'backup_success:2026-12-31',summary:'バックアップが完了しました',target:null,createdAt:created,readAt:created};d.notifications.list=()=>({ok:true,data:{items:[n],unreadCount:0}});d.notifications.mark=async()=>{throw Error('Already read must not write')};d.backups.status=async()=>({ok:true,data:{configured:true,active:null,schedule:'daily',requestedAt:null,lastCompleteAt:Date.parse(created),lastStep:{at:Date.parse(created),code:'OK',complete:true},history:[{at:Date.parse(created),backupGeneration:4,originals:138}]}});return true})()");
+  await a.click('#header [data-action="go"][data-value="notifications"]');
+  await a.click('#view [data-action="notification"][data-value="notification-test"]');
+  await a.ready("document.querySelector('#view h1').textContent==='バックアップ'&&document.querySelector('#view').textContent.includes('対象日の完了日時')");
+  assert.equal(await a.evaluate("document.querySelector('#view').textContent.includes('原本 138 件')"),true);
+  await a.click('#header [data-action="back"]');
+  await a.ready("document.querySelector('#view h1').textContent==='通知'");
+  await a.evaluate("(async()=>{const {getConnectedAppData}=await import('/app/app-context.mjs');const d=getConnectedAppData();d.notifications.list=window.originalNoticeList;d.notifications.mark=window.originalNoticeMark;d.backups.status=window.originalBackupStatus;return true})()");
+  await a.click('nav [data-action="go"][data-value="home"]');
+ });
  await test("ホームのALL予約とメニューの病院予約先を分離",async()=>{
   await a.click('[data-action="go"][data-value="allBooking"]');
   await a.ready("!!document.querySelector('#reservation-search-panel .reservation-calendar')");
