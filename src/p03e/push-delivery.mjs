@@ -27,7 +27,7 @@ function parseBilling(r){
 function createPushDelivery({config,read,write,headSequence,readBatch,readPrefs,activeMember,send,readBilling=()=>null,readQuota=()=>null,withStateLock=fn=>fn(),now=()=>Date.now()}){
  const cfg=()=>publicConfig(config());
  const state=actor=>read(actor)||{prefs:defaults(),device:null,cursor:0,days:{},quotaDay:null,levels:{}};
- const safeStatus=(actor,deviceId)=>{const s=state(actor),c=cfg(),raw=config()||{};return {configured:!!c,config:c,registered:!!s.device&&s.device.id===deviceId,prefs:s.prefs,billingConfigured:typeof raw.billingTable==="string",quotaConfigured:raw.quotaEnabled===true,last:s.last||null}};
+ const safeStatus=(actor,deviceId)=>{const s=state(actor),c=cfg(),raw=config()||{};return {configured:!!c,config:c,registered:!!s.device&&s.device.id===deviceId,prefs:s.prefs,billingConfigured:typeof raw.billingTable==="string",quotaConfigured:raw.quotaEnabled===true,quotaStatus:actor==="fixture-admin"?s.quotaStatus||null:null,last:s.last||null}};
  function control(actor,action,p={}){
   if(!actors.includes(actor)||!activeMember(actor))return no("FORBIDDEN");
   const s=state(actor);
@@ -60,7 +60,7 @@ function createPushDelivery({config,read,write,headSequence,readBatch,readPrefs,
    let s=state(actor);if(!s.device)continue;
    const device={...s.device};
    const stillBound=()=>{const current=state(actor);return activeMember(actor)&&current.device?.id===device.id&&current.device.token===device.token};
-   const persist=()=>withStateLock(()=>{if(!stillBound())return false;const current=state(actor);write(actor,{...current,cursor:s.cursor,days:s.days,quotaDay:s.quotaDay,levels:s.levels,quotaCheckedAt:s.quotaCheckedAt??null,last:s.last||null});return true});
+   const persist=()=>withStateLock(()=>{if(!stillBound())return false;const current=state(actor);write(actor,{...current,cursor:s.cursor,days:s.days,quotaDay:s.quotaDay,levels:s.levels,quotaCheckedAt:s.quotaCheckedAt??null,quotaStatus:s.quotaStatus??null,last:s.last||null});return true});
    const deliver=(body,tag)=>{
     if(!stillBound())return false;
     const z=send(device.token,{body,tag});s.last={at,code:z.ok?"ACCEPTED":z.code||"PUSH_SEND_FAILED"};
@@ -92,9 +92,12 @@ function createPushDelivery({config,read,write,headSequence,readBatch,readPrefs,
    }
    if(actor==="fixture-admin"&&s.prefs.quota&&config()?.quotaEnabled===true&&(!Number.isFinite(s.quotaCheckedAt)||at-s.quotaCheckedAt>=3600000)){
     let q=null;try{q=readQuota(at)}catch{}
+    const limits={reads:50000,writes:20000,deletes:20000,storage:1073741824};
+    const metrics=Array.isArray(q?.metrics)?q.metrics.filter(v=>Object.hasOwn(limits,v.key)&&v.limit===limits[v.key]&&Number.isFinite(v.value)&&v.value>=0).map(v=>({key:v.key,value:v.value,limit:v.limit})):[];
+    s.quotaStatus={at,code:metrics.length===4?"OK":metrics.length?"PARTIAL":"UNAVAILABLE",metrics};
     s.quotaCheckedAt=at;if(q&&typeof q.day==="string"&&Array.isArray(q.metrics)){
      if(s.quotaDay!==q.day){s.quotaDay=q.day;s.levels={}}
-     for(const v of q.metrics){
+     for(const v of metrics){
       if(!["reads","writes","deletes","storage"].includes(v.key))continue;
       const level=quotaLevel(v.value,v.limit);
       if(level>(s.levels[v.key]||0)&&deliver("Firestore "+({reads:"読み取り",writes:"書き込み",deletes:"削除",storage:"保存容量"})[v.key]+"：無料枠の目安 "+level+"％到達（集計遅延あり）","nyanz-quota-"+q.day+"-"+v.key+"-"+level)){s.levels[v.key]=level;persist()}

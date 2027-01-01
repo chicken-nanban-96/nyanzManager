@@ -15,6 +15,7 @@ head=4;rows.push({id:"notification-3",userId:a,kind:"appointment",delivery:{push
 fail=true;x.tick();assert.equal(stored.get(a).cursor,2);assert.equal(sent.length,0);
 fail=false;// Advance the fixture clock by an hour to allow another quota sample after a failed send.
 now+=3600000;assert.equal(x.tick().data.sent,4);assert.equal(stored.get(a).cursor,4);assert.equal(x.tick().data.sent,0);
+assert.equal(cmd(a,"status",{deviceId}).data.quotaStatus.code,"PARTIAL");assert.equal(cmd(a,"status",{deviceId}).data.quotaStatus.metrics[0].value,46000);assert.equal(cmd(b,"status",{deviceId}).data.quotaStatus,null);
 assert.ok(sent.some(v=>v.body.includes("みゃー")));assert.ok(sent.some(v=>v.body.includes("22円")));assert.ok(sent.some(v=>v.body.includes("90％")));
 assert.ok(cmd(a,"remove",{deviceId}).ok);assert.equal(x.tick().data.sent,0);assert.equal(cmd(a,"test",{deviceId}).code,"PUSH_NOT_REGISTERED");
 assert.equal(quotaLevel(39999,50000),0);assert.equal(quotaLevel(40000,50000),80);assert.equal(quotaLevel(50000,50000),100);
