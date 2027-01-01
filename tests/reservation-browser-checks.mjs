@@ -44,6 +44,20 @@ async function tab(debug){
 const test=async(name,fn)=>{await fn();rows.push({name,ok:true});console.log("PASS "+name)};
 try{
  const port=await startChrome(),a=await tab("http://127.0.0.1:"+port);await a.role("admin");
+ await test("端末通知の個人設定・毎日の備忘時刻を保存",async()=>{
+  await a.evaluate("(async()=>{const {getConnectedAppData}=await import('/app/app-context.mjs');const d=getConnectedAppData(),prefs={toilet:false,toiletTime:'21:00',billing:false,billingTime:'09:00',quota:false};window.pushOriginal={status:d.push.status,prefs:d.push.prefs};d.push.status=async()=>({ok:true,data:{configured:true,registered:true,prefs,billingConfigured:false,quotaConfigured:true}});d.push.prefs=async(id,p)=>{window.savedPushPrefs=p;return {ok:true,data:{configured:true,registered:true,prefs:p,billingConfigured:false,quotaConfigured:true}}};return true})()");
+  await a.click('#header [data-action="go"][data-value="notifications"]');
+  await a.click('#view [data-action="openPushSettings"]');
+  await a.ready("document.querySelector('#view h1').textContent==='端末通知の設定'&&!!document.querySelector('#push-form')");
+  assert.equal(await a.evaluate("document.querySelector('#view').textContent.includes('アプリ終了中も配信対象')"),true);
+  await a.click('#push-form input[name="toilet"]');
+  await a.set('#push-form input[name="toiletTime"]','20:30');
+  await a.click('#push-form button[type="submit"]');
+  await a.ready("window.savedPushPrefs?.toiletTime==='20:30'");
+  assert.equal(await a.evaluate("window.savedPushPrefs.toilet"),true);
+  await a.evaluate("(async()=>{const {getConnectedAppData}=await import('/app/app-context.mjs');const d=getConnectedAppData();d.push.status=window.pushOriginal.status;d.push.prefs=window.pushOriginal.prefs;return true})()");
+  await a.click('nav [data-action="go"][data-value="home"]');
+ });
  await test("既読のバックアップ通知から詳細・完了履歴へ移動",async()=>{
   await a.evaluate("(async()=>{const {getConnectedAppData}=await import('/app/app-context.mjs');const d=getConnectedAppData();window.originalNoticeList=d.notifications.list;window.originalBackupStatus=d.backups.status;window.originalNoticeMark=d.notifications.mark;const created='2026-12-31T13:10:00Z';const n={id:'notification-test',kind:'backup_success',dedupeKey:'backup_success:2026-12-31',summary:'バックアップが完了しました',target:null,createdAt:created,readAt:created};d.notifications.list=()=>({ok:true,data:{items:[n],unreadCount:0}});d.notifications.mark=async()=>{throw Error('Already read must not write')};d.backups.status=async()=>({ok:true,data:{configured:true,active:null,schedule:'daily',requestedAt:null,lastCompleteAt:Date.parse(created),lastStep:{at:Date.parse(created),code:'OK',complete:true},history:[{at:Date.parse(created),backupGeneration:4,originals:138}]}});return true})()");
   await a.click('#header [data-action="go"][data-value="notifications"]');

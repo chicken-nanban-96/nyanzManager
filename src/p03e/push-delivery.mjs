@@ -95,9 +95,9 @@ function createPushDelivery({config,read,write,headSequence,readBatch,readPrefs,
     s.quotaCheckedAt=at;if(q&&typeof q.day==="string"&&Array.isArray(q.metrics)){
      if(s.quotaDay!==q.day){s.quotaDay=q.day;s.levels={}}
      for(const v of q.metrics){
-      if(!["reads","writes","deletes"].includes(v.key))continue;
+      if(!["reads","writes","deletes","storage"].includes(v.key))continue;
       const level=quotaLevel(v.value,v.limit);
-      if(level>(s.levels[v.key]||0)&&deliver("Firestore "+({reads:"読み取り",writes:"書き込み",deletes:"削除"})[v.key]+"：無料枠の目安 "+level+"％到達（集計遅延あり）","nyanz-quota-"+q.day+"-"+v.key+"-"+level)){s.levels[v.key]=level;persist()}
+      if(level>(s.levels[v.key]||0)&&deliver("Firestore "+({reads:"読み取り",writes:"書き込み",deletes:"削除",storage:"保存容量"})[v.key]+"：無料枠の目安 "+level+"％到達（集計遅延あり）","nyanz-quota-"+q.day+"-"+v.key+"-"+level)){s.levels[v.key]=level;persist()}
      }
     }
     persist();
